@@ -15,6 +15,7 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
       userId_(net::toUserId(cfg.username)),
       format_(cfg.format),
       challengeUser_(cfg.challenge_user),
+      acceptFrom_(net::toUserId(cfg.accept_from)),
       maxBattles_(cfg.max_battles),
       ladder_(cfg.ladder),
       agentName_(cfg.agent),
@@ -38,6 +39,25 @@ void BattleManager::handleMessage(const protocol::Message& msg) {
         handleBattleMessage(msg);
     } else if (msg.type == "updatechallenges") {
         handleChallenges(protocol::joinArgs(msg.args));
+    } else if (msg.type == "pm" && msg.args.size() > 3 &&
+               msg.args[2].rfind("/challenge ", 0) == 0) {
+        // Modern challenge delivery: |pm| CHALLENGER|us|/challenge FORMAT|FORMAT|||
+        const std::string challenger = net::toUserId(msg.args[0]);
+        if (challenger == userId_) return;  // echo of our own outgoing challenge
+        const std::string format = msg.args[3];
+        const bool acceptMode = challengeUser_.empty() && !ladder_;
+        const bool idle = live_.load() == 0 && !pendingAccept_ && finished_.load() < maxBattles_;
+        const bool allowed = acceptFrom_.empty() || challenger == acceptFrom_;
+        if (acceptMode && allowed && format == format_ && idle) {
+            std::cout << "[battle] Accepting challenge from " << challenger << "\n";
+            pendingAccept_ = true;
+            client_.sendGlobal("/accept " + challenger);
+        } else {
+            std::cout << "[battle] Rejecting challenge from " << challenger << " ("
+                      << (format == format_ ? "busy or not accepting" : "wrong format")
+                      << ")\n";
+            client_.sendGlobal("/reject " + challenger);
+        }
     }
 }
 
