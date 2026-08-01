@@ -170,6 +170,45 @@ int main(int argc, char** argv) {
     const auto* bulletseed = dex.move("Bullet Seed");
     CHECK(bulletseed && bulletseed->expectedHits > 3.0 && bulletseed->expectedHits < 3.3);
 
+    // --- New ability/item coverage ---
+    // Sturdy: no OHKO from full; broken once chipped.
+    Combatant sturdyHeatran = heatran;
+    sturdyHeatran.ability = "sturdy";
+    auto sturdy = battle::calc::estimateDamage(garchomp, sturdyHeatran, *earthquake, dex);
+    CHECK(sturdy.maxDamage == heatran.stats.hp - 1 && !sturdy.guaranteedKO(100));
+    sturdyHeatran.hpPercent = 90;
+    CHECK(battle::calc::estimateDamage(garchomp, sturdyHeatran, *earthquake, dex)
+              .guaranteedKO(90));
+
+    // Unaware defender ignores attacker boosts.
+    Combatant unawarePex = toxapex;
+    unawarePex.ability = "unaware";
+    Combatant boostedChomp = garchomp;
+    boostedChomp.boosts.atk = 2;
+    CHECK(battle::calc::estimateDamage(boostedChomp, unawarePex, *earthquake, dex).maxDamage ==
+          tv2.maxDamage);
+
+    // Expert Belt: 1.2x on super-effective only.
+    Combatant beltChomp = garchomp;
+    beltChomp.item = "expertbelt";
+    CHECK(battle::calc::estimateDamage(beltChomp, toxapex, *earthquake, dex).maxDamage >
+          tv2.maxDamage);
+    const auto* dragonclaw = dex.move("Dragon Claw");
+    CHECK(dragonclaw);
+    CHECK(battle::calc::estimateDamage(beltChomp, blissey, *dragonclaw, dex).maxDamage ==
+          battle::calc::estimateDamage(garchomp, blissey, *dragonclaw, dex).maxDamage);
+
+    // Sword of Ruin (attacker aura) lowers defender Def.
+    Combatant ruinChomp = garchomp;
+    ruinChomp.ability = "swordofruin";
+    CHECK(battle::calc::estimateDamage(ruinChomp, toxapex, *earthquake, dex).maxDamage >
+          tv2.maxDamage);
+
+    // Contact flag parsed.
+    const auto* closecombat = dex.move("Close Combat");
+    CHECK(closecombat && closecombat->makesContact);
+    CHECK(earthquake && !earthquake->makesContact);
+
     // --- Speed ---
     Combatant fast = garchomp;  // 209 speed
     CHECK(battle::calc::effectiveSpeed(fast, false) == 209);

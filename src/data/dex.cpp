@@ -90,6 +90,7 @@ Dex Dex::load(const std::string& dataDir) {
             }
         }
         m.heals = entry.contains("flags") && entry["flags"].contains("heal");
+        m.makesContact = entry.contains("flags") && entry["flags"].contains("contact");
         if (entry.value("target", "") == "self" && entry.contains("boosts") &&
             entry["boosts"].is_object()) {
             const auto& b = entry["boosts"];

@@ -144,19 +144,35 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     if (physical && attacker.ability == "guts" && !attacker.status.empty()) {
         rawAtk = rawAtk * 3 / 2;
     }
+    if (attacker.ability == "waterbubble" && move.type == "Water") rawAtk *= 2;
+    if (attacker.ability == "transistor" && move.type == "Electric") {
+        rawAtk = rawAtk * 13 / 10;
+    }
     if (physical && attacker.item == "choiceband") rawAtk = rawAtk * 3 / 2;
     if (!physical && attacker.item == "choicespecs") rawAtk = rawAtk * 3 / 2;
+    if (attacker.item == "lightball") rawAtk *= 2;  // only appears on Pikachu
+    // Ruin abilities: the opposing field aura (0.75 to the relevant stat).
+    if (physical && defender.ability == "tabletsofruin") rawAtk = rawAtk * 3 / 4;
+    if (!physical && defender.ability == "vesselofruin") rawAtk = rawAtk * 3 / 4;
 
-    const int atkStat = boostedStat(rawAtk,
-                                    physical ? attacker.boosts.atk : attacker.boosts.spa);
+    // Unaware defenders ignore the attacker's offensive stages.
+    const int atkStages = defender.ability == "unaware"
+                              ? 0
+                              : (physical ? attacker.boosts.atk : attacker.boosts.spa);
+    const int atkStat = boostedStat(rawAtk, atkStages);
 
     int rawDef = physical ? defender.stats.def : defender.stats.spd;
     if (physical && defender.ability == "furcoat") rawDef *= 2;
     if (!physical && defender.item == "assaultvest") rawDef = rawDef * 3 / 2;
     if (defender.item == "eviolite" && defender.nfe) rawDef = rawDef * 3 / 2;
+    if (physical && attacker.ability == "swordofruin") rawDef = rawDef * 3 / 4;
+    if (!physical && attacker.ability == "beadsofruin") rawDef = rawDef * 3 / 4;
 
-    int defStat = boostedStat(rawDef,
-                              physical ? defender.boosts.def : defender.boosts.spd);
+    // Unaware attackers ignore the defender's defensive stages.
+    const int defStages = attacker.ability == "unaware"
+                              ? 0
+                              : (physical ? defender.boosts.def : defender.boosts.spd);
+    int defStat = boostedStat(rawDef, defStages);
     // Sand grants Rock-types 1.5x SpD; snow grants Ice-types 1.5x Def (gen 9).
     if (!physical && ctx.weather == "Sandstorm" && hasType(defender.types, "Rock")) {
         defStat = defStat * 3 / 2;
@@ -202,7 +218,9 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     // Final-modifier chain from abilities/items (approximate placement).
     double finalMod = 1.0;
     if (attacker.item == "lifeorb") finalMod *= 1.3;
+    if (attacker.item == "expertbelt" && steps > 0) finalMod *= 1.2;
     if (attacker.ability == "tintedlens" && steps < 0) finalMod *= 2.0;
+    if (defender.ability == "purifyingsalt" && move.type == "Ghost") finalMod *= 0.5;
     if ((defender.ability == "multiscale" || defender.ability == "shadowshield") &&
         defender.hpPercent >= 100) {
         finalMod *= 0.5;
@@ -233,6 +251,13 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
 
     out.minDamage = static_cast<int>(finish(85));
     out.maxDamage = static_cast<int>(finish(100));
+    // Sturdy / Focus Sash: cannot be taken from full HP to zero in one hit.
+    if (defender.hpPercent >= 100 &&
+        (defender.ability == "sturdy" || defender.item == "focussash")) {
+        const int cap = std::max(1, defender.stats.hp - 1);
+        out.minDamage = std::min(out.minDamage, cap);
+        out.maxDamage = std::min(out.maxDamage, cap);
+    }
     const double maxHp = std::max(1, defender.stats.hp);
     out.minPercent = out.minDamage * 100.0 / maxHp;
     out.maxPercent = out.maxDamage * 100.0 / maxHp;
@@ -244,6 +269,8 @@ double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& we
     double mods = 1.0;
     if (tailwind) mods *= 2.0;
     if (mon.item == "choicescarf") mods *= 1.5;
+    // Booster Energy usually boosts Speed on the mons that run it (approximation).
+    if (mon.item == "boosterenergy") mods *= 1.5;
     if ((mon.ability == "swiftswim" && weather == "RainDance") ||
         (mon.ability == "chlorophyll" && weather == "SunnyDay") ||
         (mon.ability == "sandrush" && weather == "Sandstorm") ||

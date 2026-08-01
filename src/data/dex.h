@@ -40,6 +40,7 @@ struct MoveData {
     double recoilFraction = 0;    // fraction of damage dealt taken as recoil
     double drainFraction = 0;     // fraction of damage dealt healed back
     double expectedHits = 1;      // 3.1667 for 2-5 multihit moves
+    bool makesContact = false;    // Rocky Helmet / Rough Skin punishment
 
     double accuracyFraction() const { return accuracy < 0 ? 1.0 : accuracy / 100.0; }
 };

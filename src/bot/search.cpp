@@ -194,6 +194,13 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
             100,
             static_cast<int>(attacker.c.hpPercent + dealt * move->drainFraction * hpRatio));
     }
+    // Contact punishment (Rocky Helmet 1/6, Rough Skin / Iron Barbs 1/8).
+    if (move->makesContact && !attacker.fainted()) {
+        if (defender.c.item == "rockyhelmet") attacker.c.hpPercent -= 16;
+        if (defender.c.ability == "roughskin" || defender.c.ability == "ironbarbs") {
+            attacker.c.hpPercent -= 12;
+        }
+    }
     // High-probability secondary statuses stick in the simulation.
     if (!move->secondaryStatus.empty() && move->secondaryChance >= 0.5 &&
         defender.c.status.empty() && !statusImmune(defender, move->secondaryStatus)) {
@@ -250,11 +257,14 @@ double actionPriority(const SimSide& side, const Action& a, const data::Dex& dex
     return m ? m->priority : 0;
 }
 
-void applySwitch(SimSide& side, const Action& a, const data::Dex& dex) {
+void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data::Dex& dex) {
     if (a.kind != Action::Switch || a.switchTo >= side.mons.size()) return;
     if (side.mons[a.switchTo].fainted()) return;
     SimMon& out = side.mons[side.active];
     out.substitute = out.leechSeed = out.confused = false;  // volatiles end on switch
+    if (out.c.ability == "regenerator" && !out.fainted()) {
+        out.c.hpPercent = std::min(100, out.c.hpPercent + 33);
+    }
     side.active = a.switchTo;
     side.mons[side.active].c.boosts.reset();
     // Entry hazards chip the incoming mon — same math as the evaluator.
@@ -265,6 +275,13 @@ void applySwitch(SimSide& side, const Action& a, const data::Dex& dex) {
     if (m.c.item != "heavydutyboots" && m.c.ability != "magicguard" && isGrounded(m) &&
         side.cond.spikes > 0) {
         m.c.hpPercent -= side.cond.spikes == 1 ? 12 : side.cond.spikes == 2 ? 16 : 25;
+    }
+    // Intimidate greets the opposing active.
+    if (m.c.ability == "intimidate" && !m.fainted()) {
+        SimMon& opp = otherSide.mons[otherSide.active];
+        if (!opp.fainted() && opp.c.ability != "unaware") {
+            opp.c.boosts.atk = std::max(-6, opp.c.boosts.atk - 1);
+        }
     }
 }
 
@@ -386,8 +403,12 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
     if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
 
     if (depth > 1) {
-        pruneActions(ours, s, true, 6, dex);
-        pruneActions(theirs, s, false, 4, dex);
+        pruneActions(ours, s, true, root ? 10 : 6, dex);
+        // NEVER prune the opponent's moves at the root: a coverage move that
+        // only punishes our switch-in (Shadow Ball vs our benched Psychic-type)
+        // scores low against our CURRENT active and would vanish from the
+        // matrix — exactly the blind spot that loses games.
+        if (!root) pruneActions(theirs, s, false, 5, dex);
     }
 
     if (!root) {
@@ -500,8 +521,8 @@ SimState simulateTurn(const SimState& s, const Action& ours, const Action& their
                       const data::Dex& dex) {
     SimState next = s;
 
-    applySwitch(next.us, ours, dex);
-    applySwitch(next.them, theirs, dex);
+    applySwitch(next.us, next.them, ours, dex);
+    applySwitch(next.them, next.us, theirs, dex);
 
     // Terastallization happens at turn start, before moves resolve.
     auto applyTera = [](SimSide& side, const Action& a) {
