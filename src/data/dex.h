@@ -41,6 +41,10 @@ struct MoveData {
     double drainFraction = 0;     // fraction of damage dealt healed back
     double expectedHits = 1;      // 3.1667 for 2-5 multihit moves
     bool makesContact = false;    // Rocky Helmet / Rough Skin punishment
+    bool isBite = false, isPunch = false, isSlicing = false, isPulse = false;
+    bool hasSecondaryEffect() const {
+        return secondaryChance > 0 || flinchChance > 0 || targetDropChance > 0;
+    }
 
     double accuracyFraction() const { return accuracy < 0 ? 1.0 : accuracy / 100.0; }
 };

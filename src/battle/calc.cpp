@@ -136,7 +136,15 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
 
     const bool physical = move.category == data::MoveCategory::Physical;
 
-    int rawAtk = physical ? attacker.stats.atk : attacker.stats.spa;
+    // Stat-override moves: Body Press attacks with the user's Defense;
+    // Foul Play attacks with the TARGET's Attack (and its boosts).
+    const bool bodyPress = move.name == "Body Press";
+    const bool foulPlay = move.name == "Foul Play";
+
+    int rawAtk = bodyPress   ? attacker.stats.def
+                 : foulPlay  ? defender.stats.atk
+                 : physical  ? attacker.stats.atk
+                             : attacker.stats.spa;
     // Attacker ability/item stat modifiers (approximated as flat stat mods).
     if (physical && (attacker.ability == "hugepower" || attacker.ability == "purepower")) {
         rawAtk *= 2;
@@ -156,9 +164,11 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     if (!physical && defender.ability == "vesselofruin") rawAtk = rawAtk * 3 / 4;
 
     // Unaware defenders ignore the attacker's offensive stages.
-    const int atkStages = defender.ability == "unaware"
-                              ? 0
-                              : (physical ? attacker.boosts.atk : attacker.boosts.spa);
+    const int atkStages = defender.ability == "unaware" ? 0
+                          : bodyPress                   ? attacker.boosts.def
+                          : foulPlay                    ? defender.boosts.atk
+                          : physical                    ? attacker.boosts.atk
+                                                        : attacker.boosts.spa;
     const int atkStat = boostedStat(rawAtk, atkStages);
 
     int rawDef = physical ? defender.stats.def : defender.stats.spd;
@@ -189,6 +199,19 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
         basePower = 60;
     }
     if (attacker.ability == "technician" && basePower <= 60) basePower = basePower * 3 / 2;
+    if (attacker.ability == "strongjaw" && move.isBite) basePower = basePower * 3 / 2;
+    if (attacker.ability == "sharpness" && move.isSlicing) basePower = basePower * 3 / 2;
+    if (attacker.ability == "megalauncher" && move.isPulse) basePower = basePower * 3 / 2;
+    if (attacker.ability == "ironfist" && move.isPunch) basePower = basePower * 6 / 5;
+    if (attacker.ability == "toughclaws" && move.makesContact) basePower = basePower * 13 / 10;
+    // Pinch abilities: 1.5x power on the matching type below 1/3 HP.
+    if (attacker.hpPercent <= 33 &&
+        ((attacker.ability == "blaze" && move.type == "Fire") ||
+         (attacker.ability == "torrent" && move.type == "Water") ||
+         (attacker.ability == "overgrow" && move.type == "Grass") ||
+         (attacker.ability == "swarm" && move.type == "Bug"))) {
+        basePower = basePower * 3 / 2;
+    }
 
     // base = tr(tr(tr(tr(2L/5 + 2) * BP * Atk) / Def) / 50) + 2
     double base = tr(2.0 * attacker.level / 5.0 + 2.0);
@@ -219,6 +242,7 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     double finalMod = 1.0;
     if (attacker.item == "lifeorb") finalMod *= 1.3;
     if (attacker.item == "expertbelt" && steps > 0) finalMod *= 1.2;
+    if (attacker.ability == "sheerforce" && move.hasSecondaryEffect()) finalMod *= 1.3;
     if (attacker.ability == "tintedlens" && steps < 0) finalMod *= 2.0;
     if (defender.ability == "purifyingsalt" && move.type == "Ghost") finalMod *= 0.5;
     if ((defender.ability == "multiscale" || defender.ability == "shadowshield") &&

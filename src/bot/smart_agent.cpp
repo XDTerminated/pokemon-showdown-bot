@@ -331,6 +331,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     for (size_t i = 0; i < req.moves.size(); ++i) {
         const auto& option = req.moves[i];
         if (option.disabled || option.pp <= 0) continue;
+        // First-turn-only moves are wasted turns after that.
+        if ((option.id == "fakeout" || option.id == "firstimpression") &&
+            state.ourActiveTurnsOnField() > 1) {
+            continue;
+        }
         const data::MoveData* m = dex_.move(option.id);
         if (!m) continue;
         MoveEval e;
@@ -380,6 +385,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     {
         const MoveEval* bestKO = nullptr;
         for (const auto& e : evals) {
+            if (e.option->id == "suckerpunch") continue;  // conditional: never "guaranteed"
             if (!e.damage.guaranteedKO(oppHp)) continue;
             if (!bestKO || e.data->accuracyFraction() > bestKO->data->accuracyFraction()) {
                 bestKO = &e;

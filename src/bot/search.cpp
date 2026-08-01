@@ -560,6 +560,13 @@ SimState simulateTurn(const SimState& s, const Action& ours, const Action& their
         SimSide& atk = turn.us ? next.us : next.them;
         SimSide& def = turn.us ? next.them : next.us;
         if (atk.mons[atk.active].fainted()) continue;  // died before moving: move cancelled
+        // Sucker Punch only works if the target chose a damaging move.
+        if (turn.action->moveId == "suckerpunch") {
+            const Action* defAct = turn.us ? &theirs : &ours;
+            const data::MoveData* dm =
+                defAct->kind == Action::Move ? dex.move(defAct->moveId) : nullptr;
+            if (!dm || dm->category == data::MoveCategory::Status) continue;  // fails
+        }
         applyMove(atk, def, turn.action->moveId, next.weather, dex);
         // Replacements happen at end of turn (replaceFainted below), so a
         // KO'd side's queued move stays cancelled.

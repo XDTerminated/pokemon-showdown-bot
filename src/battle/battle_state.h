@@ -67,6 +67,9 @@ public:
 
     const Boosts& ourBoosts() const { return ourBoosts_; }
     const Boosts& opponentBoosts() const { return oppBoosts_; }
+    // Turns our active has been on the field (1 = its first turn out;
+    // Fake Out / First Impression only work then).
+    int ourActiveTurnsOnField() const { return ourTurnsOnField_; }
     bool ourSubstitute() const { return ourSubstitute_; }
     bool ourLeechSeed() const { return ourLeechSeed_; }
     bool ourConfused() const { return ourConfused_; }
@@ -92,6 +95,7 @@ private:
     SideConditions ourConditions_, oppConditions_;
     std::string weather_;
     bool ourSubstitute_ = false, ourLeechSeed_ = false, ourConfused_ = false;
+    int ourTurnsOnField_ = 0;
 };
 
 }  // namespace battle

@@ -52,6 +52,10 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         return;
     }
 
+    if (msg.type == "turn") {
+        ++ourTurnsOnField_;
+        return;
+    }
     if (msg.type == "-weather") {
         // |-weather|RainDance / |-weather|none  ([upkeep] repeats keep it set)
         if (!args.empty()) weather_ = (args[0] == "none") ? "" : args[0];
@@ -66,6 +70,14 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         if (args.size() > 2) {
             int delta = std::atoi(args[2].c_str());
             applyBoost(args[0], args[1], msg.type == "-boost" ? delta : -delta);
+        }
+        return;
+    }
+    if (msg.type == "-setboost") {
+        // |-setboost|p2a: Eiscue|atk|6 (Belly Drum, Anger Point)
+        if (args.size() > 2) {
+            applyBoost(args[0], args[1], 12);  // clamp drives it to +6...
+            applyBoost(args[0], args[1], std::atoi(args[2].c_str()) - 6);  // ...then set exact
         }
         return;
     }
@@ -89,6 +101,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         (isOpponent(args[0]) ? oppBoosts_ : ourBoosts_).reset();
         if (!isOpponent(args[0])) {
             ourSubstitute_ = ourLeechSeed_ = ourConfused_ = false;
+            ourTurnsOnField_ = 0;
         }
     }
 
