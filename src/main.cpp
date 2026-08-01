@@ -1,6 +1,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <fstream>
 #include <iostream>
 #include <thread>
 
@@ -107,6 +108,12 @@ int main(int argc, char** argv) {
 
     while (g_running && !battles.done()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        // Graceful stop: once stop.grind exists and all battles have finished,
+        // exit without abandoning anyone mid-game.
+        if (battles.idle() && std::ifstream("stop.grind").good()) {
+            std::cout << "[battle] stop.grind honored; exiting after live games finished\n";
+            break;
+        }
     }
     if (battles.done()) {
         std::this_thread::sleep_for(std::chrono::seconds(1));  // let /leave flush

@@ -458,23 +458,35 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     sim.them.active = oppIdx;
     sim.them.hiddenCount = static_cast<int>(6 - state.opponentTeam().size());
 
+    // Root eval BEFORE acting: log values as deltas so they're calibrated
+    // (maximin's worst-casing gives absolute values a pessimistic offset).
+    const double rootEval = search::evaluate(sim, dex_);
     const search::SearchResult best = search::bestAction(sim, dex_, searchDepth_);
+    const int delta = static_cast<int>(best.value - rootEval);
 
     if (best.action.kind == search::Action::Switch) {
         if (!req.trapped && turnsSinceSwitch_ > 1) {
             turnsSinceSwitch_ = 0;
-            lastDecision_ = "search switch v=" + std::to_string(static_cast<int>(best.value));
+            lastDecision_ = "search switch v=" + std::to_string(static_cast<int>(best.value)) +
+                            " d=" + std::to_string(delta);
             return "switch " + std::to_string(best.action.switchTo + 1);
         }
         // Trapped or just switched: fall through to the best attacking move.
     } else if (!best.action.moveId.empty()) {
         for (const auto& e : evals) {
             if (e.option->id == best.action.moveId) {
-                // The search decides tera (it pays the -75 opportunity cost).
+                // The search decides tera, but with discipline gates on top:
+                // never burn it while clearly losing, and not before the
+                // opponent has shown anything -- unless we're the last mon.
+                bool tera = best.action.tera && teraAvailable;
+                if (tera && !lastMon &&
+                    (best.value < -150 || state.opponentTeam().size() < 2)) {
+                    tera = false;
+                }
                 std::string choice = "move " + std::to_string(e.index + 1);
-                if (best.action.tera && teraAvailable) choice += " terastallize";
+                if (tera) choice += " terastallize";
                 lastDecision_ = "search v=" + std::to_string(static_cast<int>(best.value)) +
-                                (best.action.tera ? " +tera" : "");
+                                " d=" + std::to_string(delta) + (tera ? " +tera" : "");
                 return choice;
             }
         }
@@ -488,6 +500,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             fallback = &e;
         }
     }
+    lastDecision_ = "fallback: best expected damage";
     return withTera(*fallback);
 }
 

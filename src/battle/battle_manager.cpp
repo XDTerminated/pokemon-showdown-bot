@@ -1,6 +1,7 @@
 #include "battle/battle_manager.h"
 
 #include <algorithm>
+#include <fstream>
 #include <iostream>
 
 #include <nlohmann/json.hpp>
@@ -266,6 +267,12 @@ void BattleManager::battleFinished(const std::string& room, const std::string& r
 
 void BattleManager::queueNext() {
     if (finished_.load() >= maxBattles_) return;
+    // Graceful shutdown: a "stop.grind" file in the working directory stops
+    // re-queuing so live games finish cleanly before the process exits.
+    if (std::ifstream("stop.grind").good()) {
+        std::cout << "[battle] stop.grind present; not queuing further battles\n";
+        return;
+    }
     if (!challengeUser_.empty()) {
         std::cout << "[battle] Challenging " << challengeUser_ << " again...\n";
         client_.sendGlobal("/challenge " + challengeUser_ + ", " + format_);

@@ -33,6 +33,7 @@ public:
     // Finished the configured number of battles AND nothing is still live —
     // never shut down mid-game, it forfeits for a real opponent.
     bool done() const { return finished_.load() >= maxBattles_ && live_.load() == 0; }
+    bool idle() const { return live_.load() == 0; }  // no battles in flight
 
 private:
     struct ActiveBattle {
