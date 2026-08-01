@@ -85,6 +85,22 @@ int main(int argc, char** argv) {
         CHECK(after.us.mons[0].c.hpPercent == 100);  // Garchomp outspeeds: no Magma Storm
     }
 
+    // --- Regression: never click a status move that provably does nothing. ---
+    // (Glare on an already-paralyzed target was live-observed pre-fix: maximin
+    // flattening + a wide randomization band sampled the no-op.)
+    {
+        SimState s;
+        SimMon serperior = makeMon(dex, "Serperior", 80, {"glare", "leafstorm", "substitute"});
+        s.us.mons.push_back(serperior);
+        SimMon target = makeMon(dex, "Azumarill", 80, {"playrough", "aquajet"});
+        target.c.status = "par";  // already paralyzed
+        s.them.mons.push_back(target);
+        for (int i = 0; i < 10; ++i) {  // root is randomized: try repeatedly
+            const SearchResult r = bestAction(s, dex, 2);
+            CHECK(!(r.action.kind == Action::Move && r.action.moveId == "glare"));
+        }
+    }
+
     // --- Depth-3 search completes in sane time. ---
     {
         SimState s;

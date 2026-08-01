@@ -320,6 +320,59 @@ void pruneActions(std::vector<Action>& actions, const SimState& s, bool ours, si
 
 double searchValue(const SimState& s, const data::Dex& dex, int depth);
 
+// A move that provably does nothing from this position (Glare on a paralyzed
+// target, hazards already up, healing at full...). These pollute the search:
+// under maximin their worst case often equals a real move's, so they must be
+// filtered out, not out-scored.
+bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
+                 const data::Dex& dex) {
+    const data::MoveData* m = dex.move(moveId);
+    if (!m || m->category != data::MoveCategory::Status) return false;
+    const SimSide& atkSide = ours ? s.us : s.them;
+    const SimSide& defSide = ours ? s.them : s.us;
+    const SimMon& user = atkSide.mons[atkSide.active];
+    const SimMon& target = defSide.mons[defSide.active];
+
+    if (m->heals) return user.c.hpPercent >= 100;
+    if (!m->inflictsStatus.empty()) {
+        return !target.c.status.empty() || statusImmune(target, m->inflictsStatus);
+    }
+    if (m->selfBoostSum > 0) {
+        const auto& b = user.c.boosts;
+        const bool maxed = (m->selfBoostAtk <= 0 || b.atk >= 6) &&
+                           (m->selfBoostSpa <= 0 || b.spa >= 6) &&
+                           (m->selfBoostDef <= 0 || b.def >= 6) &&
+                           (m->selfBoostSpd <= 0 || b.spd >= 6) &&
+                           (m->selfBoostSpe <= 0 || b.spe >= 6);
+        return maxed;
+    }
+    if (moveId == "stealthrock") return defSide.cond.stealthRock;
+    if (moveId == "spikes") return defSide.cond.spikes >= 3;
+    if (moveId == "toxicspikes") return defSide.cond.toxicSpikes >= 2;
+    if (moveId == "stickyweb") return defSide.cond.stickyWeb;
+    if (moveId == "substitute") return user.substitute || user.c.hpPercent <= 25;
+    if (moveId == "leechseed") return target.leechSeed || hasType(target.c.types, "Grass");
+    if (moveId == "reflect") return atkSide.cond.reflect;
+    if (moveId == "lightscreen") return atkSide.cond.lightScreen;
+    if (moveId == "auroraveil") return atkSide.cond.auroraVeil;
+    if (moveId == "tailwind") return atkSide.cond.tailwind;
+    if (moveId == "rapidspin" || moveId == "defog") {
+        const auto& c = atkSide.cond;
+        return !(c.stealthRock || c.spikes > 0 || c.toxicSpikes > 0 || c.stickyWeb);
+    }
+    return false;
+}
+
+void dropUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours,
+                      const data::Dex& dex) {
+    std::vector<Action> kept;
+    for (const auto& a : actions) {
+        if (a.kind == Action::Move && uselessMove(s, ours, a.moveId, dex)) continue;
+        kept.push_back(a);
+    }
+    if (!kept.empty()) actions = std::move(kept);
+}
+
 // Maximin over the action matrix at this depth. At the root, instead of a
 // deterministic argmax, sample among near-best rows (foul-play's band) so the
 // policy can't be read and exploited by repeat opponents.
@@ -328,6 +381,8 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
     std::vector<Action> theirs = legalActions(s.them, true, dex);
     SearchResult result;
     if (ours.empty()) return result;
+    dropUselessMoves(ours, s, true, dex);
+    dropUselessMoves(theirs, s, false, dex);
     if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
 
     if (depth > 1) {
@@ -335,17 +390,57 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
         pruneActions(theirs, s, false, 4, dex);
     }
 
-    std::vector<double> rowValues(ours.size(), -1e18);
+    if (!root) {
+        double bestWorst = -1e18;
+        for (const auto& a : ours) {
+            double worst = 1e18;
+            for (const auto& b : theirs) {
+                const SimState next = simulateTurn(s, a, b, dex);
+                const double v =
+                    depth <= 1 ? evaluate(next, dex) : searchValue(next, dex, depth - 1);
+                worst = std::min(worst, v);
+                if (worst < bestWorst) break;  // alpha cut: row already dominated
+            }
+            if (worst > bestWorst) {
+                bestWorst = worst;
+                result.action = a;
+                result.value = worst;
+            }
+        }
+        return result;
+    }
+
+    // Root: full matrix, then drop "guaranteed" opponent columns — columns the
+    // opponent controls regardless of our action (spread ~ 0). Without this,
+    // one unavoidable bad outcome flattens every row's worst case and the
+    // decision degenerates into arbitrary play (research: pick_safest filter).
+    std::vector<std::vector<double>> matrix(ours.size(),
+                                            std::vector<double>(theirs.size()));
+    for (size_t i = 0; i < ours.size(); ++i) {
+        for (size_t j = 0; j < theirs.size(); ++j) {
+            const SimState next = simulateTurn(s, ours[i], theirs[j], dex);
+            matrix[i][j] =
+                depth <= 1 ? evaluate(next, dex) : searchValue(next, dex, depth - 1);
+        }
+    }
+    std::vector<size_t> cols;
+    for (size_t j = 0; j < theirs.size(); ++j) {
+        double lo = 1e18, hi = -1e18;
+        for (size_t i = 0; i < ours.size(); ++i) {
+            lo = std::min(lo, matrix[i][j]);
+            hi = std::max(hi, matrix[i][j]);
+        }
+        if (hi - lo > 15.0) cols.push_back(j);  // we can influence this outcome
+    }
+    if (cols.empty()) {
+        for (size_t j = 0; j < theirs.size(); ++j) cols.push_back(j);
+    }
+
+    std::vector<double> rowValues(ours.size());
     double bestWorst = -1e18;
     for (size_t i = 0; i < ours.size(); ++i) {
         double worst = 1e18;
-        for (const auto& b : theirs) {
-            const SimState next = simulateTurn(s, ours[i], b, dex);
-            const double v =
-                depth <= 1 ? evaluate(next, dex) : searchValue(next, dex, depth - 1);
-            worst = std::min(worst, v);
-            if (!root && worst < bestWorst) break;  // alpha cut (need full rows at root)
-        }
+        for (size_t j : cols) worst = std::min(worst, matrix[i][j]);
         rowValues[i] = worst;
         if (worst > bestWorst) {
             bestWorst = worst;
@@ -354,23 +449,22 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
         }
     }
 
-    if (root) {
-        // Keep rows within 25 eval points (~0.2 mons) of the best, sample by weight.
-        static thread_local std::mt19937 rng{std::random_device{}()};
-        std::vector<size_t> band;
-        std::vector<double> weights;
-        for (size_t i = 0; i < ours.size(); ++i) {
-            if (rowValues[i] >= bestWorst - 25.0) {
-                band.push_back(i);
-                weights.push_back(rowValues[i] - (bestWorst - 25.0) + 5.0);
-            }
+    // Narrow anti-exploitation band: near-ties only (8 points), sharply weighted.
+    static thread_local std::mt19937 rng{std::random_device{}()};
+    std::vector<size_t> band;
+    std::vector<double> weights;
+    for (size_t i = 0; i < ours.size(); ++i) {
+        if (rowValues[i] >= bestWorst - 8.0) {
+            band.push_back(i);
+            const double d = bestWorst - rowValues[i];
+            weights.push_back(1.0 / (1.0 + d));  // best ~5x more likely than -8
         }
-        if (band.size() > 1) {
-            std::discrete_distribution<size_t> dist(weights.begin(), weights.end());
-            const size_t pick = band[dist(rng)];
-            result.action = ours[pick];
-            result.value = rowValues[pick];
-        }
+    }
+    if (band.size() > 1) {
+        std::discrete_distribution<size_t> dist(weights.begin(), weights.end());
+        const size_t pick = band[dist(rng)];
+        result.action = ours[pick];
+        result.value = rowValues[pick];
     }
     return result;
 }
