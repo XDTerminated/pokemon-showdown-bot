@@ -158,7 +158,7 @@ hard gates — the simulator plays them out and the evaluator prices them.
   beats a certain loss 4 turns later"); never forfeit — early forfeits are free wins for
   opponents.
 
-## Not yet implemented (next steps)
+## Not yet implemented (see ROADMAP.md for the prioritized build plan)
 
 - MCTS/DUCT or mixed-Nash root solve (the full fix for maximin's conservatism).
 - Sampled opponent-set worlds with policy aggregation; count-weighted set predictions
