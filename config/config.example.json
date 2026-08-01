@@ -1,0 +1,8 @@
+{
+  "server_url": "wss://sim3.psim.us/showdown/websocket",
+  "login_url": "https://play.pokemonshowdown.com/api/login",
+  "username": "YOUR_USERNAME",
+  "password": "YOUR_PASSWORD",
+  "format": "gen9randombattle",
+  "avatar": ""
+}

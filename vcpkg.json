@@ -1,0 +1,8 @@
+{
+  "name": "pokemon-showdown-bot",
+  "version-string": "0.1.0",
+  "dependencies": [
+    "ixwebsocket",
+    "nlohmann-json"
+  ]
+}
