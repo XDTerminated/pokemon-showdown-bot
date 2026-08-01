@@ -22,11 +22,13 @@ A C++20 bot that plays Gen 9 Random Battles on [Pokémon Showdown](https://play.
 │   ├── main.cpp          # Entry point: wiring, main loop
 │   ├── net/              # WebSocket client, login/auth HTTP calls
 │   ├── protocol/         # Showdown message tokenizer + typed event structs
-│   ├── battle/           # Battle state tracking (our team, opponent info, field)
-│   ├── bot/              # Decision engine (starts random-legal, gets smarter later)
-│   └── util/             # Logging, config loading, helpers
-├── data/                 # Cached game data (pokedex/moves JSON) if needed
-├── tests/                # Unit tests (protocol parsing is very testable)
+│   ├── battle/           # Battle manager, request parsing, observed-state tracking
+│   ├── bot/              # Agents: random baseline + type-effectiveness v1
+│   ├── data/             # Dex: loads/indexes the game data below
+│   └── util/             # Config loading, id normalization
+├── data/                 # Pokedex, moves, items, abilities, randbats sets, type chart
+├── scripts/              # update-data.ps1 refreshes the downloaded data files
+├── tests/                # ctest suites: dex-test, battle-state-test
 └── docs/                 # Design notes, protocol references
 ```
 
@@ -73,6 +75,8 @@ Options:
 |---|---|---|
 | `username` / `password` | — | Showdown login. Empty password = play as an unregistered name. |
 | `format` | `gen9randombattle` | Format to queue/challenge in. |
+| `agent` | `effective` | `effective` = type-effectiveness play; `random` = random legal moves. |
+| `data_dir` | `data` | Where the game-data JSONs live (see `scripts/update-data.ps1`). |
 | `max_battles` | `1` | Exit after this many finished battles. |
 | `ladder` | `true` | Search the ladder. `false` = idle and accept incoming challenges (one at a time). |
 | `challenge_user` | `""` | If set, (re-)challenge this user until `max_battles` is reached (requires a registered account to send challenges). |

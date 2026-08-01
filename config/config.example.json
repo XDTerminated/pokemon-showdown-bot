@@ -5,6 +5,7 @@
   "password": "YOUR_PASSWORD",
   "format": "gen9randombattle",
   "avatar": "",
+  "agent": "effective",
   "challenge_user": "",
   "max_battles": 1
 }

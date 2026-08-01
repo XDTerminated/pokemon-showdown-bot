@@ -105,6 +105,22 @@ Dex Dex::load(const std::string& dataDir) {
         dex.randbats_.emplace(util::toId(speciesName), std::move(set));
     }
 
+    const auto items = loadJsonFile(dataDir + "/items.json");
+    for (const auto& [id, entry] : items.items()) {
+        ItemData item;
+        item.name = entry.value("name", id);
+        item.shortDesc = entry.value("shortDesc", entry.value("desc", ""));
+        dex.items_.emplace(id, std::move(item));
+    }
+
+    const auto abilities = loadJsonFile(dataDir + "/abilities.json");
+    for (const auto& [id, entry] : abilities.items()) {
+        AbilityData ability;
+        ability.name = entry.value("name", id);
+        ability.shortDesc = entry.value("shortDesc", entry.value("desc", ""));
+        dex.abilities_.emplace(id, std::move(ability));
+    }
+
     const auto chart = loadJsonFile(dataDir + "/typechart.json");
     for (const auto& [attacker, row] : chart.items()) {
         for (const auto& [defender, mult] : row.items()) {
@@ -128,6 +144,16 @@ const MoveData* Dex::move(const std::string& nameOrId) const {
 const RandbatsSet* Dex::randbats(const std::string& nameOrId) const {
     auto it = randbats_.find(util::toId(nameOrId));
     return it == randbats_.end() ? nullptr : &it->second;
+}
+
+const ItemData* Dex::item(const std::string& nameOrId) const {
+    auto it = items_.find(util::toId(nameOrId));
+    return it == items_.end() ? nullptr : &it->second;
+}
+
+const AbilityData* Dex::ability(const std::string& nameOrId) const {
+    auto it = abilities_.find(util::toId(nameOrId));
+    return it == abilities_.end() ? nullptr : &it->second;
 }
 
 double Dex::effectiveness(const std::string& attackType,

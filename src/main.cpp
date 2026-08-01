@@ -7,6 +7,7 @@
 #include <ixwebsocket/IXNetSystem.h>
 
 #include "battle/battle_manager.h"
+#include "data/dex.h"
 #include "net/login.h"
 #include "net/showdown_client.h"
 #include "util/config.h"
@@ -36,12 +37,22 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    data::Dex dex;
+    try {
+        dex = data::Dex::load(cfg.data_dir);
+    } catch (const std::exception& e) {
+        std::cerr << "[data] " << e.what() << "\n";
+        return 1;
+    }
+    std::cout << "[data] Loaded " << dex.speciesCount() << " species, " << dex.moveCount()
+              << " moves, " << dex.randbatsCount() << " randbats sets, " << dex.itemCount()
+              << " items, " << dex.abilityCount() << " abilities\n";
+
     ix::initNetSystem();  // WSAStartup on Windows
 
     net::ShowdownClient client(cfg.server_url, cfg.insecure_tls);
 
-    battle::BattleManager battles(client, cfg.username, cfg.format, cfg.challenge_user,
-                                  cfg.max_battles, cfg.ladder);
+    battle::BattleManager battles(client, cfg, dex);
 
     // The server re-sends |updateuser| on idle-status changes, renames, etc.,
     // so post-login actions must only run once per login handshake.

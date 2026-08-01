@@ -9,15 +9,16 @@
 
 namespace battle {
 
-BattleManager::BattleManager(net::ShowdownClient& client, const std::string& username,
-                             std::string format, std::string challengeUser, int maxBattles,
-                             bool ladder)
+BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
+                             const data::Dex& dex)
     : client_(client),
-      userId_(net::toUserId(username)),
-      format_(std::move(format)),
-      challengeUser_(std::move(challengeUser)),
-      maxBattles_(maxBattles),
-      ladder_(ladder) {}
+      userId_(net::toUserId(cfg.username)),
+      format_(cfg.format),
+      challengeUser_(cfg.challenge_user),
+      maxBattles_(cfg.max_battles),
+      ladder_(cfg.ladder),
+      useRandomAgent_(cfg.agent == "random"),
+      effectiveAgent_(dex) {}
 
 void BattleManager::onLoggedIn() {
     if (!challengeUser_.empty()) {
@@ -42,6 +43,8 @@ void BattleManager::handleMessage(const protocol::Message& msg) {
 void BattleManager::handleBattleMessage(const protocol::Message& msg) {
     auto& state = battles_[msg.room];
     if (state.over) return;
+
+    state.state.observe(msg, userId_);
 
     if (msg.type == "init") {
         if (!state.started) {  // re-join after a reconnect fires |init| again
@@ -93,7 +96,9 @@ void BattleManager::handleRequest(const std::string& room, const std::string& js
     auto& state = battles_[room];
     state.rqid = parsed->rqid;
 
-    const std::string choice = agent_.choose(*parsed);
+    const std::string choice = useRandomAgent_
+                                   ? randomAgent_.choose(*parsed)
+                                   : effectiveAgent_.choose(*parsed, state.state);
     if (choice.empty()) return;  // wait request — opponent is acting
 
     client_.sendRoom(room, "/choose " + choice + "|" + std::to_string(parsed->rqid));

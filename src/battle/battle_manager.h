@@ -4,9 +4,13 @@
 #include <string>
 #include <unordered_map>
 
+#include "battle/battle_state.h"
+#include "bot/effective_agent.h"
 #include "bot/random_agent.h"
+#include "data/dex.h"
 #include "net/showdown_client.h"
 #include "protocol/message.h"
+#include "util/config.h"
 
 namespace battle {
 
@@ -15,8 +19,7 @@ namespace battle {
 // All handleMessage calls arrive on the websocket thread.
 class BattleManager {
 public:
-    BattleManager(net::ShowdownClient& client, const std::string& username,
-                  std::string format, std::string challengeUser, int maxBattles, bool ladder);
+    BattleManager(net::ShowdownClient& client, const Config& cfg, const data::Dex& dex);
 
     void onLoggedIn();  // called once per login: start searching or challenging
     void handleMessage(const protocol::Message& msg);
@@ -31,6 +34,7 @@ private:
         int defaultedRqid = -1;  // rqid we already fell back to /choose default for
         bool started = false;    // saw |init| (guards double-count on reconnect re-join)
         bool over = false;
+        BattleState state;       // everything observed about this battle
     };
 
     void handleBattleMessage(const protocol::Message& msg);
@@ -45,8 +49,10 @@ private:
     std::string challengeUser_;  // if set, challenge this user instead of laddering
     int maxBattles_;
     bool ladder_;
+    bool useRandomAgent_;
 
-    bot::RandomAgent agent_;
+    bot::RandomAgent randomAgent_;
+    bot::EffectiveAgent effectiveAgent_;
     std::unordered_map<std::string, ActiveBattle> battles_;
     std::atomic<int> finished_{0};
     std::atomic<int> live_{0};   // battles started but not yet over

@@ -11,7 +11,9 @@ find_package(nlohmann_json CONFIG REQUIRED)
 add_executable(showdown-bot
     src/main.cpp
     src/battle/battle_manager.cpp
+    src/battle/battle_state.cpp
     src/battle/request.cpp
+    src/bot/effective_agent.cpp
     src/bot/random_agent.cpp
     src/data/dex.cpp
     src/net/login.cpp
@@ -51,3 +53,15 @@ endif()
 add_test(NAME dex-test
          COMMAND dex-test
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(battle-state-test
+    tests/battle_state_test.cpp
+    src/battle/battle_state.cpp
+    src/protocol/message.cpp
+)
+target_include_directories(battle-state-test PRIVATE src)
+if(MINGW)
+    target_link_options(battle-state-test PRIVATE -static)
+endif()
+
+add_test(NAME battle-state-test COMMAND battle-state-test)

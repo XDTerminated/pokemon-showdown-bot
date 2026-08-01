@@ -28,6 +28,16 @@ struct MoveData {
     int priority = 0;
 };
 
+struct ItemData {
+    std::string name;       // "Leftovers"
+    std::string shortDesc;  // what it does, one line
+};
+
+struct AbilityData {
+    std::string name;       // "Intimidate"
+    std::string shortDesc;
+};
+
 struct RandbatsRole {
     std::string name;                     // "Fast Attacker", "Bulky Setup", ...
     std::vector<std::string> moves;       // move ids
@@ -56,6 +66,8 @@ public:
     const Species* species(const std::string& nameOrId) const;
     const MoveData* move(const std::string& nameOrId) const;
     const RandbatsSet* randbats(const std::string& nameOrId) const;
+    const ItemData* item(const std::string& nameOrId) const;
+    const AbilityData* ability(const std::string& nameOrId) const;
 
     // Combined multiplier of attackType into a defender's type list
     // (0, 0.25, 0.5, 1, 2, or 4). Unknown types count as neutral.
@@ -65,11 +77,15 @@ public:
     size_t speciesCount() const { return species_.size(); }
     size_t moveCount() const { return moves_.size(); }
     size_t randbatsCount() const { return randbats_.size(); }
+    size_t itemCount() const { return items_.size(); }
+    size_t abilityCount() const { return abilities_.size(); }
 
 private:
     std::unordered_map<std::string, Species> species_;
     std::unordered_map<std::string, MoveData> moves_;
     std::unordered_map<std::string, RandbatsSet> randbats_;
+    std::unordered_map<std::string, ItemData> items_;
+    std::unordered_map<std::string, AbilityData> abilities_;
     std::unordered_map<std::string, std::unordered_map<std::string, double>> typeChart_;
 };
 

@@ -24,6 +24,7 @@ std::optional<Request> Request::parse(const std::string& json) {
 
     if (j.contains("active") && j["active"].is_array() && !j["active"].empty()) {
         const auto& active = j["active"][0];
+        req.trapped = active.value("trapped", false) || active.value("maybeTrapped", false);
         // canTerastallize is the tera type as a string when available
         if (active.contains("canTerastallize") && active["canTerastallize"].is_string()) {
             req.teraType = active["canTerastallize"].get<std::string>();
@@ -45,6 +46,15 @@ std::optional<Request> Request::parse(const std::string& json) {
             slot.details = p.value("details", "");
             slot.condition = p.value("condition", "");
             slot.active = p.value("active", false);
+            slot.item = p.value("item", "");
+            slot.ability = p.value("ability", p.value("baseAbility", ""));
+            slot.teraType = p.value("teraType", "");
+            slot.terastallized = !p.value("terastallized", std::string()).empty();
+            if (p.contains("moves") && p["moves"].is_array()) {
+                for (const auto& m : p["moves"]) {
+                    if (m.is_string()) slot.moves.push_back(m.get<std::string>());
+                }
+            }
             req.team.push_back(std::move(slot));
         }
     }
