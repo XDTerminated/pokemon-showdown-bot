@@ -39,11 +39,16 @@ int main(int argc, char** argv) {
 
     net::ShowdownClient client(cfg.server_url, cfg.insecure_tls);
 
+    // The server re-sends |updateuser| on idle-status changes, renames, etc.,
+    // so post-login actions must only run once per login handshake.
+    bool loggedIn = false;
+
     client.setMessageHandler([&](const protocol::Message& msg) {
         // Log all traffic for now so we can see everything the server tells us.
         std::cout << (msg.room.empty() ? "" : "[" + msg.room + "] ") << msg.raw << "\n";
 
         if (msg.type == "challstr") {
+            loggedIn = false;  // a challstr means a fresh connection/handshake
             // The challstr itself contains '|', so rejoin the args.
             const std::string challstr = protocol::joinArgs(msg.args);
             std::cout << "[login] Received challstr, logging in as " << cfg.username << "...\n";
@@ -57,7 +62,8 @@ int main(int argc, char** argv) {
         } else if (msg.type == "updateuser") {
             // |updateuser|USER|NAMED|AVATAR|SETTINGS — NAMED is "1" once we're logged in.
             const bool named = msg.args.size() > 1 && msg.args[1] == "1";
-            if (named) {
+            if (named && !loggedIn) {
+                loggedIn = true;
                 std::cout << "[login] Logged in. Connection is fully up.\n";
                 if (!cfg.avatar.empty()) {
                     client.sendGlobal("/avatar " + cfg.avatar);
