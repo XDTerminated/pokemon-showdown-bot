@@ -22,6 +22,11 @@ class BattleManager {
 public:
     BattleManager(net::ShowdownClient& client, const Config& cfg, const data::Dex& dex);
 
+private:
+    const data::Dex& dex_;
+
+public:
+
     void onLoggedIn();  // called once per login: start searching or challenging
     void handleMessage(const protocol::Message& msg);
 
@@ -36,10 +41,18 @@ private:
         bool started = false;    // saw |init| (guards double-count on reconnect re-join)
         bool over = false;
         BattleState state;       // everything observed about this battle
+
+        // Turn-order observation for Choice Scarf inference.
+        double ourEffSpeed = 0;      // our active's effective speed (from the request)
+        int movesThisTurn = 0;       // 0/1/2 |move| lines seen this turn
+        bool firstMoverWasOpp = false;
+        std::string firstMoveId;     // the first mover's move (priority check)
+        bool turnTainted = false;    // switch/|cant| this turn invalidates the read
     };
 
     void handleBattleMessage(const protocol::Message& msg);
     void handleRequest(const std::string& room, const std::string& json);
+    void observeTurnOrder(ActiveBattle& state, const protocol::Message& msg);
     void handleChallenges(const std::string& json);
     void battleFinished(const std::string& room, const std::string& resultLine);
     void queueNext();  // start the next battle if we still owe some

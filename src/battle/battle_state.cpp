@@ -83,17 +83,42 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
 
     if (args.empty()) return;
 
-    // Boosts belong to the active slot: any switch on a side resets that side's stages.
+    // Boosts and volatiles belong to the active slot: switches reset them.
     if ((msg.type == "switch" || msg.type == "drag" || msg.type == "replace") &&
         !ourSide_.empty()) {
         (isOpponent(args[0]) ? oppBoosts_ : ourBoosts_).reset();
+        if (!isOpponent(args[0])) {
+            ourSubstitute_ = ourLeechSeed_ = ourConfused_ = false;
+        }
+    }
+
+    // Volatile starts/ends (both sides).
+    if ((msg.type == "-start" || msg.type == "-end") && args.size() > 1) {
+        const bool start = msg.type == "-start";
+        const std::string what = util::toId(args[1]);  // "Substitute", "move: Leech Seed"...
+        const bool opponentSide = isOpponent(args[0]);
+        auto apply = [&](bool& sub, bool& leech, bool& conf) {
+            if (what.find("substitute") != std::string::npos) sub = start;
+            else if (what.find("leechseed") != std::string::npos) leech = start;
+            else if (what == "confusion") conf = start;
+        };
+        if (opponentSide) {
+            if (ObservedPokemon* mon = findOpponent(args[0])) {
+                apply(mon->substitute, mon->leechSeed, mon->confused);
+            }
+        } else {
+            apply(ourSubstitute_, ourLeechSeed_, ourConfused_);
+        }
     }
 
     if (!isOpponent(args[0])) return;
 
     if (msg.type == "switch" || msg.type == "drag" || msg.type == "replace") {
         // |switch|p2a: Nick|Great Tusk, L77|100/100
-        for (auto& mon : opponents_) mon.active = false;
+        for (auto& mon : opponents_) {
+            mon.active = false;
+            mon.substitute = mon.leechSeed = mon.confused = false;  // volatiles end on switch
+        }
         ObservedPokemon* mon = upsertOpponent(args[0], args.size() > 1 ? args[1] : "");
         if (args.size() > 2) mon->condition = args[2];
         mon->active = true;
@@ -169,6 +194,13 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
 
 const ObservedPokemon* BattleState::opponentActive() const {
     for (const auto& mon : opponents_) {
+        if (mon.active) return &mon;
+    }
+    return nullptr;
+}
+
+ObservedPokemon* BattleState::opponentActiveMutable() {
+    for (auto& mon : opponents_) {
         if (mon.active) return &mon;
     }
     return nullptr;

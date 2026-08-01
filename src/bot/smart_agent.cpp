@@ -410,6 +410,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         if (slot.active) {
             activeIdx = i;
             for (const auto& e : evals) m.moves.push_back(e.option->id);
+            m.substitute = state.ourSubstitute();
+            m.leechSeed = state.ourLeechSeed();
+            m.confused = state.ourConfused();
         } else {
             m.moves = slot.moves;
         }
@@ -437,6 +440,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
         }
         m.moves = p.possibleMoves;
+        m.substitute = mon.substitute;
+        m.leechSeed = mon.leechSeed;
+        m.confused = mon.confused;
         if (!mon.teraType.empty()) sim.them.teraUsed = true;
         if (&mon == opp) oppIdx = i;
         sim.them.mons.push_back(std::move(m));

@@ -89,6 +89,9 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
             const auto& b = m.c.boosts;
             score += boostValue(b.atk, 30) + boostValue(b.spa, 30) + boostValue(b.spe, 30) +
                      boostValue(b.def, 15) + boostValue(b.spd, 15);
+            if (m.substitute) score += 40;
+            if (m.leechSeed) score -= 30;
+            if (m.confused) score -= 20;
         }
     }
     if (side.cond.reflect) score += kReflect;
@@ -140,8 +143,14 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
             !statusImmune(defender, move->inflictsStatus) && move->accuracyFraction() >= 0.7) {
             defender.c.status = move->inflictsStatus;
         }
-        // Hazards / removal / screens.
+        // Hazards / removal / screens / key volatiles.
         const std::string& id = moveId;
+        if (id == "substitute" && !attacker.substitute && attacker.c.hpPercent > 25) {
+            attacker.substitute = true;
+            attacker.c.hpPercent -= 25;
+        } else if (id == "leechseed" && !hasType(defender.c.types, "Grass")) {
+            defender.leechSeed = true;
+        }
         if (id == "stealthrock") defSide.cond.stealthRock = true;
         else if (id == "spikes") defSide.cond.spikes = std::min(defSide.cond.spikes + 1, 3);
         else if (id == "toxicspikes") {
@@ -229,6 +238,7 @@ void endOfTurn(SimSide& side) {
     if (m.fainted()) return;
     if (m.c.status == "brn" || m.c.status == "psn") m.c.hpPercent -= 6;
     if (m.c.status == "tox") m.c.hpPercent -= 10;  // averaged ramp
+    if (m.leechSeed) m.c.hpPercent -= 12;          // (drain to the other side ignored)
     if (m.c.item == "leftovers" || m.c.item == "blacksludge") {
         m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
     }
@@ -243,6 +253,8 @@ double actionPriority(const SimSide& side, const Action& a, const data::Dex& dex
 void applySwitch(SimSide& side, const Action& a, const data::Dex& dex) {
     if (a.kind != Action::Switch || a.switchTo >= side.mons.size()) return;
     if (side.mons[a.switchTo].fainted()) return;
+    SimMon& out = side.mons[side.active];
+    out.substitute = out.leechSeed = out.confused = false;  // volatiles end on switch
     side.active = a.switchTo;
     side.mons[side.active].c.boosts.reset();
     // Entry hazards chip the incoming mon — same math as the evaluator.
@@ -382,7 +394,12 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth) {
 }  // namespace
 
 double evaluate(const SimState& s, const data::Dex& dex) {
-    return sideScore(s.us, dex) - sideScore(s.them, dex);
+    double score = sideScore(s.us, dex) - sideScore(s.them, dex);
+    // High-ladder tera discipline: "the first one to tera often loses" — being
+    // the only side to have spent tera is worth a bit extra beyond USED_TERA.
+    if (s.us.teraUsed && !s.them.teraUsed) score -= 15;
+    if (s.them.teraUsed && !s.us.teraUsed) score += 15;
+    return score;
 }
 
 SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,

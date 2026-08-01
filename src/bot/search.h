@@ -14,6 +14,9 @@ struct SimMon {
     battle::calc::Combatant c;       // stats/types/tera/status/hp/boosts/ability/item
     std::vector<std::string> moves;  // usable move ids (ours: real; theirs: predicted)
     std::string pendingTeraType;     // what this mon would tera into
+    bool substitute = false;         // active-mon volatiles (poke-engine: +40/-30/-20)
+    bool leechSeed = false;
+    bool confused = false;
     bool fainted() const { return c.hpPercent <= 0; }
 };
 

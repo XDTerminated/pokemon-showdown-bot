@@ -32,6 +32,8 @@ int main() {
         "|switch|p2a: Valiant|Iron Valiant, L77|100/100\n"
         "|move|p2a: Valiant|Moonblast|p1a: Us\n"
         "|-terastallize|p2a: Valiant|Steel\n"
+        "|-start|p2a: Valiant|Substitute\n"
+        "|-start|p1a: Us|move: Leech Seed\n"
         "|-boost|p2a: Valiant|atk|2\n"
         "|-unboost|p1a: Us|def|1\n"
         "|-weather|RainDance\n"
@@ -65,6 +67,11 @@ int main() {
     CHECK(valiant.fainted && !valiant.active && valiant.hpPercent() == 0);
 
     CHECK(state.opponentActive() == nullptr);  // active mon fainted
+
+    // Volatiles.
+    CHECK(state.opponentTeam()[1].substitute);
+    CHECK(state.ourLeechSeed());
+    CHECK(!state.ourSubstitute());
 
     // Field tracking.
     CHECK(state.opponentBoosts().atk == 2);

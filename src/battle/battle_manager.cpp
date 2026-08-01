@@ -5,14 +5,18 @@
 
 #include <nlohmann/json.hpp>
 
+#include "battle/calc.h"
+#include "battle/opponent_model.h"
 #include "battle/request.h"
 #include "net/login.h"
+#include "util/ids.h"
 
 namespace battle {
 
 BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
                              const data::Dex& dex)
-    : client_(client),
+    : dex_(dex),
+      client_(client),
       userId_(net::toUserId(cfg.username)),
       format_(cfg.format),
       challengeUser_(cfg.challenge_user),
@@ -73,6 +77,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
     if (state.over) return;
 
     state.state.observe(msg, userId_);
+    observeTurnOrder(state, msg);
 
     if (msg.type == "init") {
         if (!state.started) {  // re-join after a reconnect fires |init| again
@@ -117,12 +122,95 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
     }
 }
 
+// Choice Scarf inference (foul-play's highest-value trick): if the opponent
+// moved first at equal priority when their estimated max speed says they
+// couldn't have, they hold a Scarf. Guarded against switches, |cant|, boosts,
+// paralysis, weather-speed abilities, Booster Energy, and tailwind.
+void BattleManager::observeTurnOrder(ActiveBattle& state, const protocol::Message& msg) {
+    if (msg.type == "turn") {
+        state.movesThisTurn = 0;
+        state.turnTainted = false;
+        return;
+    }
+    if (msg.type == "switch" || msg.type == "drag" || msg.type == "cant" ||
+        msg.type == "replace") {
+        state.turnTainted = true;
+        return;
+    }
+    if (msg.type != "move" || msg.args.size() < 2) return;
+
+    ++state.movesThisTurn;
+    const bool isOpp = !msg.args[0].empty() && msg.args[0][0] == 'p' &&
+                       msg.args[0].substr(0, 2) != state.state.ourSide();
+    if (state.movesThisTurn == 1) {
+        state.firstMoverWasOpp = isOpp;
+        state.firstMoveId = util::toId(msg.args[1]);
+        return;
+    }
+    if (state.movesThisTurn != 2 || state.turnTainted || !state.firstMoverWasOpp ||
+        state.ourEffSpeed <= 0) {
+        return;
+    }
+
+    battle::ObservedPokemon* opp = state.state.opponentActiveMutable();
+    if (!opp || !opp->item.empty()) return;
+    // Both moves must be equal priority for turn order to reflect speed.
+    const data::MoveData* first = dex_.move(state.firstMoveId);
+    const data::MoveData* second = dex_.move(util::toId(msg.args[1]));
+    if (!first || !second || first->priority != second->priority) return;
+
+    // Conditions that legitimately explain them moving first: skip the read.
+    if (!state.state.weather().empty()) return;
+    if (state.state.opponentBoosts().spe != 0 || opp->status == "par") return;
+    if (state.state.opponentConditions().tailwind || state.state.ourConditions().tailwind) {
+        return;
+    }
+    const battle::PredictedSet predicted = battle::predictSet(*opp, dex_);
+    for (const char* fast : {"boosterenergy"}) {
+        for (const auto& item : predicted.possibleItems) {
+            if (item == fast) return;
+        }
+    }
+    for (const char* a : {"swiftswim", "chlorophyll", "sandrush", "slushrush", "unburden",
+                          "quickfeet", "prankster"}) {
+        for (const auto& ability : predicted.possibleAbilities) {
+            if (ability == a) return;
+        }
+    }
+
+    const data::Species* species = dex_.species(opp->species);
+    if (!species) return;
+    const auto stats = battle::calc::estimateRandbatsStats(species->baseStats, opp->level());
+    if (stats.spe < state.ourEffSpeed && stats.spe * 3 / 2 >= state.ourEffSpeed) {
+        bool scarfPossible = false;
+        for (const auto& item : predicted.possibleItems) {
+            if (item == "choicescarf") scarfPossible = true;
+        }
+        if (scarfPossible) {
+            std::cout << "[battle] Inferred Choice Scarf on " << opp->species << "\n";
+            opp->item = "choicescarf";
+        }
+    }
+}
+
 void BattleManager::handleRequest(const std::string& room, const std::string& json) {
     auto parsed = Request::parse(json);
     if (!parsed) return;
 
     auto& state = battles_[room];
     state.rqid = parsed->rqid;
+
+    // Record our active's effective speed for the turn-order Scarf inference.
+    for (const auto& slot : parsed->team) {
+        if (!slot.active) continue;
+        battle::calc::Combatant c;
+        c.stats.spe = slot.stats.spe;
+        c.boosts = state.state.ourBoosts();
+        c.status = slot.statusToken();
+        c.item = slot.item;
+        state.ourEffSpeed = battle::calc::effectiveSpeed(
+            c, state.state.ourConditions().tailwind, state.state.weather());
+    }
 
     const std::string choice = agentName_ == "random"
                                    ? randomAgent_.choose(*parsed)

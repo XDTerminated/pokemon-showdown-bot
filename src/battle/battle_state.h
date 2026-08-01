@@ -26,6 +26,9 @@ struct ObservedPokemon {
     std::string lastMove;                 // last move id used (choice-lock tracking)
     bool enteredWithHazards = false;      // switched in while our hazards were up
     bool tookEntryHazardDamage = false;   // ever chipped by SR/Spikes (rules out Boots)
+    bool substitute = false;              // behind a Substitute right now
+    bool leechSeed = false;
+    bool confused = false;
 
     // 0..100, parsed from condition ("62/100 par" -> 62).
     int hpPercent() const;
@@ -64,6 +67,12 @@ public:
 
     const Boosts& ourBoosts() const { return ourBoosts_; }
     const Boosts& opponentBoosts() const { return oppBoosts_; }
+    bool ourSubstitute() const { return ourSubstitute_; }
+    bool ourLeechSeed() const { return ourLeechSeed_; }
+    bool ourConfused() const { return ourConfused_; }
+
+    // Manager-driven inference (e.g. Choice Scarf from turn order).
+    ObservedPokemon* opponentActiveMutable();
     const SideConditions& ourConditions() const { return ourConditions_; }
     const SideConditions& opponentConditions() const { return oppConditions_; }
     const std::string& weather() const { return weather_; }  // "RainDance", "" for none
@@ -82,6 +91,7 @@ private:
     Boosts ourBoosts_, oppBoosts_;                          // active mons only
     SideConditions ourConditions_, oppConditions_;
     std::string weather_;
+    bool ourSubstitute_ = false, ourLeechSeed_ = false, ourConfused_ = false;
 };
 
 }  // namespace battle
