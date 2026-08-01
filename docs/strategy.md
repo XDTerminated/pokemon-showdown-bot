@@ -129,6 +129,35 @@ hard gates — the simulator plays them out and the evaluator prices them.
   Max one L100 per team; max 2 of any type; max 3 weak to any type; max 1 double-weak.
 - Only one SR setter and one Web setter per team — removing that mon ends the hazard.
 
+## High-ladder corpus (Reddit research, top-50/#1 ladder players) — key takeaways
+
+- **Ladder calibration** (#1 player): 1000–1600 = wild west; 1600–1900 = predictions start;
+  1900–2300 = decided by positioning/sacking/hazard management; 2300+ = opponent modeling.
+  Top players hold ~80% winrate; ~20% of games are unwinnable on matchup.
+- **Tera discipline**: "the first one to tera often loses" (multiple 2000+ sources). Best use:
+  after the opponent spends theirs, to stop or start a game-deciding sweep. Our −75 eval cost
+  encodes this; consider penalizing early-game tera further.
+- **Choice-lock caution**: never lock into the opponent's last unrevealed mon — it's likely
+  their concealed setup wincon ("you're rolling the dice for a reverse-sweep", 2300 player).
+- **Wincon doctrine**: the wincon is positional, not the "best mon"; identify BOTH sides'
+  wincons, keep your check to theirs alive, hide yours (but not at all costs); you're never
+  winning while they have unrevealed mons; endgames are usually a prepared 1v1, not a sweep.
+- **Momentum framework** (2000+): get a 250+-Atk/SpA hitter in early and safely (pivot/
+  immunity/double-switch); don't attack into walls early; don't set up early; don't save
+  wallbreakers for late (they're fodder vs boosted threats); fast games → sack & revenge,
+  slow games → switch freely.
+- **Sacking is the 1900→2100 skill**: sack by role redundancy and worst speed tier; keep
+  low-HP fast mons as one-use pivots; a KO you're unprepared to follow up can be bad.
+- **Status is stronger in randbats than built formats** (clerics nearly extinct in gen 9);
+  para is the premier status; burn physical attackers; toxic beats hidden bulky wincons.
+- **Hazards vs momentum is genuinely contested at the top**: #1 player prefers +2 setup over
+  conceding a hazard layer; web ≈ tspikes > spikes > SR in the Boots era.
+- **Double-down rule**: after mutual KOs, send the mon whose weaknesses a teammate covers,
+  else an already-revealed mon — never burn a fresh reveal.
+- **Risk policy**: ahead = play safe, behind = raise variance, play to outs ("10% to win
+  beats a certain loss 4 turns later"); never forfeit — early forfeits are free wins for
+  opponents.
+
 ## Not yet implemented (next steps)
 
 - MCTS/DUCT or mixed-Nash root solve (the full fix for maximin's conservatism).
