@@ -277,6 +277,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
     }
     if (best.empty()) return "default";
     turnsSinceSwitch_ = 0;
+    lastDecision_ = "switch-pick score=" + std::to_string(static_cast<int>(bestScore));
     size_t pick = best[std::uniform_int_distribution<size_t>(0, best.size() - 1)(rng_)];
     return "switch " + std::to_string(pick + 1);
 }
@@ -315,6 +316,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 bestIdx = i;
             }
         }
+        lastDecision_ = "opening: strongest STAB";
         return bestScore >= 0 ? "move " + std::to_string(bestIdx + 1) : "default";
     }
 
@@ -383,13 +385,19 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 bestKO = &e;
             }
         }
-        if (bestKO && (outspeedSafe || !theyCanKOUs)) return withTera(*bestKO);
+        if (bestKO && (outspeedSafe || !theyCanKOUs)) {
+            lastDecision_ = "guaranteed KO";
+            return withTera(*bestKO);
+        }
     }
 
     // (b) Slower and about to be KO'd: a priority move that finishes them wins.
     if (!outspeedMaybe && theyCanKOUs) {
         for (const auto& e : evals) {
-            if (e.data->priority > 0 && e.damage.guaranteedKO(oppHp)) return withTera(e);
+            if (e.data->priority > 0 && e.damage.guaranteedKO(oppHp)) {
+                lastDecision_ = "priority finisher";
+                return withTera(e);
+            }
         }
     }
 
@@ -455,6 +463,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     if (best.action.kind == search::Action::Switch) {
         if (!req.trapped && turnsSinceSwitch_ > 1) {
             turnsSinceSwitch_ = 0;
+            lastDecision_ = "search switch v=" + std::to_string(static_cast<int>(best.value));
             return "switch " + std::to_string(best.action.switchTo + 1);
         }
         // Trapped or just switched: fall through to the best attacking move.
@@ -464,6 +473,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 // The search decides tera (it pays the -75 opportunity cost).
                 std::string choice = "move " + std::to_string(e.index + 1);
                 if (best.action.tera && teraAvailable) choice += " terastallize";
+                lastDecision_ = "search v=" + std::to_string(static_cast<int>(best.value)) +
+                                (best.action.tera ? " +tera" : "");
                 return choice;
             }
         }

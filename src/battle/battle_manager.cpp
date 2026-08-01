@@ -219,6 +219,10 @@ void BattleManager::handleRequest(const std::string& room, const std::string& js
                                    : smartAgent_.choose(*parsed, state.state);
     if (choice.empty()) return;  // wait request — opponent is acting
 
+    if (agentName_ != "random" && agentName_ != "effective") {
+        std::cout << "[decide] " << room << ": " << choice << " ("
+                  << smartAgent_.lastDecision() << ")\n";
+    }
     client_.sendRoom(room, "/choose " + choice + "|" + std::to_string(parsed->rqid));
 }
 
@@ -255,6 +259,7 @@ void BattleManager::battleFinished(const std::string& room, const std::string& r
     const int played = finished_.fetch_add(1) + 1;
     std::cout << "[battle] " << result << " " << room << " (" << wins_ << "/" << played
               << " won, target " << maxBattles_ << ")\n";
+    client_.sendRoom(room, "/savereplay");  // permanent record for post-game review
     client_.sendRoom(room, "/leave");
     queueNext();
 }

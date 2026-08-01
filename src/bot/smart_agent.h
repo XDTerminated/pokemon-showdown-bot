@@ -26,6 +26,9 @@ public:
     // Same contract as the other agents: "/choose" payload, "" for wait.
     std::string choose(const battle::Request& req, const battle::BattleState& state);
 
+    // One-line rationale for the most recent choice (for decision logging).
+    const std::string& lastDecision() const { return lastDecision_; }
+
 private:
     struct MoveEval {
         size_t index = 0;
@@ -64,6 +67,7 @@ private:
     std::mt19937 rng_;
     int searchDepth_;
     int turnsSinceSwitch_ = 99;
+    std::string lastDecision_;
 };
 
 }  // namespace bot
