@@ -31,7 +31,15 @@ Config Config::load(const std::string& path) {
     cfg.search_depth = j.value("search_depth", 2);
     cfg.data_dir = j.value("data_dir", "data");
     cfg.challenge_user = j.value("challenge_user", "");
-    cfg.accept_from = j.value("accept_from", "");
+    if (j.contains("accept_from")) {
+        if (j["accept_from"].is_array()) {
+            for (const auto& u : j["accept_from"]) {
+                if (u.is_string()) cfg.accept_from.push_back(u.get<std::string>());
+            }
+        } else if (j["accept_from"].is_string() && !j["accept_from"].get<std::string>().empty()) {
+            cfg.accept_from.push_back(j["accept_from"].get<std::string>());
+        }
+    }
     cfg.max_battles = j.value("max_battles", 1);
     cfg.ladder = j.value("ladder", true);
     cfg.log_protocol = j.value("log_protocol", false);

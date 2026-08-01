@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 struct Config {
     std::string server_url;
@@ -13,7 +14,7 @@ struct Config {
     int search_depth = 2;         // simulated turns the smart agent looks ahead
     std::string data_dir = "data";    // pokedex/moves/randbats/typechart JSONs
     std::string challenge_user;  // if set, challenge this user instead of laddering
-    std::string accept_from;     // if set, only accept challenges from this user
+    std::vector<std::string> accept_from;  // if non-empty, only accept challenges from these users
     int max_battles = 1;         // exit after this many battles
     bool ladder = true;          // search the ladder; false = idle and accept challenges
     bool log_protocol = false;   // print every raw protocol line (noisy, great for debugging)

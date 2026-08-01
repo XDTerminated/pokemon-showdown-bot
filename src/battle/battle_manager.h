@@ -48,7 +48,7 @@ private:
     std::string userId_;
     std::string format_;
     std::string challengeUser_;  // if set, challenge this user instead of laddering
-    std::string acceptFrom_;     // if set, only accept challenges from this userid
+    std::vector<std::string> acceptFrom_;  // if non-empty, only these userids may challenge
     int maxBattles_;
     bool ladder_;
     std::string agentName_;  // "smart" (default), "effective", "random"

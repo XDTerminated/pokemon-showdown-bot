@@ -1,5 +1,6 @@
 #include "battle/battle_manager.h"
 
+#include <algorithm>
 #include <iostream>
 
 #include <nlohmann/json.hpp>
@@ -15,10 +16,14 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
       userId_(net::toUserId(cfg.username)),
       format_(cfg.format),
       challengeUser_(cfg.challenge_user),
-      acceptFrom_(net::toUserId(cfg.accept_from)),
       maxBattles_(cfg.max_battles),
       ladder_(cfg.ladder),
       agentName_(cfg.agent),
+      acceptFrom_([&cfg] {
+          std::vector<std::string> ids;
+          for (const auto& u : cfg.accept_from) ids.push_back(net::toUserId(u));
+          return ids;
+      }()),
       effectiveAgent_(dex),
       smartAgent_(dex, cfg.search_depth) {}
 
@@ -47,7 +52,9 @@ void BattleManager::handleMessage(const protocol::Message& msg) {
         const std::string format = msg.args[3];
         const bool acceptMode = challengeUser_.empty() && !ladder_;
         const bool idle = live_.load() == 0 && !pendingAccept_ && finished_.load() < maxBattles_;
-        const bool allowed = acceptFrom_.empty() || challenger == acceptFrom_;
+        const bool allowed =
+            acceptFrom_.empty() ||
+            std::find(acceptFrom_.begin(), acceptFrom_.end(), challenger) != acceptFrom_.end();
         if (acceptMode && allowed && format == format_ && idle) {
             std::cout << "[battle] Accepting challenge from " << challenger << "\n";
             pendingAccept_ = true;
