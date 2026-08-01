@@ -13,6 +13,7 @@ namespace bot::search {
 struct SimMon {
     battle::calc::Combatant c;       // stats/types/tera/status/hp/boosts/ability/item
     std::vector<std::string> moves;  // usable move ids (ours: real; theirs: predicted)
+    std::string pendingTeraType;     // what this mon would tera into
     bool fainted() const { return c.hpPercent <= 0; }
 };
 
@@ -20,7 +21,9 @@ struct SimSide {
     std::vector<SimMon> mons;  // [active] is the one on the field
     size_t active = 0;
     battle::SideConditions cond;
-    int hiddenCount = 0;  // opponent mons not yet revealed (count into the eval)
+    int hiddenCount = 0;       // opponent mons not yet revealed (count into the eval)
+    bool teraAvailable = false;  // may still terastallize (generates tera actions)
+    bool teraUsed = false;       // -75 eval once spent (poke-engine USED_TERA)
 };
 
 struct SimState {
@@ -32,6 +35,7 @@ struct Action {
     enum Kind { Move, Switch } kind = Move;
     std::string moveId;   // Move
     size_t switchTo = 0;  // Switch: index into side.mons
+    bool tera = false;    // Move only: terastallize while using it
 };
 
 // Static position evaluation, our-side minus their-side, using the

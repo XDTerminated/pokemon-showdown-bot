@@ -100,10 +100,42 @@ hard gates — the simulator plays them out and the evaluator prices them.
 - Secondary-effect chances parsed exactly from Showdown's data, including multi-secondary
   moves, flinch chances, and stat-drop chances.
 
+## High-elo research round 2 (implemented)
+
+- **Root randomization**: the root decision samples among actions within 25 eval points of
+  the maximin best (foul-play's band) — a crude mixed strategy so repeat opponents can't
+  read and exploit a deterministic policy. Pure maximin is game-theoretically exploitable
+  for simultaneous moves (foul-play's author abandoned it for MCTS for this reason).
+- **Tera is a search action** with poke-engine's −75 opportunity cost in the evaluator
+  (~0.54 of a full mon). The search derives "tera freely on the last mon" and "tera to
+  convert the game-deciding KO" on its own; the old hard-coded rules are gone.
+- **Eval corrections**: per-mon score clamped ≥0 before the alive bonus (otherwise the
+  search avoids finishing off statused low-HP mons!); status–ability interactions (Guts
+  burn = +50, Poison Heal +15); switch-in hazard costs now identical to the eval's math.
+- **Faster wins preferred**: terminal nodes carry a depth bonus so won positions convert
+  instead of dawdling into the timer.
+
+## Format numbers worth remembering (research-verified, from the generator source)
+
+- Items across all mons: Leftovers ~25%, **Heavy-Duty Boots 18.4%**, Life Orb 15%,
+  any Choice item 15%, AV 5%. AV Pivot = always AV, never status moves, always has a
+  pivot move. Wallbreakers can never have a Scarf. Trick/Switcheroo ⇒ Choice item.
+- Boots concentrate exactly on Rock-weak mons (generator rule), so **SR average chip is
+  only ~10%** while **Spikes hits ~69% of mons** for 12.5–25% — Spikes > SR in gen 9.
+- **21% of species have exactly one possible tera type; 55.6% have ≤2** — precomputable
+  from the randbats data. 74% of teras change typing (defensive); bulky roles tera
+  defensively, offensive roles for STAB.
+- Levels ARE the tier list (winrate-balanced monthly): L64-75 = the format's Ubers.
+  Max one L100 per team; max 2 of any type; max 3 weak to any type; max 1 double-weak.
+- Only one SR setter and one Web setter per team — removing that mon ends the hazard.
+
 ## Not yet implemented (next steps)
 
-- Speed-range inference from turn order → Choice Scarf detection; reverse damage calc to
-  pin sets; Zoroark detection.
-- Count-weighted set predictions; pivot-move scouting bonus; win-condition concealment.
-- Intimidate on-switch modeling; Serene Grace chance doubling; contact-punish abilities.
-- Probabilistic branching in the simulator (secondary procs, damage-roll KO splits).
+- MCTS/DUCT or mixed-Nash root solve (the full fix for maximin's conservatism).
+- Sampled opponent-set worlds with policy aggregation; count-weighted set predictions
+  (pkmn publishes per-option probabilities at data.pkmn.cc/randbats/stats).
+- Reverse damage-calc set filtering; speed-range inference → Scarf detection; Zoroark
+  detection; the 0.8/0.2 revealed/unrevealed post-faint switch prior.
+- Item-priority-chain deduction (Rock-weak without Boots ⇒ provably holds a
+  higher-priority item); modeling opponent tera actions in the search.
+- Substitute/Leech Seed/confusion volatiles in state + eval (+40/−30/−20).

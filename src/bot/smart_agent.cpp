@@ -406,15 +406,18 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         search::SimMon m;
         m.c = ourCombatant(slot, state, slot.active);
         if (slot.fainted()) m.c.hpPercent = 0;
+        m.pendingTeraType = slot.teraType;
         if (slot.active) {
             activeIdx = i;
             for (const auto& e : evals) m.moves.push_back(e.option->id);
         } else {
             m.moves = slot.moves;
         }
+        if (slot.terastallized) sim.us.teraUsed = true;
         sim.us.mons.push_back(std::move(m));
     }
     sim.us.active = activeIdx;
+    sim.us.teraAvailable = teraAvailable && !sim.us.teraUsed;
 
     // Their side: revealed mons with predicted movesets; hidden ones count in eval.
     size_t oppIdx = 0;
@@ -434,6 +437,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
         }
         m.moves = p.possibleMoves;
+        if (!mon.teraType.empty()) sim.them.teraUsed = true;
         if (&mon == opp) oppIdx = i;
         sim.them.mons.push_back(std::move(m));
     }
@@ -450,7 +454,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // Trapped or just switched: fall through to the best attacking move.
     } else if (!best.action.moveId.empty()) {
         for (const auto& e : evals) {
-            if (e.option->id == best.action.moveId) return withTera(e);
+            if (e.option->id == best.action.moveId) {
+                // The search decides tera (it pays the -75 opportunity cost).
+                std::string choice = "move " + std::to_string(e.index + 1);
+                if (best.action.tera && teraAvailable) choice += " terastallize";
+                return choice;
+            }
         }
     }
 

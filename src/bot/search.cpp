@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 
 namespace bot::search {
 
@@ -28,12 +29,34 @@ double boostValue(int stage, double weight) {
 double statusValue(const SimMon& m) {
     const std::string& st = m.c.status;
     if (st.empty()) return 0;
+    const std::string& a = m.c.ability;
     if (st == "frz") return -40;
-    if (st == "tox") return -30;
+    if (st == "tox" || st == "psn") {
+        if (a == "poisonheal") return 15;  // status abusers WANT their status
+        if (a == "guts" || a == "marvelscale" || a == "quickfeet" || a == "toxicboost" ||
+            a == "magicguard") {
+            return 10;
+        }
+        return st == "tox" ? -30 : -10;
+    }
     if (st == "slp" || st == "par") return -25;
-    if (st == "brn") return m.c.stats.atk >= m.c.stats.spa ? -25 : -12;
-    if (st == "psn") return -10;
+    if (st == "brn") {
+        if (a == "guts" || a == "marvelscale" || a == "quickfeet") return 50;
+        return m.c.stats.atk >= m.c.stats.spa ? -25 : -12;
+    }
     return 0;
+}
+
+// SR entry damage as % of max HP; also used by applySwitch so the search's
+// switch costs agree with the evaluator.
+double stealthRockDamage(const SimMon& m, const data::Dex& dex) {
+    if (m.c.item == "heavydutyboots" || m.c.ability == "magicguard") return 0;
+    return 12.5 * dex.effectiveness("Rock", m.c.types);
+}
+
+bool isGrounded(const SimMon& m) {
+    return !hasType(m.c.types, "Flying") && m.c.ability != "levitate" &&
+           m.c.item != "airballoon";
 }
 
 double sideScore(const SimSide& side, const data::Dex& dex) {
@@ -41,24 +64,26 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
     for (size_t i = 0; i < side.mons.size(); ++i) {
         const SimMon& m = side.mons[i];
         if (m.fainted()) continue;
-        score += kAlive + m.c.hpPercent;
-        if (!m.c.item.empty()) score += kHasItem;
-        score += statusValue(m);
+
+        double monScore = m.c.hpPercent;
+        if (!m.c.item.empty()) monScore += kHasItem;
+        monScore += statusValue(m);
 
         // Hazard exposure per living mon.
         if (m.c.item != "heavydutyboots" && m.c.ability != "magicguard") {
             if (side.cond.stealthRock) {
-                score -= kSR * std::min(4.0, dex.effectiveness("Rock", m.c.types) * 2);
+                monScore -= kSR * std::min(4.0, dex.effectiveness("Rock", m.c.types) * 2);
             }
-            const bool grounded =
-                !hasType(m.c.types, "Flying") && m.c.ability != "levitate" &&
-                m.c.item != "airballoon";
-            if (grounded) {
-                score -= kSpikesLayer * side.cond.spikes;
-                score -= kTSpikes * side.cond.toxicSpikes;
-                if (side.cond.stickyWeb) score -= kWeb;
+            if (isGrounded(m)) {
+                monScore -= kSpikesLayer * side.cond.spikes;
+                monScore -= kTSpikes * side.cond.toxicSpikes;
+                if (side.cond.stickyWeb) monScore -= kWeb;
             }
         }
+
+        // Clamp before adding kAlive: a badly-statused low-HP mon must never
+        // score negative, or the search would prefer NOT finishing it off.
+        score += kAlive + std::max(0.0, monScore);
 
         if (i == side.active) {
             const auto& b = m.c.boosts;
@@ -70,6 +95,7 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
     if (side.cond.lightScreen) score += kLightScreen;
     if (side.cond.auroraVeil) score += kAuroraVeil;
     if (side.cond.tailwind) score += kTailwind;
+    if (side.teraUsed) score -= 75;  // poke-engine USED_TERA: tera is a resource
     score += side.hiddenCount * kHidden;
     return score;
 }
@@ -214,35 +240,42 @@ double actionPriority(const SimSide& side, const Action& a, const data::Dex& dex
     return m ? m->priority : 0;
 }
 
-void applySwitch(SimSide& side, const Action& a) {
+void applySwitch(SimSide& side, const Action& a, const data::Dex& dex) {
     if (a.kind != Action::Switch || a.switchTo >= side.mons.size()) return;
     if (side.mons[a.switchTo].fainted()) return;
     side.active = a.switchTo;
     side.mons[side.active].c.boosts.reset();
-    // Entry hazards chip the incoming mon.
+    // Entry hazards chip the incoming mon — same math as the evaluator.
     SimMon& m = side.mons[side.active];
-    if (m.c.item != "heavydutyboots" && m.c.ability != "magicguard") {
-        if (side.cond.stealthRock) m.c.hpPercent -= 12;  // neutral-ish approximation
-        const bool grounded = !hasType(m.c.types, "Flying") && m.c.ability != "levitate" &&
-                              m.c.item != "airballoon";
-        if (grounded && side.cond.spikes > 0) {
-            m.c.hpPercent -= side.cond.spikes == 1 ? 12 : side.cond.spikes == 2 ? 16 : 25;
-        }
+    if (side.cond.stealthRock) {
+        m.c.hpPercent -= static_cast<int>(stealthRockDamage(m, dex));
+    }
+    if (m.c.item != "heavydutyboots" && m.c.ability != "magicguard" && isGrounded(m) &&
+        side.cond.spikes > 0) {
+        m.c.hpPercent -= side.cond.spikes == 1 ? 12 : side.cond.spikes == 2 ? 16 : 25;
     }
 }
 
-std::vector<Action> legalActions(const SimSide& side, bool allowSwitch) {
+std::vector<Action> legalActions(const SimSide& side, bool allowSwitch,
+                                 const data::Dex& dex) {
     std::vector<Action> actions;
     const SimMon& active = side.mons[side.active];
     if (!active.fainted()) {
         for (const auto& mId : active.moves) {
-            actions.push_back({Action::Move, mId, 0});
+            actions.push_back({Action::Move, mId, 0, false});
+            // Terastallizing is a search action: only worthwhile alongside a
+            // damaging move (defensive tera emerges from opponent-threat rows).
+            if (side.teraAvailable && !side.teraUsed &&
+                !active.pendingTeraType.empty()) {
+                const data::MoveData* m = dex.move(mId);
+                if (m && m->basePower > 0) actions.push_back({Action::Move, mId, 0, true});
+            }
         }
     }
     if (allowSwitch) {
         for (size_t i = 0; i < side.mons.size(); ++i) {
             if (i != side.active && !side.mons[i].fainted()) {
-                actions.push_back({Action::Switch, "", i});
+                actions.push_back({Action::Switch, "", i, false});
             }
         }
     }
@@ -275,49 +308,75 @@ void pruneActions(std::vector<Action>& actions, const SimState& s, bool ours, si
 
 double searchValue(const SimState& s, const data::Dex& dex, int depth);
 
-// Maximin over the action matrix at this depth.
-SearchResult maximin(const SimState& s, const data::Dex& dex, int depth) {
-    std::vector<Action> ours = legalActions(s.us, true);
-    std::vector<Action> theirs = legalActions(s.them, true);
+// Maximin over the action matrix at this depth. At the root, instead of a
+// deterministic argmax, sample among near-best rows (foul-play's band) so the
+// policy can't be read and exploited by repeat opponents.
+SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool root) {
+    std::vector<Action> ours = legalActions(s.us, true, dex);
+    std::vector<Action> theirs = legalActions(s.them, true, dex);
     SearchResult result;
     if (ours.empty()) return result;
-    if (theirs.empty()) theirs.push_back({Action::Move, "", 0});
+    if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
 
     if (depth > 1) {
         pruneActions(ours, s, true, 6, dex);
         pruneActions(theirs, s, false, 4, dex);
     }
 
+    std::vector<double> rowValues(ours.size(), -1e18);
     double bestWorst = -1e18;
-    for (const auto& a : ours) {
+    for (size_t i = 0; i < ours.size(); ++i) {
         double worst = 1e18;
         for (const auto& b : theirs) {
-            const SimState next = simulateTurn(s, a, b, dex);
+            const SimState next = simulateTurn(s, ours[i], b, dex);
             const double v =
                 depth <= 1 ? evaluate(next, dex) : searchValue(next, dex, depth - 1);
             worst = std::min(worst, v);
-            if (worst < bestWorst) break;  // alpha cut: row already dominated
+            if (!root && worst < bestWorst) break;  // alpha cut (need full rows at root)
         }
+        rowValues[i] = worst;
         if (worst > bestWorst) {
             bestWorst = worst;
-            result.action = a;
+            result.action = ours[i];
             result.value = worst;
+        }
+    }
+
+    if (root) {
+        // Keep rows within 25 eval points (~0.2 mons) of the best, sample by weight.
+        static thread_local std::mt19937 rng{std::random_device{}()};
+        std::vector<size_t> band;
+        std::vector<double> weights;
+        for (size_t i = 0; i < ours.size(); ++i) {
+            if (rowValues[i] >= bestWorst - 25.0) {
+                band.push_back(i);
+                weights.push_back(rowValues[i] - (bestWorst - 25.0) + 5.0);
+            }
+        }
+        if (band.size() > 1) {
+            std::discrete_distribution<size_t> dist(weights.begin(), weights.end());
+            const size_t pick = band[dist(rng)];
+            result.action = ours[pick];
+            result.value = rowValues[pick];
         }
     }
     return result;
 }
 
 double searchValue(const SimState& s, const data::Dex& dex, int depth) {
-    // Terminal: someone is out of mons.
+    // Terminal: someone is out of mons. Deeper remaining depth = sooner = better
+    // (or worse) — the search prefers faster wins and slower losses.
     const auto alive = [](const SimSide& side) {
         for (const auto& m : side.mons) {
             if (!m.fainted()) return true;
         }
         return false;
     };
-    if (!alive(s.us)) return -10000 + evaluate(s, dex);
-    if (!alive(s.them) && s.them.hiddenCount == 0) return 10000 + evaluate(s, dex);
-    return maximin(s, dex, depth).value;
+    if (!alive(s.us)) return -10000 - 100.0 * depth + evaluate(s, dex);
+    if (!alive(s.them) && s.them.hiddenCount == 0) {
+        return 10000 + 100.0 * depth + evaluate(s, dex);
+    }
+    return maximin(s, dex, depth, false).value;
 }
 
 }  // namespace
@@ -330,8 +389,22 @@ SimState simulateTurn(const SimState& s, const Action& ours, const Action& their
                       const data::Dex& dex) {
     SimState next = s;
 
-    applySwitch(next.us, ours);
-    applySwitch(next.them, theirs);
+    applySwitch(next.us, ours, dex);
+    applySwitch(next.them, theirs, dex);
+
+    // Terastallization happens at turn start, before moves resolve.
+    auto applyTera = [](SimSide& side, const Action& a) {
+        if (a.kind == Action::Move && a.tera && side.teraAvailable && !side.teraUsed) {
+            SimMon& m = side.mons[side.active];
+            if (!m.pendingTeraType.empty()) {
+                m.c.teraType = m.pendingTeraType;
+                side.teraUsed = true;
+                side.teraAvailable = false;
+            }
+        }
+    };
+    applyTera(next.us, ours);
+    applyTera(next.them, theirs);
 
     struct Turn {
         bool us;
@@ -368,7 +441,7 @@ SimState simulateTurn(const SimState& s, const Action& ours, const Action& their
 }
 
 SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth) {
-    return maximin(s, dex, std::max(1, depth));
+    return maximin(s, dex, std::max(1, depth), true);
 }
 
 }  // namespace bot::search
