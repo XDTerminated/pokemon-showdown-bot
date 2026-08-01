@@ -99,6 +99,30 @@ double stabMultiplier(const Combatant& attacker, const std::string& moveType) {
     return originalType ? 1.5 : 1.0;
 }
 
+namespace {
+
+// Defender ability/item grants full immunity to this move type.
+bool defenderImmune(const Combatant& defender, const std::string& moveType) {
+    const std::string& a = defender.ability;
+    if (moveType == "Ground" &&
+        (a == "levitate" || defender.item == "airballoon")) {
+        return true;
+    }
+    if (moveType == "Fire" && (a == "flashfire" || a == "wellbakedbody")) return true;
+    if (moveType == "Water" &&
+        (a == "waterabsorb" || a == "stormdrain" || a == "dryskin")) {
+        return true;
+    }
+    if (moveType == "Electric" &&
+        (a == "voltabsorb" || a == "lightningrod" || a == "motordrive")) {
+        return true;
+    }
+    if (moveType == "Grass" && a == "sapsipper") return true;
+    return false;
+}
+
+}  // namespace
+
 DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defender,
                               const data::MoveData& move, const data::Dex& dex,
                               const DamageContext& ctx) {
@@ -107,12 +131,31 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
 
     const int steps = typeModSteps(move.type, defender, dex);
     if (steps == kImmune) return out;
+    if (defenderImmune(defender, move.type)) return out;
+    if (defender.ability == "wonderguard" && steps <= 0) return out;
 
     const bool physical = move.category == data::MoveCategory::Physical;
 
-    const int atkStat = boostedStat(physical ? attacker.stats.atk : attacker.stats.spa,
+    int rawAtk = physical ? attacker.stats.atk : attacker.stats.spa;
+    // Attacker ability/item stat modifiers (approximated as flat stat mods).
+    if (physical && (attacker.ability == "hugepower" || attacker.ability == "purepower")) {
+        rawAtk *= 2;
+    }
+    if (physical && attacker.ability == "guts" && !attacker.status.empty()) {
+        rawAtk = rawAtk * 3 / 2;
+    }
+    if (physical && attacker.item == "choiceband") rawAtk = rawAtk * 3 / 2;
+    if (!physical && attacker.item == "choicespecs") rawAtk = rawAtk * 3 / 2;
+
+    const int atkStat = boostedStat(rawAtk,
                                     physical ? attacker.boosts.atk : attacker.boosts.spa);
-    int defStat = boostedStat(physical ? defender.stats.def : defender.stats.spd,
+
+    int rawDef = physical ? defender.stats.def : defender.stats.spd;
+    if (physical && defender.ability == "furcoat") rawDef *= 2;
+    if (!physical && defender.item == "assaultvest") rawDef = rawDef * 3 / 2;
+    if (defender.item == "eviolite" && defender.nfe) rawDef = rawDef * 3 / 2;
+
+    int defStat = boostedStat(rawDef,
                               physical ? defender.boosts.def : defender.boosts.spd);
     // Sand grants Rock-types 1.5x SpD; snow grants Ice-types 1.5x Def (gen 9).
     if (!physical && ctx.weather == "Sandstorm" && hasType(defender.types, "Rock")) {
@@ -129,6 +172,7 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
         move.priority <= 0) {
         basePower = 60;
     }
+    if (attacker.ability == "technician" && basePower <= 60) basePower = basePower * 3 / 2;
 
     // base = tr(tr(tr(tr(2L/5 + 2) * BP * Atk) / Def) / 50) + 2
     double base = tr(2.0 * attacker.level / 5.0 + 2.0);
@@ -146,15 +190,35 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     }
     if (weatherMod != 1.0) base = pokeRound(base * weatherMod);
 
-    const double stab = stabMultiplier(attacker, move.type);
-    const bool burned = physical && attacker.status == "brn";
+    double stab = stabMultiplier(attacker, move.type);
+    if (attacker.ability == "adaptability" && stab >= 1.5) stab = stab == 2.0 ? 2.25 : 2.0;
+    const bool burned = physical && attacker.status == "brn" && attacker.ability != "guts";
     bool screened = false;
     if (ctx.defenderSide) {
         const auto& sc = *ctx.defenderSide;
         screened = sc.auroraVeil || (physical && sc.reflect) || (!physical && sc.lightScreen);
     }
 
-    // Roll -> STAB -> type (repeated doubling/halving) -> burn -> screens -> min 1.
+    // Final-modifier chain from abilities/items (approximate placement).
+    double finalMod = 1.0;
+    if (attacker.item == "lifeorb") finalMod *= 1.3;
+    if (attacker.ability == "tintedlens" && steps < 0) finalMod *= 2.0;
+    if ((defender.ability == "multiscale" || defender.ability == "shadowshield") &&
+        defender.hpPercent >= 100) {
+        finalMod *= 0.5;
+    }
+    if (defender.ability == "icescales" && !physical) finalMod *= 0.5;
+    if (defender.ability == "thickfat" && (move.type == "Fire" || move.type == "Ice")) {
+        finalMod *= 0.5;
+    }
+    if ((defender.ability == "filter" || defender.ability == "solidrock" ||
+         defender.ability == "prismarmor") &&
+        steps > 0) {
+        finalMod *= 0.75;
+    }
+
+    // Roll -> STAB -> type (repeated doubling/halving) -> burn -> screens ->
+    // final mods -> multihit -> min 1.
     auto finish = [&](int roll) {
         double d = tr(base * roll / 100.0);
         if (stab != 1.0) d = pokeRound(d * stab);
@@ -162,6 +226,8 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
         for (int i = 0; i > steps; --i) d = tr(d / 2.0);
         if (burned) d = tr(d / 2.0);
         if (screened) d = tr(d / 2.0);  // modify(d, 0.5) == floor for integers
+        if (finalMod != 1.0) d = pokeRound(d * finalMod);
+        if (move.expectedHits > 1) d = tr(d * move.expectedHits);
         return d > 0.0 ? d : 1.0;
     };
 
@@ -173,10 +239,23 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     return out;
 }
 
-double effectiveSpeed(const Combatant& mon, bool tailwind) {
+double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& weather) {
     double spe = boostedStat(mon.stats.spe, mon.boosts.spe);
-    if (tailwind) spe = pokeRound(spe * 2.0);
-    if (mon.status == "par") spe = tr(spe / 2.0);  // paralysis applies last
+    double mods = 1.0;
+    if (tailwind) mods *= 2.0;
+    if (mon.item == "choicescarf") mods *= 1.5;
+    if ((mon.ability == "swiftswim" && weather == "RainDance") ||
+        (mon.ability == "chlorophyll" && weather == "SunnyDay") ||
+        (mon.ability == "sandrush" && weather == "Sandstorm") ||
+        (mon.ability == "slushrush" && weather == "Snow")) {
+        mods *= 2.0;
+    } else if (mon.ability == "quickfeet" && !mon.status.empty()) {
+        mods *= 1.5;
+    }
+    if (mods != 1.0) spe = pokeRound(spe * mods);
+    if (mon.status == "par" && mon.ability != "quickfeet") {
+        spe = tr(spe / 2.0);  // paralysis applies last
+    }
     return spe;
 }
 

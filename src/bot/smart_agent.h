@@ -6,6 +6,7 @@
 
 #include "battle/battle_state.h"
 #include "battle/calc.h"
+#include "battle/opponent_model.h"
 #include "battle/request.h"
 #include "data/dex.h"
 
@@ -13,17 +14,11 @@ namespace bot {
 
 // Heuristic agent built from the randbats strategy research (poke-env
 // SimpleHeuristicsPlayer gates, poke-engine evaluator weights, foul-play's
-// set inference, Smogon randbats guides). One ply, no search tree:
+// set inference, Smogon randbats guides). One ply, no search tree.
 //
-//   1. Guaranteed KO while outspeeding (or surviving) -> take it.
-//   2. Slower + they can KO us + we have a priority KO -> priority move.
-//   3. Bad matchup + a good switch exists -> switch (with anti-loop guards).
-//   4. Hazards early, removal when our side is contaminated.
-//   5. Setup at full HP in a winning matchup; recovery when it net-gains;
-//      status when it beats attacking.
-//   6. Otherwise: damage-maximizing move, accuracy-weighted, risk-discounted,
-//      random pick within 75% of the best score.
-//   Tera: when it converts a non-KO into a KO, or on our last Pokemon.
+// Switching is decided by the KO race: expected turns for us to KO them vs
+// them to KO us (worst case over their still-possible sets, items and
+// abilities included), with entry damage + hazard chip charged to switch-ins.
 class SmartAgent {
 public:
     explicit SmartAgent(const data::Dex& dex);
@@ -36,27 +31,37 @@ private:
         size_t index = 0;
         const battle::MoveOption* option = nullptr;
         const data::MoveData* data = nullptr;
-        battle::calc::DamageEstimate damage;
+        battle::calc::DamageEstimate damage;  // worst case over their possible abilities/items
         double score = 0;
+    };
+
+    // Damage the opponent's active can do to `target` this turn.
+    struct Threat {
+        double maxPercent = 0;       // worst case over possible sets/items/abilities
+        double expectedPercent = 0;  // expected roll of that worst-case config
     };
 
     battle::calc::Combatant ourCombatant(const battle::TeamSlot& slot,
                                          const battle::BattleState& state, bool active) const;
     battle::calc::Combatant opponentCombatant(const battle::ObservedPokemon& mon,
-                                              const battle::BattleState& state) const;
-    // Worst-case % of OUR max HP the opponent's (possibly unrevealed) moves deal us.
-    double opponentThreat(const battle::ObservedPokemon& opp, const battle::TeamSlot& target,
+                                              const battle::BattleState& state,
+                                              const battle::PredictedSet& predicted) const;
+    Threat opponentThreat(const battle::ObservedPokemon& opp, const battle::TeamSlot& target,
                           const battle::BattleState& state) const;
-    double matchupScore(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
-                        const battle::BattleState& state) const;
+    // Our damage with `move`, pessimistic over the defender's possible abilities/items.
+    battle::calc::DamageEstimate ourDamage(const battle::calc::Combatant& attacker,
+                                           const battle::ObservedPokemon& opp,
+                                           const battle::BattleState& state,
+                                           const data::MoveData& move) const;
+    // Expected % (of target max HP) of the best accuracy-weighted attack from `slot`.
+    double bestAttackFrom(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
+                          const battle::BattleState& state) const;
     double hazardEntryCost(const battle::TeamSlot& slot,
                            const battle::BattleState& state) const;
-    std::string pickSwitch(const battle::Request& req, const battle::BattleState& state,
-                           bool forced);
+    std::string pickSwitch(const battle::Request& req, const battle::BattleState& state);
 
     const data::Dex& dex_;
     std::mt19937 rng_;
-    std::string lastSwitchRoomTag_;  // crude anti-ping-pong: room|turnCount marker
     int turnsSinceSwitch_ = 99;
 };
 

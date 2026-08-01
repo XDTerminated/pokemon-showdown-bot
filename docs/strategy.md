@@ -55,6 +55,28 @@ Distilled from primary sources, August 2026. This is the basis of `bot/smart_age
 - Status: freeze −40, toxic −30, sleep/para −25, burn −25×(physical moves), poison −10.
 - ~200 evaluator points ≈ a won game (sigmoid 0.0125).
 
+## Switching = the KO race
+
+Voluntary switching is decided by expected turns-to-KO in both directions (opponent damage
+is worst-case over their still-possible sets, items, and abilities): if we lose the race and
+a bench mon — after paying expected entry damage plus hazard chip — clearly wins it, switch.
+Anti-loop guards: never twice in a row, candidates arriving under 15% are rejected.
+
+## Abilities / items the calculator models
+
+- Immunities: Levitate, Flash Fire, Well-Baked Body, Water/Volt Absorb, Storm Drain,
+  Lightning Rod, Motor Drive, Dry Skin, Sap Sipper, Wonder Guard, Air Balloon.
+- Attack side: Huge/Pure Power, Guts (incl. burn-drop negation), Choice Band/Specs,
+  Life Orb, Technician, Adaptability, Tinted Lens.
+- Defense side: Fur Coat, Ice Scales, Thick Fat, Multiscale/Shadow Shield (full HP),
+  Filter/Solid Rock/Prism Armor, Assault Vest, Eviolite (NFE check).
+- Speed: Choice Scarf, weather abilities (Swift Swim etc.), Quick Feet, paralysis order.
+- When the opponent's ability/item is unknown, our outgoing damage is pessimistic (min over
+  their possibilities — "guaranteed KO" stays guaranteed) and their incoming damage is the
+  worst case (max over offensive items/abilities).
+- Move extras: secondary status chances (Scald burn etc.) scored as expected value, recoil
+  penalized, drain credited, multi-hit expected hits (3.17 for 2-5) multiplied in.
+
 ## Not yet implemented (next steps)
 
 - One-ply **maximin** over the opponent's move set with the "remove guaranteed columns" filter.
@@ -63,4 +85,4 @@ Distilled from primary sources, August 2026. This is the basis of `bot/smart_age
 - Count-weighted set predictions (pkmn data lacks usage counts; PS `sets.json` roles are
   uniform — could weight by role count).
 - Pivot-move (U-turn/Volt Switch) bonus for scouting turns; win-condition concealment.
-- Ability/item modifiers in the damage calc (Life Orb, Choice items, Intimidate, Multiscale).
+- Intimidate on-switch modeling; flinch secondaries; contact-punish abilities.

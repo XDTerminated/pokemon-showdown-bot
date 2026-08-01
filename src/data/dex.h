@@ -15,6 +15,7 @@ struct Species {
     std::string name;  // display name, e.g. "Great Tusk"
     std::vector<std::string> types;
     BaseStats baseStats;
+    bool nfe = false;  // not fully evolved (Eviolite works)
 };
 
 enum class MoveCategory { Physical, Special, Status };
@@ -29,6 +30,11 @@ struct MoveData {
     int selfBoostSum = 0;         // net stat stages a self-targeted move grants (+2 for SD)
     std::string inflictsStatus;   // "brn" (Will-O-Wisp), "par", "tox", "slp", ...
     bool heals = false;           // Recover/Roost/etc (flags.heal)
+    double secondaryChance = 0;   // 0..1: chance of the secondary effect
+    std::string secondaryStatus;  // status the secondary can inflict ("par" for Tbolt)
+    double recoilFraction = 0;    // fraction of damage dealt taken as recoil
+    double drainFraction = 0;     // fraction of damage dealt healed back
+    double expectedHits = 1;      // 3.1667 for 2-5 multihit moves
 
     double accuracyFraction() const { return accuracy < 0 ? 1.0 : accuracy / 100.0; }
 };

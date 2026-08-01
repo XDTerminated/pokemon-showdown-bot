@@ -128,6 +128,48 @@ int main(int argc, char** argv) {
     auto plusOne = battle::calc::estimateDamage(boosted, toxapex, *earthquake, dex);
     CHECK(plusOne.maxDamage > tv2.maxDamage);
 
+    // --- Ability and item modifiers ---
+    // Levitate: immune to Ground.
+    Combatant levitator = makeMon(dex, "Rotom-Wash", 80);
+    levitator.ability = "levitate";
+    CHECK(battle::calc::estimateDamage(garchomp, levitator, *earthquake, dex).maxDamage == 0);
+
+    // Life Orb: 1.3x, applied with pokeRound. 182 * 1.3 = 236.6 -> 237.
+    Combatant lifeOrbChomp = garchomp;
+    lifeOrbChomp.item = "lifeorb";
+    auto lo = battle::calc::estimateDamage(lifeOrbChomp, toxapex, *earthquake, dex);
+    CHECK(lo.maxDamage == 237);
+
+    // Choice Band: 1.5x Atk stat (254 -> 381) before the formula.
+    Combatant bandChomp = garchomp;
+    bandChomp.item = "choiceband";
+    auto cb = battle::calc::estimateDamage(bandChomp, toxapex, *earthquake, dex);
+    CHECK(cb.maxDamage > tv2.maxDamage * 4 / 3);
+
+    // Multiscale at full HP halves damage; broken once chipped.
+    Combatant multi = toxapex;
+    multi.ability = "multiscale";
+    CHECK(battle::calc::estimateDamage(garchomp, multi, *earthquake, dex).maxDamage == 91);
+    multi.hpPercent = 60;
+    CHECK(battle::calc::estimateDamage(garchomp, multi, *earthquake, dex).maxDamage == 182);
+
+    // Guts negates the burn damage drop.
+    Combatant gutsChomp = garchomp;
+    gutsChomp.status = "brn";
+    gutsChomp.ability = "guts";
+    auto guts = battle::calc::estimateDamage(gutsChomp, toxapex, *earthquake, dex);
+    CHECK(guts.maxDamage > tv2.maxDamage);  // 1.5x Atk, no burn halving
+
+    // --- Move extras parsed from data ---
+    const auto* flareblitz = dex.move("Flare Blitz");
+    CHECK(flareblitz && flareblitz->recoilFraction > 0.3 && flareblitz->recoilFraction < 0.4);
+    const auto* gigadrain = dex.move("Giga Drain");
+    CHECK(gigadrain && gigadrain->drainFraction == 0.5);
+    const auto* scald = dex.move("Scald");
+    CHECK(scald && scald->secondaryChance == 0.3 && scald->secondaryStatus == "brn");
+    const auto* bulletseed = dex.move("Bullet Seed");
+    CHECK(bulletseed && bulletseed->expectedHits > 3.0 && bulletseed->expectedHits < 3.3);
+
     // --- Speed ---
     Combatant fast = garchomp;  // 209 speed
     CHECK(battle::calc::effectiveSpeed(fast, false) == 209);

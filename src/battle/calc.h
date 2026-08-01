@@ -27,6 +27,9 @@ struct Combatant {
     Boosts boosts;
     std::string status;              // "brn" halves physical attack damage
     int hpPercent = 100;             // current HP as % of max
+    std::string ability;             // ability id, "" if unknown
+    std::string item;                // item id, "" if none/unknown
+    bool nfe = false;                // Eviolite eligibility
 };
 
 struct DamageContext {
@@ -51,8 +54,9 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
                               const data::MoveData& move, const data::Dex& dex,
                               const DamageContext& ctx = {});
 
-// Effective speed after boosts, paralysis, and tailwind.
-double effectiveSpeed(const Combatant& mon, bool tailwind);
+// Effective speed after boosts, item (Choice Scarf), weather abilities
+// (Swift Swim etc.), tailwind, and paralysis.
+double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& weather = "");
 
 // Type effectiveness helper that respects terastallization.
 double effectivenessVs(const std::string& moveType, const Combatant& defender,

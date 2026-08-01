@@ -60,6 +60,7 @@ Dex Dex::load(const std::string& dataDir) {
         Species s;
         s.name = entry.value("name", id);
         s.types = stringList(entry.value("types", nlohmann::json::array()));
+        s.nfe = entry.contains("evos") && entry["evos"].is_array() && !entry["evos"].empty();
         if (entry.contains("baseStats")) {
             const auto& bs = entry["baseStats"];
             s.baseStats = {bs.value("hp", 0),  bs.value("atk", 0), bs.value("def", 0),
@@ -89,6 +90,26 @@ Dex Dex::load(const std::string& dataDir) {
             }
         }
         m.heals = entry.contains("flags") && entry["flags"].contains("heal");
+        if (entry.contains("secondary") && entry["secondary"].is_object()) {
+            const auto& sec = entry["secondary"];
+            m.secondaryChance = sec.value("chance", 0) / 100.0;
+            m.secondaryStatus = sec.value("status", "");
+        }
+        if (entry.contains("recoil") && entry["recoil"].is_array() &&
+            entry["recoil"].size() == 2) {
+            m.recoilFraction = entry["recoil"][0].get<double>() / entry["recoil"][1].get<double>();
+        }
+        if (entry.contains("drain") && entry["drain"].is_array() && entry["drain"].size() == 2) {
+            m.drainFraction = entry["drain"][0].get<double>() / entry["drain"][1].get<double>();
+        }
+        if (entry.contains("multihit")) {
+            const auto& mh = entry["multihit"];
+            if (mh.is_number()) {
+                m.expectedHits = mh.get<double>();
+            } else if (mh.is_array() && mh.size() == 2) {
+                m.expectedHits = 3.1667;  // 2-5 hit distribution: (2+3)/3 + (4+5)/6
+            }
+        }
         dex.moves_.emplace(id, std::move(m));
     }
 
