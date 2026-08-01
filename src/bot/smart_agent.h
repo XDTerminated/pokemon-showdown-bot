@@ -21,7 +21,7 @@ namespace bot {
 // abilities included), with entry damage + hazard chip charged to switch-ins.
 class SmartAgent {
 public:
-    explicit SmartAgent(const data::Dex& dex);
+    SmartAgent(const data::Dex& dex, int searchDepth);
 
     // Same contract as the other agents: "/choose" payload, "" for wait.
     std::string choose(const battle::Request& req, const battle::BattleState& state);
@@ -62,6 +62,7 @@ private:
 
     const data::Dex& dex_;
     std::mt19937 rng_;
+    int searchDepth_;
     int turnsSinceSwitch_ = 99;
 };
 

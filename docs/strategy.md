@@ -77,12 +77,33 @@ Anti-loop guards: never twice in a row, candidates arriving under 15% are reject
 - Move extras: secondary status chances (Scald burn etc.) scored as expected value, recoil
   penalized, drain credited, multi-hit expected hits (3.17 for 2-5) multiplied in.
 
+## Depth: the maximin search (bot/search.{h,cpp})
+
+The smart agent now looks ahead `search_depth` simulated turns (default 2, depth 3 runs in
+~100ms). Each node resolves a full simultaneous turn: switches first (hazard chip applied),
+moves in priority/speed order, expected damage rolls, faint cancels the queued move,
+end-of-turn residuals (status chip, Leftovers), greedy replacements. Leaves are scored with
+the poke-engine evaluator (per-mon 30+HP+item, boosts curve, status values, hazards per
+exposed mon, screens, hidden-mon credit). Decision = maximin (our best worst-case), with
+alpha cuts and top-K pruning at deeper plies. The exact guaranteed-KO and priority-finisher
+overrides still run before the search. Status/hazard/setup/recovery moves are no longer
+hard gates — the simulator plays them out and the evaluator prices them.
+
+## Inference (opponent_model + battle_state)
+
+- Role filtering by revealed moves/item/ability/tera (unchanged).
+- **Choice lock**: known Choice item + last move used → their action set collapses to one.
+- **Heavy-Duty Boots**: entering over our hazards without chip → Boots (barring Magic
+  Guard); taking chip rules Boots out.
+- **Ability reveals** from `|-immune|[from] ability:` (Volt Absorb etc.) and `|-ability|`;
+  item reveals from `|-item|` including Frisk.
+- Secondary-effect chances parsed exactly from Showdown's data, including multi-secondary
+  moves, flinch chances, and stat-drop chances.
+
 ## Not yet implemented (next steps)
 
-- One-ply **maximin** over the opponent's move set with the "remove guaranteed columns" filter.
-- **Speed-range inference** from turn order → Choice Scarf detection; reverse damage calc to
-  pin sets; Heavy-Duty Boots inference from hazard non-damage; Zoroark detection.
-- Count-weighted set predictions (pkmn data lacks usage counts; PS `sets.json` roles are
-  uniform — could weight by role count).
-- Pivot-move (U-turn/Volt Switch) bonus for scouting turns; win-condition concealment.
-- Intimidate on-switch modeling; flinch secondaries; contact-punish abilities.
+- Speed-range inference from turn order → Choice Scarf detection; reverse damage calc to
+  pin sets; Zoroark detection.
+- Count-weighted set predictions; pivot-move scouting bonus; win-condition concealment.
+- Intimidate on-switch modeling; Serene Grace chance doubling; contact-punish abilities.
+- Probabilistic branching in the simulator (secondary procs, damage-roll KO splits).

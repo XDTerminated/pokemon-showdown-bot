@@ -97,6 +97,10 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         ObservedPokemon* mon = upsertOpponent(args[0], args.size() > 1 ? args[1] : "");
         if (args.size() > 2) mon->condition = args[2];
         mon->active = true;
+        mon->lastMove.clear();  // switching breaks a choice lock
+        if (oppConditions_.stealthRock || oppConditions_.spikes > 0) {
+            mon->enteredWithHazards = true;  // if no chip follows -> likely Boots
+        }
     } else if (msg.type == "detailschange" || msg.type == "-formechange") {
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
             mon->details = args[1];
@@ -107,11 +111,20 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         ObservedPokemon* mon = findOpponent(args[0]);
         if (mon && args.size() > 1) {
             const std::string moveId = util::toId(args[1]);
+            mon->lastMove = moveId;
             bool known = false;
             for (const auto& m : mon->moves) {
                 if (m == moveId) { known = true; break; }
             }
             if (!known) mon->moves.push_back(moveId);
+        }
+    } else if (msg.type == "-immune") {
+        // |-immune|p2a: Nick|[from] ability: Volt Absorb  -> reveals their ability
+        if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
+            const std::string kPrefix = "[from] ability: ";
+            if (args[1].rfind(kPrefix, 0) == 0) {
+                mon->ability = util::toId(args[1].substr(kPrefix.size()));
+            }
         }
     } else if (msg.type == "-ability") {
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
@@ -129,6 +142,11 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
     } else if (msg.type == "-damage" || msg.type == "-heal" || msg.type == "-sethp") {
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
             mon->condition = args[1];
+            // |-damage|p2a: X|88/100|[from] Stealth Rock -> definitely no Boots
+            if (args.size() > 2 && (args[2].find("Stealth Rock") != std::string::npos ||
+                                    args[2].find("Spikes") != std::string::npos)) {
+                mon->tookEntryHazardDamage = true;
+            }
         }
     } else if (msg.type == "-status") {
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {

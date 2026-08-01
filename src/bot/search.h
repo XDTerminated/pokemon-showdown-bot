@@ -1,0 +1,55 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "battle/battle_state.h"
+#include "battle/calc.h"
+#include "data/dex.h"
+
+namespace bot::search {
+
+// One Pokémon inside the simulated battle.
+struct SimMon {
+    battle::calc::Combatant c;       // stats/types/tera/status/hp/boosts/ability/item
+    std::vector<std::string> moves;  // usable move ids (ours: real; theirs: predicted)
+    bool fainted() const { return c.hpPercent <= 0; }
+};
+
+struct SimSide {
+    std::vector<SimMon> mons;  // [active] is the one on the field
+    size_t active = 0;
+    battle::SideConditions cond;
+    int hiddenCount = 0;  // opponent mons not yet revealed (count into the eval)
+};
+
+struct SimState {
+    SimSide us, them;
+    std::string weather;
+};
+
+struct Action {
+    enum Kind { Move, Switch } kind = Move;
+    std::string moveId;   // Move
+    size_t switchTo = 0;  // Switch: index into side.mons
+};
+
+// Static position evaluation, our-side minus their-side, using the
+// poke-engine weights from the strategy research (docs/strategy.md).
+double evaluate(const SimState& s, const data::Dex& dex);
+
+// Simultaneous-turn resolution: switches first, then moves by priority/speed.
+// Damage uses expected rolls; faints trigger a greedy replacement.
+SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
+                      const data::Dex& dex);
+
+// Depth-limited maximin: our action maximizing the worst case over their
+// actions, recursing `depth` simulated turns. Prunes to the top candidate
+// actions per side beyond depth 1. Returns the best action and its value.
+struct SearchResult {
+    Action action;
+    double value = 0;
+};
+SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth);
+
+}  // namespace bot::search

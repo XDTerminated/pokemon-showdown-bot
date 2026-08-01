@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "bot/search.h"
 #include "util/ids.h"
 
 // Heuristic thresholds and weights come from the strategy research (see
@@ -65,7 +66,8 @@ bool abilityBlocksStatus(const std::string& ability, const std::string& status) 
 
 }  // namespace
 
-SmartAgent::SmartAgent(const data::Dex& dex) : dex_(dex), rng_(std::random_device{}()) {}
+SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth)
+    : dex_(dex), rng_(std::random_device{}()), searchDepth_(searchDepth) {}
 
 Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot,
                                    const battle::BattleState& state, bool active) const {
@@ -391,192 +393,76 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
     }
 
-    // --- The KO race: who takes whom down first from here? ---
-    double ourBestExpected = 0;
-    for (const auto& e : evals) {
-        ourBestExpected =
-            std::max(ourBestExpected, e.damage.expected() * e.data->accuracyFraction());
+    // --- Deep decision: depth-N maximin over simulated turns ---
+    search::SimState sim;
+    sim.weather = state.weather();
+    sim.us.cond = state.ourConditions();
+    sim.them.cond = state.opponentConditions();
+
+    // Our side: the full team; the active mon only gets its currently-usable moves.
+    size_t activeIdx = 0;
+    for (size_t i = 0; i < req.team.size(); ++i) {
+        const auto& slot = req.team[i];
+        search::SimMon m;
+        m.c = ourCombatant(slot, state, slot.active);
+        if (slot.fainted()) m.c.hpPercent = 0;
+        if (slot.active) {
+            activeIdx = i;
+            for (const auto& e : evals) m.moves.push_back(e.option->id);
+        } else {
+            m.moves = slot.moves;
+        }
+        sim.us.mons.push_back(std::move(m));
     }
-    const int ourTurnsToKO = turnsToKO(oppHp, ourBestExpected);
-    const int theirTurnsToKO = turnsToKO(ourHp, threat.expectedPercent);
-    const bool winRace = ourTurnsToKO < theirTurnsToKO ||
-                         (ourTurnsToKO == theirTurnsToKO && outspeedMaybe);
+    sim.us.active = activeIdx;
 
-    // (c) Switch out when we lose the exchange (or our stats got gutted) and a
-    // teammate clearly wins it after paying the entry costs.
-    if (!req.trapped && turnsSinceSwitch_ > 1) {
-        const auto& b = state.ourBoosts();
-        const bool nerfed = b.def <= -3 || b.spd <= -3 ||
-                            (b.atk <= -3 && activeSlot->stats.atk >= activeSlot->stats.spa) ||
-                            (b.spa <= -3 && activeSlot->stats.spa > activeSlot->stats.atk);
-        if (!winRace || nerfed) {
-            for (size_t i = 0; i < req.team.size(); ++i) {
-                const auto& slot = req.team[i];
-                if (slot.active || slot.fainted()) continue;
-
-                const Threat candThreat = opponentThreat(*opp, slot, state);
-                const double entryCost =
-                    candThreat.expectedPercent + hazardEntryCost(slot, state);
-                const double candHpAfterEntry = slotHpPercent(slot) - entryCost;
-                if (candHpAfterEntry <= 15) continue;  // arrives too weak
-
-                const double candBest = bestAttackFrom(slot, *opp, state);
-                const int candTurns = turnsToKO(oppHp, candBest);
-                const int oppTurnsVsCand =
-                    turnsToKO(candHpAfterEntry, candThreat.expectedPercent);
-
-                const Combatant cand = ourCombatant(slot, state, false);
-                const bool candFaster =
-                    battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind,
-                                                 state.weather()) > oppSpeMax;
-                const bool candWins = candTurns < oppTurnsVsCand ||
-                                      (candTurns == oppTurnsVsCand && candFaster);
-                // Clear improvement only: they win the race we're losing.
-                if (candWins && candTurns <= ourTurnsToKO) {
-                    return pickSwitch(req, state);
+    // Their side: revealed mons with predicted movesets; hidden ones count in eval.
+    size_t oppIdx = 0;
+    for (size_t i = 0; i < state.opponentTeam().size(); ++i) {
+        const auto& mon = state.opponentTeam()[i];
+        const battle::PredictedSet p = battle::predictSet(mon, dex_);
+        search::SimMon m;
+        m.c = opponentCombatant(mon, state, p);
+        if (mon.fainted) m.c.hpPercent = 0;
+        // Pessimism: give an unknown-item attacker its scariest possible item.
+        if (m.c.item.empty()) {
+            for (const char* offensive : {"choiceband", "choicespecs", "lifeorb"}) {
+                if (contains(p.possibleItems, offensive)) {
+                    m.c.item = offensive;
+                    break;
                 }
             }
         }
+        m.moves = p.possibleMoves;
+        if (&mon == opp) oppIdx = i;
+        sim.them.mons.push_back(std::move(m));
     }
+    sim.them.active = oppIdx;
+    sim.them.hiddenCount = static_cast<int>(6 - state.opponentTeam().size());
 
-    const int oppRemaining = [&] {
-        int fainted = 0;
-        for (const auto& mon : state.opponentTeam()) {
-            if (mon.fainted) ++fainted;
+    const search::SearchResult best = search::bestAction(sim, dex_, searchDepth_);
+
+    if (best.action.kind == search::Action::Switch) {
+        if (!req.trapped && turnsSinceSwitch_ > 1) {
+            turnsSinceSwitch_ = 0;
+            return "switch " + std::to_string(best.action.switchTo + 1);
         }
-        return 6 - fainted;
-    }();
-
-    const bool safeForUtility = !theyCanKOUs || outspeedSafe;
-
-    // (d) Entry hazards early (poke-env: while they have 3+ mons left).
-    if (oppRemaining >= 3 && safeForUtility) {
-        const auto& sc = state.opponentConditions();
+        // Trapped or just switched: fall through to the best attacking move.
+    } else if (!best.action.moveId.empty()) {
         for (const auto& e : evals) {
-            const std::string& id = e.option->id;
-            if ((id == "stealthrock" && !sc.stealthRock) || (id == "spikes" && sc.spikes == 0) ||
-                (id == "stickyweb" && !sc.stickyWeb) ||
-                (id == "toxicspikes" && sc.toxicSpikes == 0)) {
-                return "move " + std::to_string(e.index + 1);
-            }
+            if (e.option->id == best.action.moveId) return withTera(e);
         }
     }
 
-    // (e) Hazard removal when our side is contaminated.
-    const auto& ourSc = state.ourConditions();
-    if ((ourSc.stealthRock || ourSc.spikes > 0 || ourSc.toxicSpikes > 0 || ourSc.stickyWeb) &&
-        countRemaining(req.team) >= 2 && safeForUtility) {
-        for (const auto& e : evals) {
-            if (e.option->id == "rapidspin" || e.option->id == "defog") {
-                return "move " + std::to_string(e.index + 1);
-            }
-        }
-    }
-
-    // (f) Setup at full HP in a winning race, not already boosted.
-    if (ourHp >= 100 && threat.maxPercent < 40 && winRace &&
-        std::max(state.ourBoosts().atk, state.ourBoosts().spa) < 2) {
-        for (const auto& e : evals) {
-            if (e.data->selfBoostSum >= 2) return "move " + std::to_string(e.index + 1);
-        }
-    }
-
-    // (g) Recovery when it net-gains and we won't be KO'd first.
-    if (ourHp <= 55 && threat.expectedPercent < 45 && us.status != "tox" &&
-        (outspeedMaybe || !theyCanKOUs)) {
-        for (const auto& e : evals) {
-            if (e.data->heals) return "move " + std::to_string(e.index + 1);
-        }
-    }
-
-    // Score attacking moves: % of remaining HP, accuracy-weighted, KO bonus,
-    // secondary-effect bonus, recoil/drain adjustment, risk discount.
-    const std::vector<std::string> theirDefTypes =
-        them.teraType.empty() ? them.types : std::vector<std::string>{them.teraType};
-    const data::Species* oppSpecies = dex_.species(opp->species);
-    const bool oppPhysical =
-        oppSpecies && oppSpecies->baseStats.atk >= oppSpecies->baseStats.spa;
-
-    auto statusValueVs = [&](const std::string& st) -> double {
-        if (st.empty() || !opp->status.empty()) return 0;
-        if (!opp->ability.empty() && abilityBlocksStatus(opp->ability, st)) return 0;
-        double value = 0;
-        if ((st == "tox" || st == "psn") && !hasType(theirDefTypes, "Poison") &&
-            !hasType(theirDefTypes, "Steel")) {
-            value = st == "tox" ? 30 : 10;
-        } else if (st == "brn" && !hasType(theirDefTypes, "Fire")) {
-            value = oppPhysical ? 30 : 8;
-        } else if (st == "par" && !hasType(theirDefTypes, "Electric")) {
-            value = outspeedMaybe ? 20 : 40;
-        } else if (st == "slp") {
-            value = 35;
-        }
-        // Unrevealed ability might block it.
-        if (opp->ability.empty()) {
-            for (const auto& a : predicted.possibleAbilities) {
-                if (abilityBlocksStatus(a, st)) value *= 0.5;
-            }
-        }
-        return value;
-    };
-
-    double bestAttackScore = 0;
-    for (auto& e : evals) {
-        if (e.data->category == data::MoveCategory::Status || e.damage.maxPercent <= 0) {
-            e.score = 0;
-            continue;
-        }
-        const double dealt = std::min(e.damage.expected(), static_cast<double>(oppHp));
-        double score = 100.0 * dealt / std::max(1, oppHp) * e.data->accuracyFraction();
-        if (e.damage.guaranteedKO(oppHp)) {
-            score += 30;
-        } else if (e.damage.possibleKO(oppHp)) {
-            const double pKo = (e.damage.maxPercent - oppHp) /
-                               std::max(1.0, e.damage.maxPercent - e.damage.minPercent);
-            score += 30 * std::clamp(pKo, 0.0, 1.0) * e.data->accuracyFraction();
-        }
-        // Secondary effects (e.g. Scald burn, Tbolt para) as expected value.
-        if (e.data->secondaryChance > 0) {
-            score += e.data->secondaryChance * statusValueVs(e.data->secondaryStatus);
-        }
-        // Recoil hurts us, drain heals us (scaled to our missing HP).
-        score -= e.data->recoilFraction * dealt * 0.7;
-        if (ourHp < 100) score += e.data->drainFraction * dealt * 0.5;
-        if (!outspeedMaybe && theyCanKOUs && e.data->priority <= 0) score *= 0.3;
-        e.score = score;
-        bestAttackScore = std::max(bestAttackScore, score);
-    }
-
-    // (h) Pure status move when it's worth more than our best attack.
-    if (safeForUtility) {
-        const MoveEval* bestStatus = nullptr;
-        double bestStatusValue = 0;
-        for (const auto& e : evals) {
-            const double value =
-                statusValueVs(e.data->inflictsStatus) * e.data->accuracyFraction();
-            if (value > bestStatusValue) {
-                bestStatusValue = value;
-                bestStatus = &e;
-            }
-        }
-        if (bestStatus && bestStatusValue > bestAttackScore) {
-            return "move " + std::to_string(bestStatus->index + 1);
-        }
-    }
-
-    // (i) Best attack, random within 75% of the best (foul-play's band).
-    std::vector<const MoveEval*> band;
+    // Fallback: highest expected damage.
+    const MoveEval* fallback = &evals[0];
     for (const auto& e : evals) {
-        if (e.score > 0 && e.score >= bestAttackScore * 0.75) band.push_back(&e);
+        if (e.damage.expected() * e.data->accuracyFraction() >
+            fallback->damage.expected() * fallback->data->accuracyFraction()) {
+            fallback = &e;
+        }
     }
-    if (band.empty()) {
-        size_t pick = std::uniform_int_distribution<size_t>(0, evals.size() - 1)(rng_);
-        return "move " + std::to_string(evals[pick].index + 1);
-    }
-    std::vector<double> weights;
-    for (const auto* e : band) weights.push_back(e->score);
-    std::discrete_distribution<size_t> dist(weights.begin(), weights.end());
-    return withTera(*band[dist(rng_)]);
+    return withTera(*fallback);
 }
 
 }  // namespace bot

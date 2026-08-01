@@ -61,6 +61,30 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
     if (!mon.ability.empty()) predicted.possibleAbilities = {mon.ability};
     if (!mon.item.empty()) predicted.possibleItems = {mon.item};
     if (!mon.teraType.empty()) predicted.possibleTeraTypes = {mon.teraType};
+
+    // Heavy-Duty Boots inference from hazard chip (foul-play's trick): entering
+    // over our hazards without taking chip means Boots (barring Magic Guard);
+    // taking chip rules Boots out.
+    if (mon.item.empty()) {
+        if (mon.tookEntryHazardDamage) {
+            predicted.possibleItems.erase(
+                std::remove(predicted.possibleItems.begin(), predicted.possibleItems.end(),
+                            std::string("heavydutyboots")),
+                predicted.possibleItems.end());
+        } else if (mon.enteredWithHazards &&
+                   contains(predicted.possibleItems, "heavydutyboots") &&
+                   !containsId(predicted.possibleAbilities, "magicguard")) {
+            predicted.possibleItems = {"heavydutyboots"};
+        }
+    }
+
+    // A known Choice item locks them into their last-used move until they switch.
+    const std::string& knownItem = mon.item;
+    if (!mon.lastMove.empty() &&
+        (knownItem == "choiceband" || knownItem == "choicespecs" ||
+         knownItem == "choicescarf")) {
+        predicted.possibleMoves = {mon.lastMove};
+    }
     return predicted;
 }
 

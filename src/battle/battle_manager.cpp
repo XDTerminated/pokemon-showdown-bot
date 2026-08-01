@@ -19,7 +19,7 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
       ladder_(cfg.ladder),
       agentName_(cfg.agent),
       effectiveAgent_(dex),
-      smartAgent_(dex) {}
+      smartAgent_(dex, cfg.search_depth) {}
 
 void BattleManager::onLoggedIn() {
     if (!challengeUser_.empty()) {

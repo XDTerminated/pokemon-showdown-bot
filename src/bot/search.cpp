@@ -1,0 +1,374 @@
+#include "bot/search.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace bot::search {
+
+namespace {
+
+using battle::calc::DamageContext;
+using battle::calc::DamageEstimate;
+
+bool hasType(const std::vector<std::string>& types, const std::string& t) {
+    return std::find(types.begin(), types.end(), t) != types.end();
+}
+
+// --- poke-engine evaluator weights (see docs/strategy.md) ---
+constexpr double kAlive = 30, kHasItem = 10, kHidden = 140;  // hidden = alive+hp+item
+constexpr double kSR = 10, kSpikesLayer = 7, kTSpikes = 7, kWeb = 25;
+constexpr double kReflect = 20, kLightScreen = 20, kAuroraVeil = 40, kTailwind = 7;
+const double kBoostCurve[7] = {0, 1.0, 2.0, 2.5, 3.0, 3.15, 3.3};
+
+double boostValue(int stage, double weight) {
+    const double curve = kBoostCurve[std::min(std::abs(stage), 6)];
+    return (stage >= 0 ? 1 : -1) * weight * curve;
+}
+
+double statusValue(const SimMon& m) {
+    const std::string& st = m.c.status;
+    if (st.empty()) return 0;
+    if (st == "frz") return -40;
+    if (st == "tox") return -30;
+    if (st == "slp" || st == "par") return -25;
+    if (st == "brn") return m.c.stats.atk >= m.c.stats.spa ? -25 : -12;
+    if (st == "psn") return -10;
+    return 0;
+}
+
+double sideScore(const SimSide& side, const data::Dex& dex) {
+    double score = 0;
+    for (size_t i = 0; i < side.mons.size(); ++i) {
+        const SimMon& m = side.mons[i];
+        if (m.fainted()) continue;
+        score += kAlive + m.c.hpPercent;
+        if (!m.c.item.empty()) score += kHasItem;
+        score += statusValue(m);
+
+        // Hazard exposure per living mon.
+        if (m.c.item != "heavydutyboots" && m.c.ability != "magicguard") {
+            if (side.cond.stealthRock) {
+                score -= kSR * std::min(4.0, dex.effectiveness("Rock", m.c.types) * 2);
+            }
+            const bool grounded =
+                !hasType(m.c.types, "Flying") && m.c.ability != "levitate" &&
+                m.c.item != "airballoon";
+            if (grounded) {
+                score -= kSpikesLayer * side.cond.spikes;
+                score -= kTSpikes * side.cond.toxicSpikes;
+                if (side.cond.stickyWeb) score -= kWeb;
+            }
+        }
+
+        if (i == side.active) {
+            const auto& b = m.c.boosts;
+            score += boostValue(b.atk, 30) + boostValue(b.spa, 30) + boostValue(b.spe, 30) +
+                     boostValue(b.def, 15) + boostValue(b.spd, 15);
+        }
+    }
+    if (side.cond.reflect) score += kReflect;
+    if (side.cond.lightScreen) score += kLightScreen;
+    if (side.cond.auroraVeil) score += kAuroraVeil;
+    if (side.cond.tailwind) score += kTailwind;
+    score += side.hiddenCount * kHidden;
+    return score;
+}
+
+bool statusImmune(const SimMon& target, const std::string& st) {
+    const std::vector<std::string> types =
+        target.c.teraType.empty() ? target.c.types
+                                  : std::vector<std::string>{target.c.teraType};
+    if ((st == "psn" || st == "tox") &&
+        (hasType(types, "Poison") || hasType(types, "Steel"))) {
+        return true;
+    }
+    if (st == "brn" && hasType(types, "Fire")) return true;
+    if (st == "par" && hasType(types, "Electric")) return true;
+    return false;
+}
+
+int clampStage(int v) {
+    return std::clamp(v, -6, 6);
+}
+
+// Apply one side's move to the state. Returns true if the defender fainted.
+bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
+               const std::string& weather, const data::Dex& dex) {
+    SimMon& attacker = atkSide.mons[atkSide.active];
+    SimMon& defender = defSide.mons[defSide.active];
+    const data::MoveData* move = dex.move(moveId);
+    if (!move || attacker.fainted() || defender.fainted()) return false;
+
+    if (move->category == data::MoveCategory::Status) {
+        // Self boosts.
+        auto& b = attacker.c.boosts;
+        b.atk = clampStage(b.atk + move->selfBoostAtk);
+        b.spa = clampStage(b.spa + move->selfBoostSpa);
+        b.def = clampStage(b.def + move->selfBoostDef);
+        b.spd = clampStage(b.spd + move->selfBoostSpd);
+        b.spe = clampStage(b.spe + move->selfBoostSpe);
+        // Healing.
+        if (move->heals) attacker.c.hpPercent = std::min(100, attacker.c.hpPercent + 50);
+        // Status infliction (accuracy-scaled would be probabilistic; apply if likely).
+        if (!move->inflictsStatus.empty() && defender.c.status.empty() &&
+            !statusImmune(defender, move->inflictsStatus) && move->accuracyFraction() >= 0.7) {
+            defender.c.status = move->inflictsStatus;
+        }
+        // Hazards / removal / screens.
+        const std::string& id = moveId;
+        if (id == "stealthrock") defSide.cond.stealthRock = true;
+        else if (id == "spikes") defSide.cond.spikes = std::min(defSide.cond.spikes + 1, 3);
+        else if (id == "toxicspikes") {
+            defSide.cond.toxicSpikes = std::min(defSide.cond.toxicSpikes + 1, 2);
+        } else if (id == "stickyweb") defSide.cond.stickyWeb = true;
+        else if (id == "rapidspin" || id == "defog") {
+            atkSide.cond.stealthRock = false;
+            atkSide.cond.spikes = atkSide.cond.toxicSpikes = 0;
+            atkSide.cond.stickyWeb = false;
+            if (id == "defog") {
+                defSide.cond.stealthRock = false;
+                defSide.cond.spikes = defSide.cond.toxicSpikes = 0;
+                defSide.cond.stickyWeb = false;
+            }
+        } else if (id == "reflect") atkSide.cond.reflect = true;
+        else if (id == "lightscreen") atkSide.cond.lightScreen = true;
+        else if (id == "auroraveil") atkSide.cond.auroraVeil = true;
+        else if (id == "tailwind") atkSide.cond.tailwind = true;
+        return false;
+    }
+
+    DamageContext ctx;
+    ctx.weather = weather;
+    ctx.defenderSide = &defSide.cond;
+    const DamageEstimate est =
+        battle::calc::estimateDamage(attacker.c, defender.c, *move, dex, ctx);
+    const double dealt = est.expected() * move->accuracyFraction();
+    defender.c.hpPercent = static_cast<int>(defender.c.hpPercent - dealt);
+
+    // Recoil/drain are fractions of damage dealt in real HP; convert across HP pools.
+    const double hpRatio =
+        defender.c.stats.hp > 0 && attacker.c.stats.hp > 0
+            ? static_cast<double>(defender.c.stats.hp) / attacker.c.stats.hp
+            : 1.0;
+    if (move->recoilFraction > 0) {
+        attacker.c.hpPercent =
+            static_cast<int>(attacker.c.hpPercent - dealt * move->recoilFraction * hpRatio);
+    }
+    if (move->drainFraction > 0) {
+        attacker.c.hpPercent = std::min(
+            100,
+            static_cast<int>(attacker.c.hpPercent + dealt * move->drainFraction * hpRatio));
+    }
+    // High-probability secondary statuses stick in the simulation.
+    if (!move->secondaryStatus.empty() && move->secondaryChance >= 0.5 &&
+        defender.c.status.empty() && !statusImmune(defender, move->secondaryStatus)) {
+        defender.c.status = move->secondaryStatus;
+    }
+    return defender.fainted();
+}
+
+// Greedy replacement after a faint: best expected damage into their active.
+void replaceFainted(SimSide& side, const SimSide& other, const std::string& weather,
+                    const data::Dex& dex) {
+    if (!side.mons[side.active].fainted()) return;
+    double best = -1;
+    size_t bestIdx = side.active;
+    for (size_t i = 0; i < side.mons.size(); ++i) {
+        if (i == side.active || side.mons[i].fainted()) continue;
+        double score = 0;
+        const SimMon& oppActive = other.mons[other.active];
+        for (const auto& mId : side.mons[i].moves) {
+            if (const data::MoveData* m = dex.move(mId)) {
+                DamageContext ctx;
+                ctx.weather = weather;
+                score = std::max(score,
+                                 battle::calc::estimateDamage(side.mons[i].c, oppActive.c,
+                                                              *m, dex, ctx)
+                                     .expected());
+            }
+        }
+        if (score > best) {
+            best = score;
+            bestIdx = i;
+        }
+    }
+    if (bestIdx != side.active) {
+        side.active = bestIdx;
+        side.mons[side.active].c.boosts.reset();
+    }
+}
+
+void endOfTurn(SimSide& side) {
+    SimMon& m = side.mons[side.active];
+    if (m.fainted()) return;
+    if (m.c.status == "brn" || m.c.status == "psn") m.c.hpPercent -= 6;
+    if (m.c.status == "tox") m.c.hpPercent -= 10;  // averaged ramp
+    if (m.c.item == "leftovers" || m.c.item == "blacksludge") {
+        m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
+    }
+}
+
+double actionPriority(const SimSide& side, const Action& a, const data::Dex& dex) {
+    if (a.kind == Action::Switch) return 100;  // switches resolve before moves
+    const data::MoveData* m = dex.move(a.moveId);
+    return m ? m->priority : 0;
+}
+
+void applySwitch(SimSide& side, const Action& a) {
+    if (a.kind != Action::Switch || a.switchTo >= side.mons.size()) return;
+    if (side.mons[a.switchTo].fainted()) return;
+    side.active = a.switchTo;
+    side.mons[side.active].c.boosts.reset();
+    // Entry hazards chip the incoming mon.
+    SimMon& m = side.mons[side.active];
+    if (m.c.item != "heavydutyboots" && m.c.ability != "magicguard") {
+        if (side.cond.stealthRock) m.c.hpPercent -= 12;  // neutral-ish approximation
+        const bool grounded = !hasType(m.c.types, "Flying") && m.c.ability != "levitate" &&
+                              m.c.item != "airballoon";
+        if (grounded && side.cond.spikes > 0) {
+            m.c.hpPercent -= side.cond.spikes == 1 ? 12 : side.cond.spikes == 2 ? 16 : 25;
+        }
+    }
+}
+
+std::vector<Action> legalActions(const SimSide& side, bool allowSwitch) {
+    std::vector<Action> actions;
+    const SimMon& active = side.mons[side.active];
+    if (!active.fainted()) {
+        for (const auto& mId : active.moves) {
+            actions.push_back({Action::Move, mId, 0});
+        }
+    }
+    if (allowSwitch) {
+        for (size_t i = 0; i < side.mons.size(); ++i) {
+            if (i != side.active && !side.mons[i].fainted()) {
+                actions.push_back({Action::Switch, "", i});
+            }
+        }
+    }
+    return actions;
+}
+
+// Quick 1-turn heuristic for pruning deeper plies.
+double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex& dex) {
+    const SimSide& atk = ours ? s.us : s.them;
+    const SimSide& def = ours ? s.them : s.us;
+    if (a.kind == Action::Switch) return 20;  // keep switches competitive but not dominant
+    const data::MoveData* m = dex.move(a.moveId);
+    if (!m) return 0;
+    if (m->category == data::MoveCategory::Status) return 25;
+    DamageContext ctx;
+    ctx.weather = s.weather;
+    return battle::calc::estimateDamage(atk.mons[atk.active].c, def.mons[def.active].c, *m,
+                                        dex, ctx)
+        .expected();
+}
+
+void pruneActions(std::vector<Action>& actions, const SimState& s, bool ours, size_t keep,
+                  const data::Dex& dex) {
+    if (actions.size() <= keep) return;
+    std::stable_sort(actions.begin(), actions.end(), [&](const Action& a, const Action& b) {
+        return quickScore(s, a, ours, dex) > quickScore(s, b, ours, dex);
+    });
+    actions.resize(keep);
+}
+
+double searchValue(const SimState& s, const data::Dex& dex, int depth);
+
+// Maximin over the action matrix at this depth.
+SearchResult maximin(const SimState& s, const data::Dex& dex, int depth) {
+    std::vector<Action> ours = legalActions(s.us, true);
+    std::vector<Action> theirs = legalActions(s.them, true);
+    SearchResult result;
+    if (ours.empty()) return result;
+    if (theirs.empty()) theirs.push_back({Action::Move, "", 0});
+
+    if (depth > 1) {
+        pruneActions(ours, s, true, 6, dex);
+        pruneActions(theirs, s, false, 4, dex);
+    }
+
+    double bestWorst = -1e18;
+    for (const auto& a : ours) {
+        double worst = 1e18;
+        for (const auto& b : theirs) {
+            const SimState next = simulateTurn(s, a, b, dex);
+            const double v =
+                depth <= 1 ? evaluate(next, dex) : searchValue(next, dex, depth - 1);
+            worst = std::min(worst, v);
+            if (worst < bestWorst) break;  // alpha cut: row already dominated
+        }
+        if (worst > bestWorst) {
+            bestWorst = worst;
+            result.action = a;
+            result.value = worst;
+        }
+    }
+    return result;
+}
+
+double searchValue(const SimState& s, const data::Dex& dex, int depth) {
+    // Terminal: someone is out of mons.
+    const auto alive = [](const SimSide& side) {
+        for (const auto& m : side.mons) {
+            if (!m.fainted()) return true;
+        }
+        return false;
+    };
+    if (!alive(s.us)) return -10000 + evaluate(s, dex);
+    if (!alive(s.them) && s.them.hiddenCount == 0) return 10000 + evaluate(s, dex);
+    return maximin(s, dex, depth).value;
+}
+
+}  // namespace
+
+double evaluate(const SimState& s, const data::Dex& dex) {
+    return sideScore(s.us, dex) - sideScore(s.them, dex);
+}
+
+SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
+                      const data::Dex& dex) {
+    SimState next = s;
+
+    applySwitch(next.us, ours);
+    applySwitch(next.them, theirs);
+
+    struct Turn {
+        bool us;
+        const Action* action;
+        double priority;
+        double speed;
+    };
+    const double ourSpe = battle::calc::effectiveSpeed(next.us.mons[next.us.active].c,
+                                                       next.us.cond.tailwind, next.weather);
+    const double theirSpe = battle::calc::effectiveSpeed(
+        next.them.mons[next.them.active].c, next.them.cond.tailwind, next.weather);
+    std::vector<Turn> order{{true, &ours, actionPriority(next.us, ours, dex), ourSpe},
+                            {false, &theirs, actionPriority(next.them, theirs, dex), theirSpe}};
+    std::stable_sort(order.begin(), order.end(), [](const Turn& a, const Turn& b) {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        return a.speed > b.speed;
+    });
+
+    for (const auto& turn : order) {
+        if (turn.action->kind != Action::Move || turn.action->moveId.empty()) continue;
+        SimSide& atk = turn.us ? next.us : next.them;
+        SimSide& def = turn.us ? next.them : next.us;
+        if (atk.mons[atk.active].fainted()) continue;  // died before moving: move cancelled
+        applyMove(atk, def, turn.action->moveId, next.weather, dex);
+        // Replacements happen at end of turn (replaceFainted below), so a
+        // KO'd side's queued move stays cancelled.
+    }
+
+    endOfTurn(next.us);
+    endOfTurn(next.them);
+    replaceFainted(next.us, next.them, next.weather, dex);
+    replaceFainted(next.them, next.us, next.weather, dex);
+    return next;
+}
+
+SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth) {
+    return maximin(s, dex, std::max(1, depth));
+}
+
+}  // namespace bot::search

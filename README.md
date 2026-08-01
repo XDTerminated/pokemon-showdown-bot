@@ -75,7 +75,8 @@ Options:
 |---|---|---|
 | `username` / `password` | — | Showdown login. Empty password = play as an unregistered name. |
 | `format` | `gen9randombattle` | Format to queue/challenge in. |
-| `agent` | `smart` | `smart` = damage-calc + researched heuristics (see docs/strategy.md); `effective` = type-effectiveness only; `random` = random legal moves. |
+| `agent` | `smart` | `smart` = maximin search + researched heuristics (see docs/strategy.md); `effective` = type-effectiveness only; `random` = random legal moves. |
+| `search_depth` | `2` | Simulated turns the smart agent looks ahead (3 ≈ 100 ms/decision). |
 | `data_dir` | `data` | Where the game-data JSONs live (see `scripts/update-data.ps1`). |
 | `max_battles` | `1` | Exit after this many finished battles. |
 | `ladder` | `true` | Search the ladder. `false` = idle and accept incoming challenges (one at a time). |

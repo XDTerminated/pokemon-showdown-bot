@@ -90,10 +90,43 @@ Dex Dex::load(const std::string& dataDir) {
             }
         }
         m.heals = entry.contains("flags") && entry["flags"].contains("heal");
+        if (entry.value("target", "") == "self" && entry.contains("boosts") &&
+            entry["boosts"].is_object()) {
+            const auto& b = entry["boosts"];
+            m.selfBoostAtk = b.value("atk", 0);
+            m.selfBoostSpa = b.value("spa", 0);
+            m.selfBoostDef = b.value("def", 0);
+            m.selfBoostSpd = b.value("spd", 0);
+            m.selfBoostSpe = b.value("spe", 0);
+        }
+        // Secondary effects: single object or "secondaries" array (Ice Fang etc).
+        auto readSecondary = [&m](const nlohmann::json& sec) {
+            const double chance = sec.value("chance", 0) / 100.0;
+            if (sec.contains("status") && sec["status"].is_string()) {
+                if (chance > m.secondaryChance) {
+                    m.secondaryChance = chance;
+                    m.secondaryStatus = sec["status"].get<std::string>();
+                }
+            }
+            if (sec.value("volatileStatus", "") == "flinch") m.flinchChance = chance;
+            if (sec.contains("boosts") && sec["boosts"].is_object()) {
+                int sum = 0;
+                for (const auto& [stat, amt] : sec["boosts"].items()) {
+                    if (amt.is_number()) sum += amt.get<int>();
+                }
+                if (sum < 0) {
+                    m.targetDropChance = chance;
+                    m.targetDropSum = sum;
+                }
+            }
+        };
         if (entry.contains("secondary") && entry["secondary"].is_object()) {
-            const auto& sec = entry["secondary"];
-            m.secondaryChance = sec.value("chance", 0) / 100.0;
-            m.secondaryStatus = sec.value("status", "");
+            readSecondary(entry["secondary"]);
+        }
+        if (entry.contains("secondaries") && entry["secondaries"].is_array()) {
+            for (const auto& sec : entry["secondaries"]) {
+                if (sec.is_object()) readSecondary(sec);
+            }
         }
         if (entry.contains("recoil") && entry["recoil"].is_array() &&
             entry["recoil"].size() == 2) {

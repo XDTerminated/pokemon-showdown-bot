@@ -28,10 +28,15 @@ struct MoveData {
     int accuracy = -1;  // -1 = always hits ("accuracy": true)
     int priority = 0;
     int selfBoostSum = 0;         // net stat stages a self-targeted move grants (+2 for SD)
+    int selfBoostAtk = 0, selfBoostSpa = 0, selfBoostDef = 0, selfBoostSpd = 0,
+        selfBoostSpe = 0;         // per-stat breakdown of the above
     std::string inflictsStatus;   // "brn" (Will-O-Wisp), "par", "tox", "slp", ...
     bool heals = false;           // Recover/Roost/etc (flags.heal)
-    double secondaryChance = 0;   // 0..1: chance of the secondary effect
+    double secondaryChance = 0;   // 0..1: chance of the (first) secondary effect
     std::string secondaryStatus;  // status the secondary can inflict ("par" for Tbolt)
+    double flinchChance = 0;      // 0..1 (Iron Head, Air Slash, ...)
+    double targetDropChance = 0;  // 0..1 chance of dropping a target stat (Moonblast)
+    int targetDropSum = 0;        // total negative stages it can inflict
     double recoilFraction = 0;    // fraction of damage dealt taken as recoil
     double drainFraction = 0;     // fraction of damage dealt healed back
     double expectedHits = 1;      // 3.1667 for 2-5 multihit moves

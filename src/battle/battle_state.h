@@ -23,6 +23,9 @@ struct ObservedPokemon {
     std::string teraType;                 // set once it terastallizes
     bool active = false;
     bool fainted = false;
+    std::string lastMove;                 // last move id used (choice-lock tracking)
+    bool enteredWithHazards = false;      // switched in while our hazards were up
+    bool tookEntryHazardDamage = false;   // ever chipped by SR/Spikes (rules out Boots)
 
     // 0..100, parsed from condition ("62/100 par" -> 62).
     int hpPercent() const;

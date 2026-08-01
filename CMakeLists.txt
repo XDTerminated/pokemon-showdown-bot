@@ -17,6 +17,7 @@ add_executable(showdown-bot
     src/battle/request.cpp
     src/bot/effective_agent.cpp
     src/bot/random_agent.cpp
+    src/bot/search.cpp
     src/bot/smart_agent.cpp
     src/data/dex.cpp
     src/net/login.cpp
@@ -82,4 +83,21 @@ endif()
 
 add_test(NAME calc-test
          COMMAND calc-test
+         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(search-test
+    tests/search_test.cpp
+    src/bot/search.cpp
+    src/battle/battle_state.cpp
+    src/battle/calc.cpp
+    src/data/dex.cpp
+)
+target_include_directories(search-test PRIVATE src)
+target_link_libraries(search-test PRIVATE nlohmann_json::nlohmann_json)
+if(MINGW)
+    target_link_options(search-test PRIVATE -static)
+endif()
+
+add_test(NAME search-test
+         COMMAND search-test
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
