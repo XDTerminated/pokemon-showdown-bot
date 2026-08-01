@@ -21,12 +21,15 @@ public:
     void onLoggedIn();  // called once per login: start searching or challenging
     void handleMessage(const protocol::Message& msg);
 
-    bool done() const { return finished_.load() >= maxBattles_; }
+    // Finished the configured number of battles AND nothing is still live —
+    // never shut down mid-game, it forfeits for a real opponent.
+    bool done() const { return finished_.load() >= maxBattles_ && live_.load() == 0; }
 
 private:
     struct ActiveBattle {
         int rqid = 0;
         int defaultedRqid = -1;  // rqid we already fell back to /choose default for
+        bool started = false;    // saw |init| (guards double-count on reconnect re-join)
         bool over = false;
     };
 
@@ -34,6 +37,7 @@ private:
     void handleRequest(const std::string& room, const std::string& json);
     void handleChallenges(const std::string& json);
     void battleFinished(const std::string& room, const std::string& resultLine);
+    void queueNext();  // start the next battle if we still owe some
 
     net::ShowdownClient& client_;
     std::string userId_;
@@ -45,6 +49,8 @@ private:
     bot::RandomAgent agent_;
     std::unordered_map<std::string, ActiveBattle> battles_;
     std::atomic<int> finished_{0};
+    std::atomic<int> live_{0};   // battles started but not yet over
+    bool pendingAccept_ = false;  // accepted a challenge whose room hasn't opened yet
     int wins_ = 0;
 };
 
