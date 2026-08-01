@@ -9,7 +9,11 @@ struct Config {
     std::string password;   // empty = play as unregistered name (guest assertion)
     std::string format;
     std::string avatar;
-    bool insecure_tls = false;  // last-resort escape hatch if cert verification fails
+    std::string challenge_user;  // if set, challenge this user instead of laddering
+    int max_battles = 1;         // exit after this many battles
+    bool ladder = true;          // search the ladder; false = idle and accept challenges
+    bool log_protocol = false;   // print every raw protocol line (noisy, great for debugging)
+    bool insecure_tls = false;   // last-resort escape hatch if cert verification fails
 
     // Throws std::runtime_error with a human-readable message on failure.
     static Config load(const std::string& path);

@@ -1,0 +1,51 @@
+#pragma once
+
+#include <atomic>
+#include <string>
+#include <unordered_map>
+
+#include "bot/random_agent.h"
+#include "net/showdown_client.h"
+#include "protocol/message.h"
+
+namespace battle {
+
+// Owns the battle lifecycle: queueing/accepting games, answering every
+// server request with an agent choice, and tracking results.
+// All handleMessage calls arrive on the websocket thread.
+class BattleManager {
+public:
+    BattleManager(net::ShowdownClient& client, const std::string& username,
+                  std::string format, std::string challengeUser, int maxBattles, bool ladder);
+
+    void onLoggedIn();  // called once per login: start searching or challenging
+    void handleMessage(const protocol::Message& msg);
+
+    bool done() const { return finished_.load() >= maxBattles_; }
+
+private:
+    struct ActiveBattle {
+        int rqid = 0;
+        int defaultedRqid = -1;  // rqid we already fell back to /choose default for
+        bool over = false;
+    };
+
+    void handleBattleMessage(const protocol::Message& msg);
+    void handleRequest(const std::string& room, const std::string& json);
+    void handleChallenges(const std::string& json);
+    void battleFinished(const std::string& room, const std::string& resultLine);
+
+    net::ShowdownClient& client_;
+    std::string userId_;
+    std::string format_;
+    std::string challengeUser_;  // if set, challenge this user instead of laddering
+    int maxBattles_;
+    bool ladder_;
+
+    bot::RandomAgent agent_;
+    std::unordered_map<std::string, ActiveBattle> battles_;
+    std::atomic<int> finished_{0};
+    int wins_ = 0;
+};
+
+}  // namespace battle

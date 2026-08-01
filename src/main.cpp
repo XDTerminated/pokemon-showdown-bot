@@ -6,6 +6,7 @@
 
 #include <ixwebsocket/IXNetSystem.h>
 
+#include "battle/battle_manager.h"
 #include "net/login.h"
 #include "net/showdown_client.h"
 #include "util/config.h"
@@ -39,13 +40,27 @@ int main(int argc, char** argv) {
 
     net::ShowdownClient client(cfg.server_url, cfg.insecure_tls);
 
+    battle::BattleManager battles(client, cfg.username, cfg.format, cfg.challenge_user,
+                                  cfg.max_battles, cfg.ladder);
+
     // The server re-sends |updateuser| on idle-status changes, renames, etc.,
     // so post-login actions must only run once per login handshake.
     bool loggedIn = false;
 
     client.setMessageHandler([&](const protocol::Message& msg) {
-        // Log all traffic for now so we can see everything the server tells us.
-        std::cout << (msg.room.empty() ? "" : "[" + msg.room + "] ") << msg.raw << "\n";
+        if (cfg.log_protocol) {
+            std::cout << (msg.room.empty() ? "" : "[" + msg.room + "] ") << msg.raw << "\n";
+        }
+        if (msg.type == "popup") {
+            // Server-side rejections (bad challenge, rate limit, ...) arrive as popups.
+            std::cerr << "[server] " << protocol::joinArgs(msg.args) << "\n";
+        } else if (msg.type == "pm" && msg.args.size() > 2 &&
+                   msg.args[2].rfind("/error", 0) == 0) {
+            // Command failures are delivered as PMs from the server user (~).
+            std::cerr << "[server] " << protocol::joinArgs(msg.args, 2) << "\n";
+        }
+
+        battles.handleMessage(msg);
 
         if (msg.type == "challstr") {
             loggedIn = false;  // a challstr means a fresh connection/handshake
@@ -68,7 +83,7 @@ int main(int argc, char** argv) {
                 if (!cfg.avatar.empty()) {
                     client.sendGlobal("/avatar " + cfg.avatar);
                 }
-                // Next step (battle logic): client.sendGlobal("/search " + cfg.format);
+                battles.onLoggedIn();
             }
         } else if (msg.type == "nametaken") {
             std::cerr << "[login] Name rejected: " << msg.raw << "\n";
@@ -79,8 +94,11 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, handleSignal);
     client.connect();
 
-    while (g_running) {
+    while (g_running && !battles.done()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    if (battles.done()) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));  // let /leave flush
     }
 
     std::cout << "Shutting down...\n";

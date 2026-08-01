@@ -10,6 +10,9 @@ find_package(nlohmann_json CONFIG REQUIRED)
 
 add_executable(showdown-bot
     src/main.cpp
+    src/battle/battle_manager.cpp
+    src/battle/request.cpp
+    src/bot/random_agent.cpp
     src/net/login.cpp
     src/net/showdown_client.cpp
     src/protocol/message.cpp

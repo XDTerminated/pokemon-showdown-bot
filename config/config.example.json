@@ -4,5 +4,7 @@
   "username": "YOUR_USERNAME",
   "password": "YOUR_PASSWORD",
   "format": "gen9randombattle",
-  "avatar": ""
+  "avatar": "",
+  "challenge_user": "",
+  "max_battles": 1
 }

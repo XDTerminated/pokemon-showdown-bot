@@ -66,3 +66,16 @@ cp config/config.example.json config/config.json
 ```
 
 `config/config.json` is git-ignored so credentials never get committed.
+
+Options:
+
+| key | default | meaning |
+|---|---|---|
+| `username` / `password` | — | Showdown login. Empty password = play as an unregistered name. |
+| `format` | `gen9randombattle` | Format to queue/challenge in. |
+| `max_battles` | `1` | Exit after this many finished battles. |
+| `ladder` | `true` | Search the ladder. `false` = idle and accept incoming challenges. |
+| `challenge_user` | `""` | If set, challenge this user instead (note: requires a registered account). |
+| `avatar` | `""` | Avatar to set after login. |
+| `log_protocol` | `false` | Print every raw protocol line (noisy; great for debugging). |
+| `insecure_tls` | `false` | Disable TLS verification (last resort). |

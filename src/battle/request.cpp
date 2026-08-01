@@ -1,0 +1,54 @@
+#include "battle/request.h"
+
+#include <iostream>
+
+#include <nlohmann/json.hpp>
+
+namespace battle {
+
+std::optional<Request> Request::parse(const std::string& json) {
+    auto j = nlohmann::json::parse(json, nullptr, /*allow_exceptions=*/false);
+    if (j.is_discarded() || !j.is_object()) {
+        std::cerr << "[battle] Unparseable request JSON: " << json << "\n";
+        return std::nullopt;
+    }
+
+    Request req;
+    req.rqid = j.value("rqid", 0);
+    req.wait = j.value("wait", false);
+    req.teamPreview = j.value("teamPreview", false);
+
+    if (j.contains("forceSwitch") && j["forceSwitch"].is_array() && !j["forceSwitch"].empty()) {
+        req.forceSwitch = j["forceSwitch"][0].get<bool>();
+    }
+
+    if (j.contains("active") && j["active"].is_array() && !j["active"].empty()) {
+        const auto& active = j["active"][0];
+        // canTerastallize is the tera type as a string when available
+        if (active.contains("canTerastallize") && active["canTerastallize"].is_string()) {
+            req.teraType = active["canTerastallize"].get<std::string>();
+        }
+        for (const auto& m : active.value("moves", nlohmann::json::array())) {
+            MoveOption move;
+            move.id = m.value("id", "");
+            move.name = m.value("move", "");
+            move.pp = m.value("pp", 1);
+            move.disabled = m.value("disabled", false);
+            req.moves.push_back(std::move(move));
+        }
+    }
+
+    if (j.contains("side") && j["side"].contains("pokemon")) {
+        for (const auto& p : j["side"]["pokemon"]) {
+            TeamSlot slot;
+            slot.ident = p.value("ident", "");
+            slot.details = p.value("details", "");
+            slot.condition = p.value("condition", "");
+            slot.active = p.value("active", false);
+            req.team.push_back(std::move(slot));
+        }
+    }
+    return req;
+}
+
+}  // namespace battle

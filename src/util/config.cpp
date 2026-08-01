@@ -27,6 +27,10 @@ Config Config::load(const std::string& path) {
     cfg.password = j.value("password", "");
     cfg.format = j.value("format", "gen9randombattle");
     cfg.avatar = j.value("avatar", "");
+    cfg.challenge_user = j.value("challenge_user", "");
+    cfg.max_battles = j.value("max_battles", 1);
+    cfg.ladder = j.value("ladder", true);
+    cfg.log_protocol = j.value("log_protocol", false);
     cfg.insecure_tls = j.value("insecure_tls", false);
 
     if (cfg.username.empty() || cfg.username == "YOUR_USERNAME") {
