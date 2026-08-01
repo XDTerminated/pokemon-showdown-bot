@@ -10,6 +10,10 @@ find_package(nlohmann_json CONFIG REQUIRED)
 
 add_executable(showdown-bot
     src/main.cpp
+    src/net/login.cpp
+    src/net/showdown_client.cpp
+    src/protocol/message.cpp
+    src/util/config.cpp
 )
 
 target_include_directories(showdown-bot PRIVATE src)
@@ -20,6 +24,10 @@ target_link_libraries(showdown-bot PRIVATE
 )
 
 if(MINGW)
-    # ws2_32/crypt32 are needed by ixwebsocket's TLS + sockets on Windows
-    target_link_libraries(showdown-bot PRIVATE ws2_32 crypt32)
+    # mbedtls/ixwebsocket need these Win32 libs (sockets, cert store, BCryptGenRandom).
+    # Appended via STANDARD_LIBRARIES so they land at the END of the single-pass link line.
+    set(CMAKE_CXX_STANDARD_LIBRARIES
+        "${CMAKE_CXX_STANDARD_LIBRARIES} -lws2_32 -lcrypt32 -lbcrypt")
+    # Statically link the GCC runtime so the exe runs without MSYS2 DLLs on PATH
+    target_link_options(showdown-bot PRIVATE -static)
 endif()

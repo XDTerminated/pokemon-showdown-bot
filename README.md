@@ -32,18 +32,31 @@ A C++20 bot that plays Gen 9 Random Battles on [Pokémon Showdown](https://play.
 
 ## Prerequisites
 
-- MinGW-w64 (GCC 12+) — e.g. via [MSYS2](https://www.msys2.org/) or [WinLibs](https://winlibs.com/)
-- CMake 3.21+ and Ninja
-- [vcpkg](https://github.com/microsoft/vcpkg), with the `VCPKG_ROOT` environment variable set
+- [MSYS2](https://www.msys2.org/) with the UCRT64 toolchain: `pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja`
+- [vcpkg](https://github.com/microsoft/vcpkg) cloned to `C:\vcpkg` and bootstrapped, with `VCPKG_ROOT=C:\vcpkg` set
+
+The CMake presets point at `C:/msys64/ucrt64/bin` directly, so only vcpkg needs to be on `PATH`/`VCPKG_ROOT`.
 
 ## Building
 
-```sh
+From PowerShell:
+
+```powershell
+$env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
 cmake --preset mingw-debug
 cmake --build --preset mingw-debug
 ```
 
-The binary lands in `build/debug/showdown-bot.exe`.
+The first configure builds ixwebsocket + mbedTLS + zlib via vcpkg (a few minutes); after that it's incremental. The binary lands in `build/debug/showdown-bot.exe` and is statically linked — no extra DLLs needed to run it.
+
+## Running
+
+```powershell
+.\build\debug\showdown-bot.exe            # uses config/config.json
+.\build\debug\showdown-bot.exe path\to\other-config.json
+```
+
+It connects, logs in, and currently prints every protocol message the server sends (battles come next).
 
 ## Configuration
 

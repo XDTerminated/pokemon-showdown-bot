@@ -1,0 +1,36 @@
+#include "util/config.h"
+
+#include <fstream>
+#include <stdexcept>
+
+#include <nlohmann/json.hpp>
+
+Config Config::load(const std::string& path) {
+    std::ifstream file(path);
+    if (!file) {
+        throw std::runtime_error(
+            "Could not open config file '" + path +
+            "'. Copy config/config.example.json to config/config.json and fill in your credentials.");
+    }
+
+    nlohmann::json j;
+    try {
+        file >> j;
+    } catch (const nlohmann::json::parse_error& e) {
+        throw std::runtime_error("Config file '" + path + "' is not valid JSON: " + e.what());
+    }
+
+    Config cfg;
+    cfg.server_url = j.value("server_url", "wss://sim3.psim.us/showdown/websocket");
+    cfg.login_url = j.value("login_url", "https://play.pokemonshowdown.com/api/login");
+    cfg.username = j.value("username", "");
+    cfg.password = j.value("password", "");
+    cfg.format = j.value("format", "gen9randombattle");
+    cfg.avatar = j.value("avatar", "");
+    cfg.insecure_tls = j.value("insecure_tls", false);
+
+    if (cfg.username.empty() || cfg.username == "YOUR_USERNAME") {
+        throw std::runtime_error("Config '" + path + "' has no username set.");
+    }
+    return cfg;
+}
