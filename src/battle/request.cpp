@@ -50,6 +50,11 @@ std::optional<Request> Request::parse(const std::string& json) {
             slot.ability = p.value("ability", p.value("baseAbility", ""));
             slot.teraType = p.value("teraType", "");
             slot.terastallized = !p.value("terastallized", std::string()).empty();
+            if (p.contains("stats")) {
+                const auto& st = p["stats"];
+                slot.stats = {st.value("atk", 0), st.value("def", 0), st.value("spa", 0),
+                              st.value("spd", 0), st.value("spe", 0)};
+            }
             if (p.contains("moves") && p["moves"].is_array()) {
                 for (const auto& m : p["moves"]) {
                     if (m.is_string()) slot.moves.push_back(m.get<std::string>());

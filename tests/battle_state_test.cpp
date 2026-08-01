@@ -32,6 +32,13 @@ int main() {
         "|switch|p2a: Valiant|Iron Valiant, L77|100/100\n"
         "|move|p2a: Valiant|Moonblast|p1a: Us\n"
         "|-terastallize|p2a: Valiant|Steel\n"
+        "|-boost|p2a: Valiant|atk|2\n"
+        "|-unboost|p1a: Us|def|1\n"
+        "|-weather|RainDance\n"
+        "|-sidestart|p1: OurBot|move: Stealth Rock\n"
+        "|-sidestart|p2: Enemy|Reflect\n"
+        "|-sidestart|p1: OurBot|Spikes\n"
+        "|-sidestart|p1: OurBot|Spikes\n"
         "|faint|p2a: Valiant\n";
 
     battle::BattleState state;
@@ -58,6 +65,15 @@ int main() {
     CHECK(valiant.fainted && !valiant.active && valiant.hpPercent() == 0);
 
     CHECK(state.opponentActive() == nullptr);  // active mon fainted
+
+    // Field tracking.
+    CHECK(state.opponentBoosts().atk == 2);
+    CHECK(state.ourBoosts().def == -1);
+    CHECK(state.weather() == "RainDance");
+    CHECK(state.ourConditions().stealthRock);
+    CHECK(state.ourConditions().spikes == 2);
+    CHECK(state.opponentConditions().reflect);
+    CHECK(!state.opponentConditions().stealthRock);
 
     if (failures == 0) {
         std::printf("OK: all battle-state checks passed\n");

@@ -7,6 +7,7 @@
 #include "battle/battle_state.h"
 #include "bot/effective_agent.h"
 #include "bot/random_agent.h"
+#include "bot/smart_agent.h"
 #include "data/dex.h"
 #include "net/showdown_client.h"
 #include "protocol/message.h"
@@ -49,10 +50,11 @@ private:
     std::string challengeUser_;  // if set, challenge this user instead of laddering
     int maxBattles_;
     bool ladder_;
-    bool useRandomAgent_;
+    std::string agentName_;  // "smart" (default), "effective", "random"
 
     bot::RandomAgent randomAgent_;
     bot::EffectiveAgent effectiveAgent_;
+    bot::SmartAgent smartAgent_;
     std::unordered_map<std::string, ActiveBattle> battles_;
     std::atomic<int> finished_{0};
     std::atomic<int> live_{0};   // battles started but not yet over

@@ -1,0 +1,61 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "battle/battle_state.h"
+#include "data/dex.h"
+
+namespace battle::calc {
+
+struct Stats {
+    int hp = 0, atk = 0, def = 0, spa = 0, spd = 0, spe = 0;
+};
+
+// Randbats spreads are uniform: 85 EVs / 31 IVs everywhere, neutral nature.
+Stats estimateRandbatsStats(const data::BaseStats& base, int level);
+
+// Stat stage multiplier: +1 -> 1.5, +2 -> 2.0, -1 -> 2/3, ...
+double boostMultiplier(int stage);
+
+// One side of a damage calculation.
+struct Combatant {
+    int level = 100;
+    Stats stats;                     // exact (ours) or estimated (theirs)
+    std::vector<std::string> types;  // original typing
+    std::string teraType;            // non-empty once terastallized
+    Boosts boosts;
+    std::string status;              // "brn" halves physical attack damage
+    int hpPercent = 100;             // current HP as % of max
+};
+
+struct DamageContext {
+    std::string weather;                        // "RainDance", "SunnyDay", "Sandstorm", "Snow"
+    const SideConditions* defenderSide = nullptr;  // screens on the defender's side
+};
+
+struct DamageEstimate {
+    int minDamage = 0;      // raw HP, low roll (exact sim math)
+    int maxDamage = 0;      // raw HP, high roll
+    double minPercent = 0;  // damage as % of defender's max HP
+    double maxPercent = 0;
+    double expected() const { return (minPercent + maxPercent) / 2.0; }
+    bool guaranteedKO(int defenderHpPercent) const { return minPercent >= defenderHpPercent; }
+    bool possibleKO(int defenderHpPercent) const { return maxPercent >= defenderHpPercent; }
+};
+
+// Estimated damage of `move` from attacker into defender, as % of the
+// defender's max HP. Accounts for stats+boosts, STAB (incl. tera), type
+// effectiveness, weather, burn, and screens. Ignores abilities and items.
+DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defender,
+                              const data::MoveData& move, const data::Dex& dex,
+                              const DamageContext& ctx = {});
+
+// Effective speed after boosts, paralysis, and tailwind.
+double effectiveSpeed(const Combatant& mon, bool tailwind);
+
+// Type effectiveness helper that respects terastallization.
+double effectivenessVs(const std::string& moveType, const Combatant& defender,
+                       const data::Dex& dex);
+
+}  // namespace battle::calc

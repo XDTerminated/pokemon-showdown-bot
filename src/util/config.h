@@ -9,7 +9,7 @@ struct Config {
     std::string password;   // empty = play as unregistered name (guest assertion)
     std::string format;
     std::string avatar;
-    std::string agent = "effective";  // "effective" or "random"
+    std::string agent = "smart";  // "smart", "effective", or "random"
     std::string data_dir = "data";    // pokedex/moves/randbats/typechart JSONs
     std::string challenge_user;  // if set, challenge this user instead of laddering
     int max_battles = 1;         // exit after this many battles

@@ -1,5 +1,8 @@
 #include "battle/battle_state.h"
 
+#include <algorithm>
+#include <cstdlib>
+
 #include "util/ids.h"
 
 namespace battle {
@@ -49,7 +52,44 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         return;
     }
 
-    if (args.empty() || !isOpponent(args[0])) return;
+    if (msg.type == "-weather") {
+        // |-weather|RainDance / |-weather|none  ([upkeep] repeats keep it set)
+        if (!args.empty()) weather_ = (args[0] == "none") ? "" : args[0];
+        return;
+    }
+    if (msg.type == "-sidestart" || msg.type == "-sideend") {
+        // |-sidestart|p1: name|move: Stealth Rock
+        if (args.size() > 1) applySideCondition(args[0], args[1], msg.type == "-sidestart");
+        return;
+    }
+    if (msg.type == "-boost" || msg.type == "-unboost") {
+        if (args.size() > 2) {
+            int delta = std::atoi(args[2].c_str());
+            applyBoost(args[0], args[1], msg.type == "-boost" ? delta : -delta);
+        }
+        return;
+    }
+    if (msg.type == "-clearboost" || msg.type == "-clearallboost" ||
+        msg.type == "-clearnegativeboost") {
+        // Rare enough that clearing everything for the affected side(s) is fine.
+        if (msg.type == "-clearallboost") {
+            ourBoosts_.reset();
+            oppBoosts_.reset();
+        } else if (!args.empty()) {
+            (isOpponent(args[0]) ? oppBoosts_ : ourBoosts_).reset();
+        }
+        return;
+    }
+
+    if (args.empty()) return;
+
+    // Boosts belong to the active slot: any switch on a side resets that side's stages.
+    if ((msg.type == "switch" || msg.type == "drag" || msg.type == "replace") &&
+        !ourSide_.empty()) {
+        (isOpponent(args[0]) ? oppBoosts_ : ourBoosts_).reset();
+    }
+
+    if (!isOpponent(args[0])) return;
 
     if (msg.type == "switch" || msg.type == "drag" || msg.type == "replace") {
         // |switch|p2a: Nick|Great Tusk, L77|100/100
@@ -144,6 +184,41 @@ ObservedPokemon* BattleState::upsertOpponent(const std::string& identArg,
 ObservedPokemon* BattleState::findOpponent(const std::string& identArg) {
     auto it = byNickname_.find(parseIdent(identArg).nickname);
     return it == byNickname_.end() ? nullptr : &opponents_[it->second];
+}
+
+void BattleState::applyBoost(const std::string& identArg, const std::string& stat, int delta) {
+    Boosts& b = isOpponent(identArg) ? oppBoosts_ : ourBoosts_;
+    int* target = stat == "atk"   ? &b.atk
+                  : stat == "def" ? &b.def
+                  : stat == "spa" ? &b.spa
+                  : stat == "spd" ? &b.spd
+                  : stat == "spe" ? &b.spe
+                                  : nullptr;  // accuracy/evasion: not tracked
+    if (!target) return;
+    *target = std::clamp(*target + delta, -6, 6);
+}
+
+void BattleState::applySideCondition(const std::string& sideArg, const std::string& what,
+                                     bool start) {
+    // sideArg is "p1: username"; what is "move: Stealth Rock" or "Reflect".
+    if (ourSide_.empty() || sideArg.size() < 2) return;
+    SideConditions& side =
+        (sideArg.substr(0, 2) == ourSide_) ? ourConditions_ : oppConditions_;
+
+    std::string name = what;
+    if (size_t colon = name.find(": "); colon != std::string::npos) {
+        name = name.substr(colon + 2);
+    }
+    const std::string id = util::toId(name);
+
+    if (id == "reflect") side.reflect = start;
+    else if (id == "lightscreen") side.lightScreen = start;
+    else if (id == "auroraveil") side.auroraVeil = start;
+    else if (id == "stealthrock") side.stealthRock = start;
+    else if (id == "stickyweb") side.stickyWeb = start;
+    else if (id == "tailwind") side.tailwind = start;
+    else if (id == "spikes") side.spikes = start ? std::min(side.spikes + 1, 3) : 0;
+    else if (id == "toxicspikes") side.toxicSpikes = start ? std::min(side.toxicSpikes + 1, 2) : 0;
 }
 
 }  // namespace battle

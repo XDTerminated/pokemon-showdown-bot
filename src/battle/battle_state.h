@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdlib>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -25,6 +26,24 @@ struct ObservedPokemon {
 
     // 0..100, parsed from condition ("62/100 par" -> 62).
     int hpPercent() const;
+
+    int level() const {  // from details "Great Tusk, L77"
+        size_t pos = details.find(", L");
+        return pos == std::string::npos ? 100 : std::atoi(details.c_str() + pos + 3);
+    }
+};
+
+// Stat stages, -6..+6.
+struct Boosts {
+    int atk = 0, def = 0, spa = 0, spd = 0, spe = 0;
+    void reset() { *this = Boosts{}; }
+};
+
+// Per-side field conditions that affect damage/switching.
+struct SideConditions {
+    bool reflect = false, lightScreen = false, auroraVeil = false;
+    bool stealthRock = false, stickyWeb = false, tailwind = false;
+    int spikes = 0, toxicSpikes = 0;
 };
 
 // Tracks one battle room's observable state from protocol events.
@@ -40,14 +59,26 @@ public:
     const std::vector<ObservedPokemon>& opponentTeam() const { return opponents_; }
     const ObservedPokemon* opponentActive() const;
 
+    const Boosts& ourBoosts() const { return ourBoosts_; }
+    const Boosts& opponentBoosts() const { return oppBoosts_; }
+    const SideConditions& ourConditions() const { return ourConditions_; }
+    const SideConditions& opponentConditions() const { return oppConditions_; }
+    const std::string& weather() const { return weather_; }  // "RainDance", "" for none
+
 private:
     bool isOpponent(const std::string& identArg) const;
     ObservedPokemon* upsertOpponent(const std::string& identArg, const std::string& details);
     ObservedPokemon* findOpponent(const std::string& identArg);
+    void applyBoost(const std::string& identArg, const std::string& stat, int delta);
+    void applySideCondition(const std::string& sideArg, const std::string& what, bool start);
 
     std::string ourSide_;
     std::vector<ObservedPokemon> opponents_;                // reveal order
     std::unordered_map<std::string, size_t> byNickname_;    // ident nickname -> index
+
+    Boosts ourBoosts_, oppBoosts_;                          // active mons only
+    SideConditions ourConditions_, oppConditions_;
+    std::string weather_;
 };
 
 }  // namespace battle

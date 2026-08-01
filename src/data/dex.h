@@ -26,6 +26,11 @@ struct MoveData {
     int basePower = 0;
     int accuracy = -1;  // -1 = always hits ("accuracy": true)
     int priority = 0;
+    int selfBoostSum = 0;         // net stat stages a self-targeted move grants (+2 for SD)
+    std::string inflictsStatus;   // "brn" (Will-O-Wisp), "par", "tox", "slp", ...
+    bool heals = false;           // Recover/Roost/etc (flags.heal)
+
+    double accuracyFraction() const { return accuracy < 0 ? 1.0 : accuracy / 100.0; }
 };
 
 struct ItemData {

@@ -27,7 +27,7 @@ Config Config::load(const std::string& path) {
     cfg.password = j.value("password", "");
     cfg.format = j.value("format", "gen9randombattle");
     cfg.avatar = j.value("avatar", "");
-    cfg.agent = j.value("agent", "effective");
+    cfg.agent = j.value("agent", "smart");
     cfg.data_dir = j.value("data_dir", "data");
     cfg.challenge_user = j.value("challenge_user", "");
     cfg.max_battles = j.value("max_battles", 1);

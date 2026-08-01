@@ -81,6 +81,14 @@ Dex Dex::load(const std::string& dataDir) {
         m.category = cat == "Physical" ? MoveCategory::Physical
                    : cat == "Special"  ? MoveCategory::Special
                                        : MoveCategory::Status;
+        m.inflictsStatus = entry.value("status", "");
+        if (entry.value("target", "") == "self" && entry.contains("boosts") &&
+            entry["boosts"].is_object()) {
+            for (const auto& [stat, amount] : entry["boosts"].items()) {
+                if (amount.is_number()) m.selfBoostSum += amount.get<int>();
+            }
+        }
+        m.heals = entry.contains("flags") && entry["flags"].contains("heal");
         dex.moves_.emplace(id, std::move(m));
     }
 

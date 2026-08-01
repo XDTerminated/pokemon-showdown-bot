@@ -12,9 +12,12 @@ add_executable(showdown-bot
     src/main.cpp
     src/battle/battle_manager.cpp
     src/battle/battle_state.cpp
+    src/battle/calc.cpp
+    src/battle/opponent_model.cpp
     src/battle/request.cpp
     src/bot/effective_agent.cpp
     src/bot/random_agent.cpp
+    src/bot/smart_agent.cpp
     src/data/dex.cpp
     src/net/login.cpp
     src/net/showdown_client.cpp
@@ -65,3 +68,18 @@ if(MINGW)
 endif()
 
 add_test(NAME battle-state-test COMMAND battle-state-test)
+
+add_executable(calc-test
+    tests/calc_test.cpp
+    src/battle/calc.cpp
+    src/data/dex.cpp
+)
+target_include_directories(calc-test PRIVATE src)
+target_link_libraries(calc-test PRIVATE nlohmann_json::nlohmann_json)
+if(MINGW)
+    target_link_options(calc-test PRIVATE -static)
+endif()
+
+add_test(NAME calc-test
+         COMMAND calc-test
+         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

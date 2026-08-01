@@ -17,8 +17,9 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
       challengeUser_(cfg.challenge_user),
       maxBattles_(cfg.max_battles),
       ladder_(cfg.ladder),
-      useRandomAgent_(cfg.agent == "random"),
-      effectiveAgent_(dex) {}
+      agentName_(cfg.agent),
+      effectiveAgent_(dex),
+      smartAgent_(dex) {}
 
 void BattleManager::onLoggedIn() {
     if (!challengeUser_.empty()) {
@@ -96,9 +97,11 @@ void BattleManager::handleRequest(const std::string& room, const std::string& js
     auto& state = battles_[room];
     state.rqid = parsed->rqid;
 
-    const std::string choice = useRandomAgent_
+    const std::string choice = agentName_ == "random"
                                    ? randomAgent_.choose(*parsed)
-                                   : effectiveAgent_.choose(*parsed, state.state);
+                               : agentName_ == "effective"
+                                   ? effectiveAgent_.choose(*parsed, state.state)
+                                   : smartAgent_.choose(*parsed, state.state);
     if (choice.empty()) return;  // wait request — opponent is acting
 
     client_.sendRoom(room, "/choose " + choice + "|" + std::to_string(parsed->rqid));
