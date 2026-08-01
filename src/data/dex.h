@@ -1,0 +1,76 @@
+#pragma once
+
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace data {
+
+struct BaseStats {
+    int hp = 0, atk = 0, def = 0, spa = 0, spd = 0, spe = 0;
+};
+
+struct Species {
+    std::string name;  // display name, e.g. "Great Tusk"
+    std::vector<std::string> types;
+    BaseStats baseStats;
+};
+
+enum class MoveCategory { Physical, Special, Status };
+
+struct MoveData {
+    std::string name;  // display name, e.g. "Thunderbolt"
+    std::string type;
+    MoveCategory category = MoveCategory::Status;
+    int basePower = 0;
+    int accuracy = -1;  // -1 = always hits ("accuracy": true)
+    int priority = 0;
+};
+
+struct RandbatsRole {
+    std::string name;                     // "Fast Attacker", "Bulky Setup", ...
+    std::vector<std::string> moves;       // move ids
+    std::vector<std::string> teraTypes;
+    std::vector<std::string> abilities;   // display names
+    std::vector<std::string> items;       // display names
+};
+
+// Everything a species can run in gen9randombattle.
+struct RandbatsSet {
+    int level = 0;
+    std::vector<RandbatsRole> roles;
+
+    // Union of all role move ids — "what could this thing throw at us".
+    std::vector<std::string> allMoves() const;
+};
+
+// Loads and indexes the static game data in data/: pokedex, moves,
+// type chart, and the current gen9randombattle sets. Everything is
+// keyed by Showdown id (util::toId), lookups return nullptr if unknown.
+class Dex {
+public:
+    // Throws std::runtime_error naming the file on any load failure.
+    static Dex load(const std::string& dataDir);
+
+    const Species* species(const std::string& nameOrId) const;
+    const MoveData* move(const std::string& nameOrId) const;
+    const RandbatsSet* randbats(const std::string& nameOrId) const;
+
+    // Combined multiplier of attackType into a defender's type list
+    // (0, 0.25, 0.5, 1, 2, or 4). Unknown types count as neutral.
+    double effectiveness(const std::string& attackType,
+                         const std::vector<std::string>& defenderTypes) const;
+
+    size_t speciesCount() const { return species_.size(); }
+    size_t moveCount() const { return moves_.size(); }
+    size_t randbatsCount() const { return randbats_.size(); }
+
+private:
+    std::unordered_map<std::string, Species> species_;
+    std::unordered_map<std::string, MoveData> moves_;
+    std::unordered_map<std::string, RandbatsSet> randbats_;
+    std::unordered_map<std::string, std::unordered_map<std::string, double>> typeChart_;
+};
+
+}  // namespace data

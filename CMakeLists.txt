@@ -13,6 +13,7 @@ add_executable(showdown-bot
     src/battle/battle_manager.cpp
     src/battle/request.cpp
     src/bot/random_agent.cpp
+    src/data/dex.cpp
     src/net/login.cpp
     src/net/showdown_client.cpp
     src/protocol/message.cpp
@@ -34,3 +35,19 @@ if(MINGW)
     # Statically link the GCC runtime so the exe runs without MSYS2 DLLs on PATH
     target_link_options(showdown-bot PRIVATE -static)
 endif()
+
+enable_testing()
+
+add_executable(dex-test
+    tests/dex_test.cpp
+    src/data/dex.cpp
+)
+target_include_directories(dex-test PRIVATE src)
+target_link_libraries(dex-test PRIVATE nlohmann_json::nlohmann_json)
+if(MINGW)
+    target_link_options(dex-test PRIVATE -static)
+endif()
+
+add_test(NAME dex-test
+         COMMAND dex-test
+         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

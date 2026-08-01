@@ -1,0 +1,146 @@
+#include "data/dex.h"
+
+#include <fstream>
+#include <stdexcept>
+
+#include <nlohmann/json.hpp>
+
+#include "util/ids.h"
+
+namespace data {
+
+namespace {
+
+nlohmann::json loadJsonFile(const std::string& path) {
+    std::ifstream file(path);
+    if (!file) {
+        throw std::runtime_error("Could not open data file '" + path +
+                                 "'. Run scripts/update-data.ps1 to download game data.");
+    }
+    nlohmann::json j;
+    try {
+        file >> j;
+    } catch (const nlohmann::json::parse_error& e) {
+        throw std::runtime_error("Data file '" + path + "' is not valid JSON: " + e.what());
+    }
+    return j;
+}
+
+std::vector<std::string> stringList(const nlohmann::json& j) {
+    std::vector<std::string> out;
+    if (j.is_array()) {
+        for (const auto& v : j) {
+            if (v.is_string()) out.push_back(v.get<std::string>());
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+std::vector<std::string> RandbatsSet::allMoves() const {
+    std::vector<std::string> all;
+    for (const auto& role : roles) {
+        for (const auto& m : role.moves) {
+            bool seen = false;
+            for (const auto& existing : all) {
+                if (existing == m) { seen = true; break; }
+            }
+            if (!seen) all.push_back(m);
+        }
+    }
+    return all;
+}
+
+Dex Dex::load(const std::string& dataDir) {
+    Dex dex;
+
+    const auto pokedex = loadJsonFile(dataDir + "/pokedex.json");
+    for (const auto& [id, entry] : pokedex.items()) {
+        Species s;
+        s.name = entry.value("name", id);
+        s.types = stringList(entry.value("types", nlohmann::json::array()));
+        if (entry.contains("baseStats")) {
+            const auto& bs = entry["baseStats"];
+            s.baseStats = {bs.value("hp", 0),  bs.value("atk", 0), bs.value("def", 0),
+                           bs.value("spa", 0), bs.value("spd", 0), bs.value("spe", 0)};
+        }
+        dex.species_.emplace(id, std::move(s));
+    }
+
+    const auto moves = loadJsonFile(dataDir + "/moves.json");
+    for (const auto& [id, entry] : moves.items()) {
+        MoveData m;
+        m.name = entry.value("name", id);
+        m.type = entry.value("type", "Normal");
+        m.basePower = entry.value("basePower", 0);
+        m.priority = entry.value("priority", 0);
+        // "accuracy": true means the move can't miss
+        m.accuracy = entry["accuracy"].is_number() ? entry["accuracy"].get<int>() : -1;
+        const std::string cat = entry.value("category", "Status");
+        m.category = cat == "Physical" ? MoveCategory::Physical
+                   : cat == "Special"  ? MoveCategory::Special
+                                       : MoveCategory::Status;
+        dex.moves_.emplace(id, std::move(m));
+    }
+
+    const auto randbats = loadJsonFile(dataDir + "/gen9randombattle.json");
+    for (const auto& [speciesName, entry] : randbats.items()) {
+        RandbatsSet set;
+        set.level = entry.value("level", 0);
+        // Note: .items() must be called on an lvalue — a temporary would be
+        // destroyed before the loop body runs.
+        const auto roles = entry.value("roles", nlohmann::json::object());
+        for (const auto& [roleName, role] : roles.items()) {
+            RandbatsRole r;
+            r.name = roleName;
+            for (const auto& mv : stringList(role.value("moves", nlohmann::json::array()))) {
+                r.moves.push_back(util::toId(mv));  // stored as ids to match battle protocol
+            }
+            r.teraTypes = stringList(role.value("teraTypes", nlohmann::json::array()));
+            r.abilities = stringList(role.value("abilities", nlohmann::json::array()));
+            r.items = stringList(role.value("items", nlohmann::json::array()));
+            set.roles.push_back(std::move(r));
+        }
+        dex.randbats_.emplace(util::toId(speciesName), std::move(set));
+    }
+
+    const auto chart = loadJsonFile(dataDir + "/typechart.json");
+    for (const auto& [attacker, row] : chart.items()) {
+        for (const auto& [defender, mult] : row.items()) {
+            dex.typeChart_[attacker][defender] = mult.get<double>();
+        }
+    }
+
+    return dex;
+}
+
+const Species* Dex::species(const std::string& nameOrId) const {
+    auto it = species_.find(util::toId(nameOrId));
+    return it == species_.end() ? nullptr : &it->second;
+}
+
+const MoveData* Dex::move(const std::string& nameOrId) const {
+    auto it = moves_.find(util::toId(nameOrId));
+    return it == moves_.end() ? nullptr : &it->second;
+}
+
+const RandbatsSet* Dex::randbats(const std::string& nameOrId) const {
+    auto it = randbats_.find(util::toId(nameOrId));
+    return it == randbats_.end() ? nullptr : &it->second;
+}
+
+double Dex::effectiveness(const std::string& attackType,
+                          const std::vector<std::string>& defenderTypes) const {
+    auto row = typeChart_.find(attackType);
+    if (row == typeChart_.end()) return 1.0;
+
+    double mult = 1.0;
+    for (const auto& defType : defenderTypes) {
+        auto cell = row->second.find(defType);
+        if (cell != row->second.end()) mult *= cell->second;
+    }
+    return mult;
+}
+
+}  // namespace data

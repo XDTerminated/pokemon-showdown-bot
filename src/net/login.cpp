@@ -6,6 +6,8 @@
 #include <ixwebsocket/IXHttpClient.h>
 #include <nlohmann/json.hpp>
 
+#include "util/ids.h"
+
 namespace net {
 
 namespace {
@@ -51,11 +53,7 @@ std::optional<std::string> assertionFromLoginJson(const std::string& payload) {
 }  // namespace
 
 std::string toUserId(const std::string& name) {
-    std::string id;
-    for (unsigned char c : name) {
-        if (std::isalnum(c)) id += static_cast<char>(std::tolower(c));
-    }
-    return id;
+    return util::toId(name);
 }
 
 std::optional<std::string> fetchAssertion(const Config& cfg, const std::string& challstr) {
