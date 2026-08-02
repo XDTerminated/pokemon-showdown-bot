@@ -235,6 +235,39 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- Churn tiebreak: a repeat switch (turnsSinceSwitch_ <= 1) must still
+    // be allowed when staying in is lethal (the old blanket veto blocked 18%
+    // of search-chosen switches and fed mons, falling back to raw damage).
+    // Heal-only Blissey at 40% dies to the revealed Garchomp's EQ; the
+    // search's only sensible row is the EQ-immune Corviknight switch. ---
+    {
+        const std::string frame =
+            ">battle-gen9randombattle-3\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100\n"
+            "|move|p2a: Foe|Earthquake|p1a: Us\n";
+        const battle::BattleState state = makeState(frame);
+        bot::SmartAgent agent(dex, 2);
+        // Prime the churn counter to 0 with a forced switch...
+        battle::Request forceReq;
+        forceReq.forceSwitch = true;
+        forceReq.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, true));
+        forceReq.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled"}, 40, false));
+        forceReq.team.push_back(
+            makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
+        agent.choose(forceReq, state);
+        // ...then the very next turn the search's switch must not be blocked.
+        battle::Request req;
+        req.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, false));
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled"}, 40, true));
+        req.team.push_back(
+            makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
+        const std::string choice = agent.choose(req, state);
+        CHECK(choice.rfind("switch", 0) == 0);
+    }
+
     if (failures == 0) {
         std::printf("OK: all agent checks passed\n");
         return 0;

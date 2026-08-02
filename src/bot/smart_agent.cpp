@@ -477,17 +477,33 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     const bool teraAvailable = !req.teraType.empty();
     const bool lastMon = countRemaining(req.team) == 1;
 
+    // Tera discipline: tera only pays on a damaging move, and only when it
+    // either converts a non-KO into a KO or flips a REVEALED incoming
+    // super-effective hit to neutral-or-better (audit: tera'd a fully-para'd
+    // mon; tera'd turn 2 for a non-KO).
+    bool teraFlipsDefense = false;
+    if (teraAvailable) {
+        for (const auto& mid : opp->moves) {
+            const data::MoveData* md = dex_.move(mid);
+            if (!md || md->category == data::MoveCategory::Status) continue;
+            if (dex_.effectiveness(md->type, us.types) > 1.0 &&
+                dex_.effectiveness(md->type, {req.teraType}) <= 1.0) {
+                teraFlipsDefense = true;
+                break;
+            }
+        }
+    }
+
     auto withTera = [&](const MoveEval& e) {
         std::string choice = "move " + std::to_string(e.index + 1);
         if (!teraAvailable) return choice;
+        if (e.data->category == data::MoveCategory::Status) return choice;
         Combatant teraUs = us;
         teraUs.teraType = req.teraType;
         const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
         const bool killsOnlyWithTera =
             !e.damage.guaranteedKO(oppHp) && teraDmg.guaranteedKO(oppHp);
-        if (killsOnlyWithTera || (lastMon && e.data->basePower > 0)) {
-            choice += " terastallize";
-        }
+        if (killsOnlyWithTera || teraFlipsDefense) choice += " terastallize";
         return choice;
     };
 
@@ -503,16 +519,49 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             triagePossible && (contains(predicted.possibleMoves, "drainingkiss") ||
                                contains(predicted.possibleMoves, "drainpunch") ||
                                contains(predicted.possibleMoves, "gigadrain"));
-        const MoveEval* bestKO = nullptr;
+
+        // Defensive-tera realism: only an un-tera'd opponent side can still
+        // flip the target's typing out from under our KO move.
+        bool oppTeraSpent = false;
+        for (const auto& mon : state.opponentTeam()) {
+            if (!mon.teraType.empty()) oppTeraSpent = true;
+        }
+        const bool oppCanTera = opp->teraType.empty() && !oppTeraSpent;
+
+        // Locking into an Outrage-class move hands the rest of their team free
+        // setup turns (audit: a locked Outrage gave a Lapras a free Dragon
+        // Dance and the game). Unrevealed mons count as possible setup.
+        const auto isLockMove = [](const std::string& id) {
+            return id == "outrage" || id == "ragingfury" || id == "thrash" ||
+                   id == "petaldance";
+        };
+        int oppAlive = 6;
+        bool benchSetupRisk = state.opponentTeam().size() < 6;
+        for (const auto& mon : state.opponentTeam()) {
+            if (mon.fainted) --oppAlive;
+            if (mon.fainted || &mon == opp || benchSetupRisk) continue;
+            const battle::PredictedSet bp = battle::predictSet(mon, dex_);
+            for (const auto& mid : bp.possibleMoves) {
+                const data::MoveData* md = dex_.move(mid);
+                if (md && md->selfBoostSum > 0) {
+                    benchSetupRisk = true;
+                    break;
+                }
+            }
+        }
+
+        struct KOPick {
+            const MoveEval* e = nullptr;
+            bool lockRisky = false;    // Outrage-class lock while setup lurks
+            bool teraSafe = true;      // SE/neutral across their possible teras
+            bool teraBlanked = false;  // some plausible tera makes it immune
+        };
+        KOPick bestKO;
         for (const auto& e : evals) {
             if (e.option->id == "suckerpunch") continue;  // conditional: never "guaranteed"
             // Confused + lock-in: confusion self-hits use the (boosted) Atk and
             // the lock keeps offering them (audit: +4 Outrage killed our own mon).
-            if (state.ourConfused() &&
-                (e.option->id == "outrage" || e.option->id == "ragingfury" ||
-                 e.option->id == "thrash" || e.option->id == "petaldance")) {
-                continue;
-            }
+            if (state.ourConfused() && isLockMove(e.option->id)) continue;
             if (!e.damage.guaranteedKO(oppHp) || e.damage.maxDamage <= 0) continue;
             if (triageHeal && e.data->priority <= 0 &&
                 !e.damage.guaranteedKO(std::min(100, oppHp + 40))) {
@@ -520,10 +569,32 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
             if (e.data->accuracyFraction() < 0.95) continue;  // a miss = a dead mon
             if (e.data->recoilFraction > 0 && ourHp < 40) continue;  // recoil suicide
-            if (!bestKO || e.data->accuracyFraction() > bestKO->data->accuracyFraction()) {
-                bestKO = &e;
+            // Life Orb recoil (10% max HP) self-KOs on the "free" turn too.
+            if (us.item == "lifeorb" && ourHp <= 10) continue;
+
+            KOPick cand;
+            cand.e = &e;
+            cand.lockRisky = isLockMove(e.option->id) && oppAlive >= 2 && benchSetupRisk;
+            if (oppCanTera) {
+                for (const auto& t : predicted.possibleTeraTypes) {
+                    const double eff = dex_.effectiveness(e.data->type, {t});
+                    if (eff == 0.0) cand.teraBlanked = true;
+                    if (eff < 1.0) cand.teraSafe = false;
+                }
             }
+            // Prefer: not lock-risky > robust to defensive tera > accuracy.
+            const auto better = [](const KOPick& a, const KOPick& b) {
+                if (a.lockRisky != b.lockRisky) return !a.lockRisky;
+                if (a.teraSafe != b.teraSafe) return a.teraSafe;
+                return a.e->data->accuracyFraction() > b.e->data->accuracyFraction();
+            };
+            if (!bestKO.e || better(cand, bestKO)) bestKO = cand;
         }
+        // A lock-risky pick, or a KO a plausible defensive tera blanks while
+        // they threaten to KO us back, goes through the search instead (3 of
+        // 21 gKO firings were tera-falsified, each losing the pivotal mon).
+        if (bestKO.e && bestKO.lockRisky) bestKO.e = nullptr;
+        if (bestKO.e && bestKO.teraBlanked && theyCanKOUs) bestKO.e = nullptr;
         // A revealed teammate that's immune to the chosen move (by type, or by
         // an ability that is its only possibility) can turn the "free" KO turn
         // into a free switch-in for them — but only abandon the shortcut when
@@ -532,7 +603,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // they switch the immune mon in instead, we just use the other move
         // next turn (audit: the blanket version suppressed real KOs).
         bool immuneSwitchIn = false;
-        if (bestKO) {
+        if (bestKO.e) {
             DamageContext benchCtx;
             benchCtx.weather = state.weather();
             benchCtx.terrain = state.terrain();
@@ -540,7 +611,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 if (mon.fainted || mon.active) continue;
                 const battle::PredictedSet benchPredicted = battle::predictSet(mon, dex_);
                 const Combatant bench = opponentCombatant(mon, state, benchPredicted);
-                if (battle::calc::estimateDamage(us, bench, *bestKO->data, dex_, benchCtx)
+                if (battle::calc::estimateDamage(us, bench, *bestKO.e->data, dex_, benchCtx)
                         .maxDamage != 0) {
                     continue;  // the KO move itself threatens this bench mon
                 }
@@ -558,10 +629,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 }
             }
         }
-        if (bestKO && !immuneSwitchIn &&
+        if (bestKO.e && !immuneSwitchIn &&
             ((outspeedSafe && !theyCanPriorityKOUs) || !theyCanKOUs)) {
             lastDecision_ = "guaranteed KO";
-            return withTera(*bestKO);
+            return withTera(*bestKO.e);
         }
     }
 
@@ -667,10 +738,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         m.bodyPressThreat = contains(p.possibleMoves, "bodypress");
         for (const auto& mid : p.possibleMoves) {
             const data::MoveData* md = dex_.move(mid);
-            if (md && md->selfBoostSum > 0) {
-                m.setupThreat = true;  // Rest stays vetoed in every sampled world
-                break;
-            }
+            if (!md) continue;
+            if (md->selfBoostSum > 0) m.setupThreat = true;  // Rest stays vetoed everywhere
+            if (md->heals) m.healThreat = true;  // no-progress term sees union recovery
         }
         m.substitute = mon.substitute;
         m.leechSeed = mon.leechSeed;
@@ -761,20 +831,48 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // Map [0,1] win-prob back onto the eval scale (200 pts ~ certain).
         const double avg = pick->weight > 0 ? pick->scoreSum / pick->weight : 0.5;
         best.value = rootEval + (avg - 0.5) * 400.0;
+        // Best non-switch entry for the anti-churn tiebreak below.
+        const Agg* bestMovePick = nullptr;
+        for (const auto& [k, v] : agg) {
+            if (v.action.kind == search::Action::Switch) continue;
+            if (!bestMovePick || v.weight > bestMovePick->weight) bestMovePick = &v;
+        }
+        if (bestMovePick) {
+            best.hasBestMove = true;
+            best.bestMove = bestMovePick->action;
+            const double mAvg = bestMovePick->weight > 0
+                                    ? bestMovePick->scoreSum / bestMovePick->weight
+                                    : 0.5;
+            best.bestMoveValue = rootEval + (mAvg - 0.5) * 400.0;
+        }
     }
-    const int delta = static_cast<int>(best.value - rootEval);
-
     std::string fallbackReason = "search empty";
     if (best.action.kind == search::Action::Switch) {
-        if (!req.trapped && turnsSinceSwitch_ > 1) {
+        // Anti-churn tiebreak: a repeat switch (turnsSinceSwitch_ <= 1) is
+        // still allowed when the search rates it clearly above the best move
+        // row, or when staying in is lethal — the old blanket veto blocked
+        // 18% of chosen switches and fed mons in 2 audited losses.
+        const bool clearEdge =
+            best.hasBestMove && best.value - best.bestMoveValue > 40.0;
+        const bool stayingLethal = threat.maxPercent >= ourHp;
+        if (!req.trapped && (turnsSinceSwitch_ > 1 || clearEdge || stayingLethal)) {
             turnsSinceSwitch_ = 0;
             lastDecision_ = "search switch v=" + std::to_string(static_cast<int>(best.value)) +
-                            " d=" + std::to_string(delta);
+                            " d=" + std::to_string(static_cast<int>(best.value - rootEval));
             return "switch " + std::to_string(best.action.switchTo + 1);
         }
-        // Trapped or just switched: fall through to the best attacking move.
+        // Blocked: play the search's best NON-SWITCH row instead of the raw
+        // max-damage fallback (they disagree exactly when it matters).
         fallbackReason = req.trapped ? "switch while trapped" : "switch churn";
-    } else if (!best.action.moveId.empty()) {
+        if (best.hasBestMove) {
+            best.action = best.bestMove;
+            best.value = best.bestMoveValue;
+        } else {
+            best.action = search::Action{};
+        }
+    }
+    if (best.action.kind == search::Action::Move && !best.action.moveId.empty()) {
+        const int delta = static_cast<int>(best.value - rootEval);
         fallbackReason = "root move not usable";
         for (const auto& e : evals) {
             if (e.option->id == best.action.moveId) {
@@ -785,6 +883,20 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 if (tera && !lastMon &&
                     (best.value < -150 || state.opponentTeam().size() < 2)) {
                     tera = false;
+                }
+                // Tera discipline (mirrors withTera): damaging move that
+                // converts a non-KO into a KO or flips a revealed SE hit.
+                if (tera) {
+                    if (e.data->category == data::MoveCategory::Status) {
+                        tera = false;
+                    } else {
+                        Combatant teraUs = us;
+                        teraUs.teraType = req.teraType;
+                        const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
+                        const bool convertsKO = !e.damage.guaranteedKO(oppHp) &&
+                                                teraDmg.guaranteedKO(oppHp);
+                        if (!convertsKO && !teraFlipsDefense) tera = false;
+                    }
                 }
                 std::string choice = "move " + std::to_string(e.index + 1);
                 if (tera) choice += " terastallize";

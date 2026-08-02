@@ -131,17 +131,201 @@ int main(int argc, char** argv) {
     }
 
     // --- Regression: evaluate() fears +4 Def when bodyPressThreat is set even
-    // though bodypress is absent from the (sampled) concrete move set. ---
+    // though bodypress is absent from the (sampled) concrete move set. The
+    // sweep projection prices what the boosted Body Press DOES to our team
+    // (OHKOs/2HKOs), so give it frail victims. ---
     {
         SimState s;
         s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        s.us.mons.push_back(makeMon(dex, "Greninja", 80, {"surf"}));
+        s.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
         SimMon regi = makeMon(dex, "Regirock", 80, {"rockslide", "irondefense"});
         regi.c.boosts.def = 4;
         s.them.mons.push_back(regi);
         const double noFlag = evaluate(s, dex);
         s.them.mons[0].bodyPressThreat = true;
         const double withFlag = evaluate(s, dex);
-        CHECK(withFlag <= noFlag - 200);  // fear term is 70*(4-1) = 210
+        CHECK(withFlag <= noFlag - 200);  // +4 Body Press OHKOs/2HKOs the team
+    }
+
+    // --- Sweep projection: the boosted-sweeper penalty grows with each of our
+    // mons its best hit OHKOs (a +2/+2/+2 sweeper was priced at half a mon
+    // and swept five at rising eval). ---
+    {
+        SimMon sweeper = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        sweeper.c.boosts.atk = 2;
+        SimState a;  // one boosted-OHKO victim (Pikachu is 2x weak and frail)
+        a.them.mons.push_back(sweeper);
+        a.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
+        SimState b = a;  // two victims
+        b.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
+        SimState a0 = a, b0 = b;  // same states, no boosts
+        a0.them.mons[0].c.boosts.reset();
+        b0.them.mons[0].c.boosts.reset();
+        const double penA = evaluate(a0, dex) - evaluate(a, dex);
+        const double penB = evaluate(b0, dex) - evaluate(b, dex);
+        CHECK(penA >= 90);            // at least one OHKO priced
+        CHECK(penB - penA >= 89);     // grows per OHKO'd mon
+    }
+
+    // --- Toxic ramp: 6.25% x turns served (turn 3 = 18.75%), reset by
+    // switching out so the sim can discover switching as a cure. ---
+    {
+        SimState s;
+        SimMon chomp = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        chomp.c.status = "tox";
+        s.us.mons.push_back(chomp);
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"softboiled"}));
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"haze"}));
+        const Action noop{Action::Move, "", 0, false};
+        const SimState t1 = simulateTurn(s, noop, noop, dex);
+        CHECK(t1.us.mons[0].c.hpPercent == 94);  // 6.25 -> 6
+        const SimState t2 = simulateTurn(t1, noop, noop, dex);
+        CHECK(t2.us.mons[0].c.hpPercent == 82);  // 12.5 -> 12
+        const SimState t3 = simulateTurn(t2, noop, noop, dex);
+        CHECK(t3.us.mons[0].c.hpPercent == 64);  // turn 3 tick 18.75 -> 18
+        const SimState t4 = simulateTurn(t3, {Action::Switch, "", 1, false}, noop, dex);
+        CHECK(t4.us.mons[0].toxCounter == 0);    // switch-out resets the ramp
+        const SimState t5 = simulateTurn(t4, {Action::Switch, "", 0, false}, noop, dex);
+        CHECK(t5.us.mons[0].c.hpPercent == 58);  // fresh 6% tick, not 25%
+    }
+
+    // --- Leech Seed drains 12% AND credits the other side's active. ---
+    {
+        SimState s;
+        SimMon seeded = makeMon(dex, "Blissey", 80, {"seismictoss"});
+        seeded.leechSeed = true;
+        s.us.mons.push_back(seeded);
+        SimMon seeder = makeMon(dex, "Toxapex", 80, {"haze"});
+        seeder.c.hpPercent = 50;
+        s.them.mons.push_back(seeder);
+        const Action noop{Action::Move, "", 0, false};
+        const SimState after = simulateTurn(s, noop, noop, dex);
+        CHECK(after.us.mons[0].c.hpPercent == 88);
+        CHECK(after.them.mons[0].c.hpPercent == 62);  // seed drain credited
+    }
+
+    // --- Heal veto under a lethal ramp: Recover-class healing that can't
+    // outpace tox ramp + Leech Seed + expected damage is a death loop. ---
+    {
+        SimState s;
+        SimMon walled = makeMon(dex, "Blissey", 80, {"softboiled", "seismictoss"});
+        walled.c.hpPercent = 60;
+        walled.c.status = "tox";
+        walled.toxCounter = 5;   // next tick 37.5%
+        walled.leechSeed = true; // +12%
+        s.us.mons.push_back(walled);
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"haze"}));
+        const auto hasHeal = [&dex](const SimState& state) {
+            std::vector<Action> actions = legalActionsFor(state.us, false, dex);
+            filterUselessMoves(actions, state, true, dex);
+            for (const auto& a : actions) {
+                if (a.kind == Action::Move && a.moveId == "softboiled") return true;
+            }
+            return false;
+        };
+        CHECK(!hasHeal(s));  // gain 40 <= 37.5 + 12 chip: vetoed
+        s.us.mons[0].toxCounter = 0;
+        s.us.mons[0].leechSeed = false;
+        CHECK(hasHeal(s));   // gain 40 > 6.25 tick: healing works again
+    }
+
+    // --- Substitute absorbs up to 25% before real HP; status moves fail
+    // against it. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimMon pex = makeMon(dex, "Toxapex", 80, {"haze"});
+        pex.substitute = true;
+        s.them.mons.push_back(pex);
+        const Action noop{Action::Move, "", 0, false};
+        const Action eq{Action::Move, "earthquake", 0, false};
+        const SimState withSub = simulateTurn(s, eq, noop, dex);
+        s.them.mons[0].substitute = false;
+        const SimState noSub = simulateTurn(s, eq, noop, dex);
+        CHECK(!withSub.them.mons[0].substitute);  // the big hit broke the sub
+        CHECK(withSub.them.mons[0].c.hpPercent == noSub.them.mons[0].c.hpPercent + 25);
+
+        // Will-O-Wisp into a Sub is a wasted click (vetoed, and no-op if forced).
+        SimState st;
+        st.us.mons.push_back(makeMon(dex, "Blissey", 80, {"willowisp", "flamethrower"}));
+        SimMon subChomp = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        subChomp.substitute = true;
+        st.them.mons.push_back(subChomp);
+        std::vector<Action> actions = legalActionsFor(st.us, false, dex);
+        filterUselessMoves(actions, st, true, dex);
+        for (const auto& a : actions) {
+            CHECK(!(a.kind == Action::Move && a.moveId == "willowisp"));
+        }
+        const SimState afterWisp =
+            simulateTurn(st, {Action::Move, "willowisp", 0, false}, noop, dex);
+        CHECK(afterWisp.them.mons[0].c.status.empty());
+    }
+
+    // --- Protect: a fresh Protect blanks the incoming move; a consecutive one
+    // is EV-scaled at its 1/3 success chance. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"protect", "haze"}));
+        const Action eq{Action::Move, "earthquake", 0, false};
+        const Action prot{Action::Move, "protect", 0, false};
+        const SimState blocked = simulateTurn(s, eq, prot, dex);
+        CHECK(blocked.them.mons[0].c.hpPercent == 100);  // fresh Protect: no damage
+        SimState s2 = s;
+        s2.them.mons[0].lastMove = "protect";
+        const SimState scaled = simulateTurn(s2, eq, prot, dex);
+        CHECK(scaled.them.mons[0].c.hpPercent < 100);  // consecutive: mostly fails
+        const SimState open = simulateTurn(s, eq, {Action::Move, "haze", 0, false}, dex);
+        CHECK(scaled.them.mons[0].c.hpPercent > open.them.mons[0].c.hpPercent);
+    }
+
+    // --- Life Orb: the attacker chips itself 10% per damaging move. ---
+    {
+        SimState s;
+        SimMon lo = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        lo.c.item = "lifeorb";
+        s.us.mons.push_back(lo);
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"haze"}));
+        const SimState after = simulateTurn(s, {Action::Move, "earthquake", 0, false},
+                                            {Action::Move, "", 0, false}, dex);
+        CHECK(after.us.mons[0].c.hpPercent == 90);
+    }
+
+    // --- Powder immunity: Spore-class moves are wasted on Grass-types,
+    // Overcoat, and Safety Goggles (bot Spored a Grass-type twice). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Breloom", 80, {"spore", "machpunch"}));
+        s.them.mons.push_back(makeMon(dex, "Rillaboom", 80, {"woodhammer"}));
+        const auto hasSpore = [&dex](const SimState& state) {
+            std::vector<Action> actions = legalActionsFor(state.us, false, dex);
+            filterUselessMoves(actions, state, true, dex);
+            for (const auto& a : actions) {
+                if (a.kind == Action::Move && a.moveId == "spore") return true;
+            }
+            return false;
+        };
+        CHECK(!hasSpore(s));  // Grass-type target
+        s.them.mons[0] = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        CHECK(hasSpore(s));   // plain target: Spore is fine
+        s.them.mons[0].c.item = "safetygoggles";
+        CHECK(!hasSpore(s));
+        s.them.mons[0].c.item = "";
+        s.them.mons[0].c.ability = "overcoat";
+        CHECK(!hasSpore(s));
+    }
+
+    // --- No-progress: chipping below the wall's recovery pace scores worse
+    // than the same position where the chip actually sticks. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"flamethrower"}));
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"softboiled", "seismictoss"}));
+        const double stalled = evaluate(s, dex);
+        s.them.mons[0].moves = {"seismictoss"};  // no recovery: chip is progress
+        const double progressing = evaluate(s, dex);
+        CHECK(stalled <= progressing - 100);  // the -120 no-progress term fired
     }
 
     // --- Regression: Encore vetoed on encored / setup-lastMove / no-lastMove

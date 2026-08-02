@@ -228,6 +228,28 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
         // Weight RATIO attacker/defender.
         const double r = defender.weightKg > 0 ? attacker.weightKg / defender.weightKg : 0;
         variablePower = r >= 5 ? 120 : r >= 4 ? 100 : r >= 3 ? 80 : r >= 2 ? 60 : 40;
+    } else if (move.name == "Stored Power" || move.name == "Power Trip") {
+        // 20 + 20 per positive boost stage across ALL stats (regression: a
+        // +2/+2/+2 Shell Smasher's 140-BP Stored Power was priced at its
+        // listed 20 and swept five mons at rising eval).
+        const auto& b = attacker.boosts;
+        const int stages = std::max(0, b.atk) + std::max(0, b.def) + std::max(0, b.spa) +
+                           std::max(0, b.spd) + std::max(0, b.spe);
+        variablePower = 20 + 20 * stages;
+    } else if (move.name == "Acrobatics") {
+        // Doubles to 110 when the user holds no item (or already consumed it).
+        variablePower = attacker.item.empty() ? 110 : 55;
+    } else if (move.name == "Electro Ball") {
+        // Attacker/defender SPEED ratio (boosted stats; items/para ignored).
+        const int atkSpe = boostedStat(attacker.stats.spe, attacker.boosts.spe);
+        const int defSpe = std::max(1, boostedStat(defender.stats.spe, defender.boosts.spe));
+        const double r = static_cast<double>(atkSpe) / defSpe;
+        variablePower = r >= 4 ? 150 : r >= 3 ? 120 : r >= 2 ? 80 : r >= 1 ? 60 : 40;
+    } else if (move.name == "Gyro Ball") {
+        // min(150, floor(25 * targetSpeed / userSpeed) + 1).
+        const int atkSpe = std::max(1, boostedStat(attacker.stats.spe, attacker.boosts.spe));
+        const int defSpe = boostedStat(defender.stats.spe, defender.boosts.spe);
+        variablePower = std::min(150, 25 * defSpe / atkSpe + 1);
     }
     if (move.basePower <= 0 && variablePower <= 0) return out;
 
@@ -376,6 +398,15 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
         finalMod *= 0.75;
     }
 
+    // Multi-hit count: 2-5-hit moves average 3.1667 hits, but Loaded Dice
+    // guarantees 4-5 (4.5 avg) and Skill Link pins 5. Fixed-count moves
+    // (Triple Axel's 3) are unaffected.
+    double expectedHits = move.expectedHits;
+    if (move.variableMultihit) {
+        if (attacker.ability == "skilllink") expectedHits = 5.0;
+        else if (attacker.item == "loadeddice") expectedHits = 4.5;
+    }
+
     // Roll -> STAB -> type (repeated doubling/halving) -> burn -> screens ->
     // final mods -> multihit -> min 1.
     auto finish = [&](int roll) {
@@ -386,7 +417,7 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
         if (burned) d = tr(d / 2.0);
         if (screened) d = tr(d / 2.0);  // modify(d, 0.5) == floor for integers
         if (finalMod != 1.0) d = pokeRound(d * finalMod);
-        if (move.expectedHits > 1) d = tr(d * move.expectedHits);
+        if (expectedHits > 1) d = tr(d * expectedHits);
         return d > 0.0 ? d : 1.0;
     };
 

@@ -17,6 +17,8 @@ struct SimMon {
     bool substitute = false;         // active-mon volatiles (poke-engine: +40/-30/-20)
     bool leechSeed = false;
     bool confused = false;
+    int toxCounter = 0;              // badly-poisoned turns served: next tick is
+                                     // 6.25% x (counter+1); reset on switch-out
     bool encored = false;            // locked into lastMove (Encore legality)
     std::string lastMove;            // last move id used (Encore targeting)
     // Body Press in the role-narrowed possible-move UNION, not just the
@@ -25,6 +27,9 @@ struct SimMon {
     // A setup move in the possible-move UNION (same rationale): Rest's sleep
     // window stays vetoed even in sampled worlds that lack the setup move.
     bool setupThreat = false;
+    // A recovery move in the possible-move UNION: the no-progress evaluator
+    // term prices this mon's healing even in worlds that sampled it out.
+    bool healThreat = false;
     // Root-only hard veto set by the agent: this bench mon dies on arrival to
     // the opponent's possible-move union, so never generate the switch.
     bool rootSwitchVeto = false;
@@ -68,6 +73,12 @@ SimState simulateTurn(const SimState& s, const Action& ours, const Action& their
 struct SearchResult {
     Action action;
     double value = 0;
+    // Best NON-SWITCH root row: the agent's anti-churn tiebreak compares the
+    // chosen switch against this and falls back to it when the switch is
+    // blocked (playing the raw max-damage move instead cost games).
+    Action bestMove;
+    double bestMoveValue = 0;
+    bool hasBestMove = false;
 };
 SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth);
 

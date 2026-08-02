@@ -43,8 +43,10 @@ struct MoveData {
     int fixedDamage = 0;          // flat-damage moves ("damage": 40 for Dragon Rage)
     bool damageIsLevel = false;   // "damage": "level" (Seismic Toss, Night Shade)
     double expectedHits = 1;      // 3.1667 for 2-5 multihit moves
+    bool variableMultihit = false;  // 2-5-hit move: Loaded Dice / Skill Link change the count
     bool makesContact = false;    // Rocky Helmet / Rough Skin punishment
     bool isBite = false, isPunch = false, isSlicing = false, isPulse = false;
+    bool isPowder = false;        // flags.powder: blocked by Grass / Overcoat / Goggles
     bool hasSecondaryEffect() const {
         return secondaryChance > 0 || flinchChance > 0 || targetDropChance > 0;
     }

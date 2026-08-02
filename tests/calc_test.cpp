@@ -340,6 +340,100 @@ int main(int argc, char** argv) {
     CHECK(battle::calc::estimateDamage(stakeoutChomp, toxapex, *earthquake, dex).maxDamage ==
           182);  // no doubling when the target stayed in
 
+    // --- Base-power callbacks (regression: Stored Power was priced at its
+    // listed 20 BP while a +2/+2/+2 Shell Smasher's real 140-BP Stored Power
+    // swept five mons) ---
+    const auto* storedpower = dex.move("Stored Power");
+    CHECK(storedpower && storedpower->basePower == 20);
+    // Rename the reference copy so the callback path doesn't re-resolve it.
+    data::MoveData spRef = *storedpower;
+    spRef.name = "Stored Power Ref";
+    spRef.basePower = 20;  // no boosts: stays 20
+    CHECK(battle::calc::estimateDamage(mismagius, garchomp, *storedpower, dex).maxDamage ==
+          battle::calc::estimateDamage(mismagius, garchomp, spRef, dex).maxDamage);
+    Combatant smashed = mismagius;  // +2/+2/+2: 6 stages -> 140 BP
+    smashed.boosts.spa = 2;
+    smashed.boosts.def = 2;
+    smashed.boosts.spe = 2;
+    spRef.basePower = 140;
+    CHECK(battle::calc::estimateDamage(smashed, garchomp, *storedpower, dex).maxDamage ==
+          battle::calc::estimateDamage(smashed, garchomp, spRef, dex).maxDamage);
+    Combatant loweredSp = mismagius;  // negative stages don't count
+    loweredSp.boosts.atk = -2;
+    spRef.basePower = 20;
+    CHECK(battle::calc::estimateDamage(loweredSp, garchomp, *storedpower, dex).maxDamage ==
+          battle::calc::estimateDamage(loweredSp, garchomp, spRef, dex).maxDamage);
+    const auto* powertrip = dex.move("Power Trip");  // physical twin
+    CHECK(powertrip && powertrip->basePower == 20);
+    data::MoveData ptRef = *powertrip;
+    ptRef.name = "Power Trip Ref";
+    ptRef.basePower = 40;  // +1 Atk -> 1 stage
+    Combatant ptChomp = garchomp;
+    ptChomp.boosts.atk = 1;
+    CHECK(battle::calc::estimateDamage(ptChomp, blissey, *powertrip, dex).maxDamage ==
+          battle::calc::estimateDamage(ptChomp, blissey, ptRef, dex).maxDamage);
+
+    // Acrobatics: 110 BP with no (or a consumed) item, 55 while holding one.
+    const auto* acrobatics = dex.move("Acrobatics");
+    CHECK(acrobatics && acrobatics->basePower == 55);
+    data::MoveData acroRef = *acrobatics;
+    acroRef.name = "Acrobatics Ref";
+    acroRef.basePower = 110;
+    CHECK(battle::calc::estimateDamage(garchomp, toxapex, *acrobatics, dex).maxDamage ==
+          battle::calc::estimateDamage(garchomp, toxapex, acroRef, dex).maxDamage);
+    Combatant heldChomp = garchomp;
+    heldChomp.item = "heavydutyboots";
+    acroRef.basePower = 55;
+    CHECK(battle::calc::estimateDamage(heldChomp, toxapex, *acrobatics, dex).maxDamage ==
+          battle::calc::estimateDamage(heldChomp, toxapex, acroRef, dex).maxDamage);
+
+    // Electro Ball: speed-ratio power. Garchomp 209 spe into Copperajah 94:
+    // ratio 2.2 -> 80 BP.
+    const auto* electroball = dex.move("Electro Ball");
+    CHECK(electroball && electroball->basePower == 0);
+    data::MoveData ebRef = *electroball;
+    ebRef.name = "Electro Ball Ref";
+    ebRef.basePower = 80;
+    CHECK(battle::calc::estimateDamage(garchomp, copperajah, *electroball, dex).maxDamage ==
+          battle::calc::estimateDamage(garchomp, copperajah, ebRef, dex).maxDamage);
+    CHECK(battle::calc::estimateDamage(garchomp, copperajah, *electroball, dex).maxDamage > 0);
+
+    // Gyro Ball: min(150, 25 * targetSpe / userSpe + 1). Copperajah (94) into
+    // Garchomp (209): 56 BP; a slower user hits harder.
+    const auto* gyroball = dex.move("Gyro Ball");
+    CHECK(gyroball && gyroball->basePower == 0);
+    data::MoveData gbRef = *gyroball;
+    gbRef.name = "Gyro Ball Ref";
+    gbRef.basePower = 56;
+    CHECK(battle::calc::estimateDamage(copperajah, garchomp, *gyroball, dex).maxDamage ==
+          battle::calc::estimateDamage(copperajah, garchomp, gbRef, dex).maxDamage);
+    Combatant slowedajah = copperajah;
+    slowedajah.boosts.spe = -6;
+    CHECK(battle::calc::estimateDamage(slowedajah, garchomp, *gyroball, dex).maxDamage >
+          battle::calc::estimateDamage(copperajah, garchomp, *gyroball, dex).maxDamage);
+
+    // --- Multi-hit items: Loaded Dice 4.5 expected hits, Skill Link 5;
+    // fixed-count moves (Triple Axel) unaffected ---
+    CHECK(bulletseed->variableMultihit);
+    data::MoveData bsOnce = *bulletseed;
+    bsOnce.expectedHits = 1;
+    bsOnce.variableMultihit = false;
+    const int oneHit = battle::calc::estimateDamage(garchomp, blissey, bsOnce, dex).maxDamage;
+    CHECK(battle::calc::estimateDamage(garchomp, blissey, *bulletseed, dex).maxDamage ==
+          static_cast<int>(oneHit * 3.1667));
+    Combatant diceChomp = garchomp;
+    diceChomp.item = "loadeddice";
+    CHECK(battle::calc::estimateDamage(diceChomp, blissey, *bulletseed, dex).maxDamage ==
+          static_cast<int>(oneHit * 4.5));
+    Combatant skillLinkChomp = garchomp;
+    skillLinkChomp.ability = "skilllink";
+    CHECK(battle::calc::estimateDamage(skillLinkChomp, blissey, *bulletseed, dex).maxDamage ==
+          static_cast<int>(oneHit * 5.0));
+    const auto* tripleaxel = dex.move("Triple Axel");
+    CHECK(tripleaxel && !tripleaxel->variableMultihit && tripleaxel->expectedHits == 3);
+    CHECK(battle::calc::estimateDamage(diceChomp, blissey, *tripleaxel, dex).maxDamage ==
+          battle::calc::estimateDamage(garchomp, blissey, *tripleaxel, dex).maxDamage);
+
     // --- Speed ---
     Combatant fast = garchomp;  // 209 speed
     CHECK(battle::calc::effectiveSpeed(fast, false) == 209);

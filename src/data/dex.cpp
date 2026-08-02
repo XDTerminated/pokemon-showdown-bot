@@ -98,6 +98,7 @@ Dex Dex::load(const std::string& dataDir) {
             m.isPunch = f.contains("punch");
             m.isSlicing = f.contains("slicing");
             m.isPulse = f.contains("pulse");
+            m.isPowder = f.contains("powder");
         }
         if (entry.value("target", "") == "self" && entry.contains("boosts") &&
             entry["boosts"].is_object()) {
@@ -157,6 +158,7 @@ Dex Dex::load(const std::string& dataDir) {
                 m.expectedHits = mh.get<double>();
             } else if (mh.is_array() && mh.size() == 2) {
                 m.expectedHits = 3.1667;  // 2-5 hit distribution: (2+3)/3 + (4+5)/6
+                m.variableMultihit = true;  // Loaded Dice / Skill Link raise the count
             }
         }
         dex.moves_.emplace(id, std::move(m));
