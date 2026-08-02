@@ -61,6 +61,17 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         if (!args.empty()) weather_ = (args[0] == "none") ? "" : args[0];
         return;
     }
+    if (msg.type == "-fieldstart" || msg.type == "-fieldend") {
+        // |-fieldstart|move: Psychic Terrain  (Trick Room etc. also arrive here)
+        if (!args.empty()) {
+            std::string id = util::toId(args[0]);           // "movepsychicterrain"
+            if (id.rfind("move", 0) == 0) id = id.substr(4);
+            if (id.find("terrain") != std::string::npos) {
+                terrain_ = msg.type == "-fieldstart" ? id : "";
+            }
+        }
+        return;
+    }
     if (msg.type == "-sidestart" || msg.type == "-sideend") {
         // |-sidestart|p1: name|move: Stealth Rock
         if (args.size() > 1) applySideCondition(args[0], args[1], msg.type == "-sidestart");

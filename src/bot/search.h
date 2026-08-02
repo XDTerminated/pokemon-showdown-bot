@@ -32,6 +32,7 @@ struct SimSide {
 struct SimState {
     SimSide us, them;
     std::string weather;
+    std::string terrain;  // "psychicterrain", "" for none
 };
 
 struct Action {

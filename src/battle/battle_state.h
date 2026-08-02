@@ -79,6 +79,7 @@ public:
     const SideConditions& ourConditions() const { return ourConditions_; }
     const SideConditions& opponentConditions() const { return oppConditions_; }
     const std::string& weather() const { return weather_; }  // "RainDance", "" for none
+    const std::string& terrain() const { return terrain_; }  // "psychicterrain", ...
 
 private:
     bool isOpponent(const std::string& identArg) const;
@@ -94,6 +95,7 @@ private:
     Boosts ourBoosts_, oppBoosts_;                          // active mons only
     SideConditions ourConditions_, oppConditions_;
     std::string weather_;
+    std::string terrain_;
     bool ourSubstitute_ = false, ourLeechSeed_ = false, ourConfused_ = false;
     int ourTurnsOnField_ = 0;
 };

@@ -122,7 +122,7 @@ int clampStage(int v) {
 
 // Apply one side's move to the state. Returns true if the defender fainted.
 bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
-               const std::string& weather, const data::Dex& dex) {
+               const std::string& weather, const std::string& terrain, const data::Dex& dex) {
     SimMon& attacker = atkSide.mons[atkSide.active];
     SimMon& defender = defSide.mons[defSide.active];
     const data::MoveData* move = dex.move(moveId);
@@ -174,6 +174,7 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
 
     DamageContext ctx;
     ctx.weather = weather;
+    ctx.terrain = terrain;
     ctx.defenderSide = &defSide.cond;
     const DamageEstimate est =
         battle::calc::estimateDamage(attacker.c, defender.c, *move, dex, ctx);
@@ -210,7 +211,7 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
 }
 
 // Greedy replacement after a faint: best expected damage into their active.
-void replaceFainted(SimSide& side, const SimSide& other, const std::string& weather,
+void replaceFainted(SimSide& side, const SimSide& other, const std::string& weather, const std::string& terrain,
                     const data::Dex& dex) {
     if (!side.mons[side.active].fainted()) return;
     double best = -1;
@@ -223,6 +224,7 @@ void replaceFainted(SimSide& side, const SimSide& other, const std::string& weat
             if (const data::MoveData* m = dex.move(mId)) {
                 DamageContext ctx;
                 ctx.weather = weather;
+    ctx.terrain = terrain;
                 score = std::max(score,
                                  battle::calc::estimateDamage(side.mons[i].c, oppActive.c,
                                                               *m, dex, ctx)
@@ -321,6 +323,7 @@ double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex
     if (m->category == data::MoveCategory::Status) return 25;
     DamageContext ctx;
     ctx.weather = s.weather;
+    ctx.terrain = s.terrain;
     return battle::calc::estimateDamage(atk.mons[atk.active].c, def.mons[def.active].c, *m,
                                         dex, ctx)
         .expected();
@@ -581,15 +584,15 @@ SimState simulateTurn(const SimState& s, const Action& ours, const Action& their
                 defAct->kind == Action::Move ? dex.move(defAct->moveId) : nullptr;
             if (!dm || dm->category == data::MoveCategory::Status) continue;  // fails
         }
-        applyMove(atk, def, turn.action->moveId, next.weather, dex);
+        applyMove(atk, def, turn.action->moveId, next.weather, next.terrain, dex);
         // Replacements happen at end of turn (replaceFainted below), so a
         // KO'd side's queued move stays cancelled.
     }
 
     endOfTurn(next.us);
     endOfTurn(next.them);
-    replaceFainted(next.us, next.them, next.weather, dex);
-    replaceFainted(next.them, next.us, next.weather, dex);
+    replaceFainted(next.us, next.them, next.weather, next.terrain, dex);
+    replaceFainted(next.them, next.us, next.weather, next.terrain, dex);
     return next;
 }
 

@@ -82,6 +82,15 @@ double boostMultiplier(int stage) {
     return stage >= 0 ? (2.0 + stage) / 2.0 : 2.0 / (2.0 - stage);
 }
 
+bool isGroundedMon(const Combatant& mon) {
+    const std::vector<std::string>& types =
+        mon.teraType.empty() ? mon.types : std::vector<std::string>{mon.teraType};
+    for (const auto& t : types) {
+        if (t == "Flying") return false;
+    }
+    return mon.ability != "levitate" && mon.item != "airballoon";
+}
+
 double effectivenessVs(const std::string& moveType, const Combatant& defender,
                        const data::Dex& dex) {
     if (!defender.teraType.empty()) return dex.effectiveness(moveType, {defender.teraType});
@@ -133,6 +142,10 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     if (steps == kImmune) return out;
     if (defenderImmune(defender, move.type)) return out;
     if (defender.ability == "wonderguard" && steps <= 0) return out;
+    // Psychic Terrain blocks priority moves against grounded targets.
+    if (move.priority > 0 && ctx.terrain == "psychicterrain" && isGroundedMon(defender)) {
+        return out;
+    }
 
     const bool physical = move.category == data::MoveCategory::Physical;
 
@@ -240,6 +253,25 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
 
     // Final-modifier chain from abilities/items (approximate placement).
     double finalMod = 1.0;
+    // Terrain: 1.3x for grounded attackers' matching moves; Grassy halves
+    // Earthquake-class moves; Misty halves Dragon damage into grounded targets.
+    if (!ctx.terrain.empty()) {
+        const bool atkGrounded = isGroundedMon(attacker);
+        if (atkGrounded &&
+            ((ctx.terrain == "electricterrain" && move.type == "Electric") ||
+             (ctx.terrain == "psychicterrain" && move.type == "Psychic") ||
+             (ctx.terrain == "grassyterrain" && move.type == "Grass"))) {
+            finalMod *= 1.3;
+        }
+        if (ctx.terrain == "grassyterrain" &&
+            (move.name == "Earthquake" || move.name == "Bulldoze")) {
+            finalMod *= 0.5;
+        }
+        if (ctx.terrain == "mistyterrain" && move.type == "Dragon" &&
+            isGroundedMon(defender)) {
+            finalMod *= 0.5;
+        }
+    }
     if (attacker.item == "lifeorb") finalMod *= 1.3;
     if (attacker.item == "expertbelt" && steps > 0) finalMod *= 1.2;
     if (attacker.ability == "sheerforce" && move.hasSecondaryEffect()) finalMod *= 1.3;

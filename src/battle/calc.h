@@ -34,8 +34,12 @@ struct Combatant {
 
 struct DamageContext {
     std::string weather;                        // "RainDance", "SunnyDay", "Sandstorm", "Snow"
+    std::string terrain;                        // "psychicterrain", "electricterrain", ...
     const SideConditions* defenderSide = nullptr;  // screens on the defender's side
 };
+
+// Not Flying-type / Levitate / Air Balloon (terrain and grounded-hazard checks).
+bool isGroundedMon(const Combatant& mon);
 
 struct DamageEstimate {
     int minDamage = 0;      // raw HP, low roll (exact sim math)

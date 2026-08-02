@@ -131,6 +131,7 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
 
     DamageContext ctx;
     ctx.weather = state.weather();
+    ctx.terrain = state.terrain();
     const battle::SideConditions ourSide = state.ourConditions();
     ctx.defenderSide = &ourSide;
 
@@ -181,6 +182,7 @@ DamageEstimate SmartAgent::ourDamage(const Combatant& attacker,
 
     DamageContext ctx;
     ctx.weather = state.weather();
+    ctx.terrain = state.terrain();
     const battle::SideConditions oppSide = state.opponentConditions();
     ctx.defenderSide = &oppSide;
 
@@ -425,6 +427,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // --- Deep decision: depth-N maximin over simulated turns ---
     search::SimState sim;
     sim.weather = state.weather();
+    sim.terrain = state.terrain();
     sim.us.cond = state.ourConditions();
     sim.them.cond = state.opponentConditions();
 
