@@ -186,6 +186,36 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- Regression: Rest's 2-turn sleep is a free setup window — veto it
+    // while a healthy opponent may carry a boosting move (a 29/288 Ursaring
+    // Rested as a Swords Dance Sawsbuck entered; it reached +6 and swept). ---
+    {
+        SimState s;
+        SimMon ursaring = makeMon(dex, "Ursaring", 84, {"rest", "facade"});
+        ursaring.c.hpPercent = 60;
+        s.us.mons.push_back(ursaring);
+        s.them.mons.push_back(makeMon(dex, "Sawsbuck", 88, {"swordsdance", "hornleech"}));
+        const auto hasRest = [](const std::vector<Action>& actions) {
+            for (const auto& a : actions) {
+                if (a.kind == Action::Move && a.moveId == "rest") return true;
+            }
+            return false;
+        };
+        const auto filtered = [&](const SimState& state) {
+            std::vector<Action> actions = legalActionsFor(state.us, false, dex);
+            filterUselessMoves(actions, state, true, dex);
+            return actions;
+        };
+        CHECK(!hasRest(filtered(s)));  // healthy setup carrier: sleep = free turns
+        s.them.mons[0].c.hpPercent = 40;
+        CHECK(hasRest(filtered(s)));   // opponent below half: Rest is usable again
+        s.them.mons[0].c.hpPercent = 100;
+        s.them.mons[0].moves = {"hornleech"};
+        CHECK(hasRest(filtered(s)));   // no setup move anywhere: fine
+        s.them.mons[0].setupThreat = true;  // union has setup even if this set doesn't
+        CHECK(!hasRest(filtered(s)));
+    }
+
     // --- Regression: confused attackers pay the expected self-hit in the sim
     // (Outrage at +4 while confused killed our own sweeper from full). ---
     {

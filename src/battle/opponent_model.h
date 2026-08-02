@@ -12,6 +12,7 @@ namespace battle {
 // randbats roles against everything it has revealed so far.
 struct PredictedSet {
     std::vector<std::string> possibleMoves;      // union of compatible roles' moves
+    std::vector<std::string> guaranteedMoves;    // intersection: in EVERY compatible role
     std::vector<std::string> possibleItems;      // item ids
     std::vector<std::string> possibleAbilities;  // ability ids
     std::vector<std::string> possibleTeraTypes;

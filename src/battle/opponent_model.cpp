@@ -44,6 +44,7 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
     const data::RandbatsSet* set = dex.randbats(mon.species);
     if (set) {
         if (set->level > 0) predicted.level = set->level;
+        bool firstRole = true;
         for (const auto& role : set->roles) {
             if (!roleCompatible(role, mon)) continue;
             for (const auto& m : role.moves) addUnique(predicted.possibleMoves, m);
@@ -52,12 +53,27 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
                 addUnique(predicted.possibleAbilities, util::toId(a));
             }
             for (const auto& t : role.teraTypes) addUnique(predicted.possibleTeraTypes, t);
+            // Guaranteed moves: the intersection across compatible roles — a
+            // move in EVERY remaining role is certainly in their set.
+            if (firstRole) {
+                predicted.guaranteedMoves = role.moves;
+                firstRole = false;
+            } else {
+                predicted.guaranteedMoves.erase(
+                    std::remove_if(predicted.guaranteedMoves.begin(),
+                                   predicted.guaranteedMoves.end(),
+                                   [&role](const std::string& m) {
+                                       return !contains(role.moves, m);
+                                   }),
+                    predicted.guaranteedMoves.end());
+            }
         }
     }
 
     // Every role got filtered out (stale data / unusual set) or species unknown:
     // trust what we've actually seen.
     if (predicted.possibleMoves.empty()) predicted.possibleMoves = mon.moves;
+    if (predicted.guaranteedMoves.empty()) predicted.guaranteedMoves = mon.moves;
     if (!mon.ability.empty()) predicted.possibleAbilities = {mon.ability};
     if (!mon.item.empty()) predicted.possibleItems = {mon.item};
     if (!mon.teraType.empty()) predicted.possibleTeraTypes = {mon.teraType};
@@ -84,6 +100,7 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
         (knownItem == "choiceband" || knownItem == "choicespecs" ||
          knownItem == "choicescarf")) {
         predicted.possibleMoves = {mon.lastMove};
+        predicted.guaranteedMoves = {mon.lastMove};
     }
     return predicted;
 }

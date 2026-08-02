@@ -103,6 +103,27 @@ add_test(NAME search-test
          COMMAND search-test
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
+add_executable(agent-test
+    tests/agent_test.cpp
+    src/bot/mcts.cpp
+    src/bot/search.cpp
+    src/bot/smart_agent.cpp
+    src/battle/battle_state.cpp
+    src/battle/calc.cpp
+    src/battle/opponent_model.cpp
+    src/data/dex.cpp
+    src/protocol/message.cpp
+)
+target_include_directories(agent-test PRIVATE src)
+target_link_libraries(agent-test PRIVATE nlohmann_json::nlohmann_json)
+if(MINGW)
+    target_link_options(agent-test PRIVATE -static)
+endif()
+
+add_test(NAME agent-test
+         COMMAND agent-test
+         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
 add_executable(mcts-test
     tests/mcts_test.cpp
     src/bot/mcts.cpp

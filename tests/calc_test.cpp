@@ -235,6 +235,53 @@ int main(int argc, char** argv) {
           0);
     CHECK(battle::calc::estimateDamage(blissey, garchomp, *weatherball, dex).maxDamage > 0);
 
+    // --- Fixed-damage moves (regression: basePower 0 made them price as zero,
+    // so Calm Mind was clicked into a revealed-Seismic-Toss Chansey) ---
+    const auto* seismictoss = dex.move("Seismic Toss");
+    CHECK(seismictoss && seismictoss->damageIsLevel);
+    auto st = battle::calc::estimateDamage(blissey, garchomp, *seismictoss, dex);
+    CHECK(st.minDamage == 80 && st.maxDamage == 80);  // = the user's level
+    // Fixed damage ignores boosts, burn, and STAB entirely.
+    Combatant boostedBliss = blissey;
+    boostedBliss.boosts.atk = 6;
+    boostedBliss.status = "brn";
+    CHECK(battle::calc::estimateDamage(boostedBliss, garchomp, *seismictoss, dex).maxDamage ==
+          80);
+    // ...but NOT type immunity: Seismic Toss still does 0 into Ghost.
+    Combatant mismagius = makeMon(dex, "Mismagius", 80);
+    CHECK(battle::calc::estimateDamage(blissey, mismagius, *seismictoss, dex).maxDamage == 0);
+    const auto* nightshade = dex.move("Night Shade");
+    CHECK(nightshade && nightshade->damageIsLevel);
+    CHECK(battle::calc::estimateDamage(mismagius, blissey, *nightshade, dex).maxDamage ==
+          0);  // Ghost into Normal: immune
+    CHECK(battle::calc::estimateDamage(mismagius, garchomp, *nightshade, dex).maxDamage == 80);
+    const auto* dragonrage = dex.move("Dragon Rage");
+    CHECK(dragonrage && dragonrage->fixedDamage == 40);
+    CHECK(battle::calc::estimateDamage(garchomp, blissey, *dragonrage, dex).maxDamage == 40);
+
+    // --- Tera Blast takes the user's tera type (regression: a +2 tera-Fighting
+    // Tera Blast was priced as neutral Normal and OHKO'd a full-HP mon) ---
+    const auto* terablast = dex.move("Tera Blast");
+    CHECK(terablast);
+    auto plainTb = battle::calc::estimateDamage(mismagius, blissey, *terablast, dex);
+    CHECK(plainTb.maxDamage > 0);  // untera'd: plain Normal, neutral into Blissey
+    Combatant teraFighting = mismagius;
+    teraFighting.teraType = "Fighting";
+    auto teraTb = battle::calc::estimateDamage(teraFighting, blissey, *terablast, dex);
+    CHECK(teraTb.maxDamage >= plainTb.maxDamage * 5 / 2);  // 2x SE + 1.5 STAB ~ 3x
+    Combatant teraGhost = mismagius;
+    teraGhost.teraType = "Ghost";
+    CHECK(battle::calc::estimateDamage(teraGhost, blissey, *terablast, dex).maxDamage ==
+          0);  // resolved Ghost: Normal-types are immune
+    // Weak tera-type moves get floored to 60 BP: 50-BP Rapid Spin at tera
+    // Normal is 60 BP + 1.5 STAB, so > 1.5x the un-tera'd damage.
+    const auto* rapidspin = dex.move("Rapid Spin");
+    CHECK(rapidspin && rapidspin->basePower == 50);
+    Combatant teraNormalChomp = garchomp;
+    teraNormalChomp.teraType = "Normal";
+    CHECK(battle::calc::estimateDamage(teraNormalChomp, toxapex, *rapidspin, dex).maxDamage >
+          battle::calc::estimateDamage(garchomp, toxapex, *rapidspin, dex).maxDamage * 3 / 2);
+
     // --- Stakeout doubles damage into a defender that switched in ---
     Combatant stakeoutChomp = garchomp;
     stakeoutChomp.ability = "stakeout";

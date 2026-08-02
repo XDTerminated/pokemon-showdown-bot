@@ -39,6 +39,8 @@ struct MoveData {
     int targetDropSum = 0;        // total negative stages it can inflict
     double recoilFraction = 0;    // fraction of damage dealt taken as recoil
     double drainFraction = 0;     // fraction of damage dealt healed back
+    int fixedDamage = 0;          // flat-damage moves ("damage": 40 for Dragon Rage)
+    bool damageIsLevel = false;   // "damage": "level" (Seismic Toss, Night Shade)
     double expectedHits = 1;      // 3.1667 for 2-5 multihit moves
     bool makesContact = false;    // Rocky Helmet / Rough Skin punishment
     bool isBite = false, isPunch = false, isSlicing = false, isPulse = false;

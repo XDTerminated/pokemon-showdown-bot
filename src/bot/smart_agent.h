@@ -45,6 +45,13 @@ private:
     struct Threat {
         double maxPercent = 0;       // worst case over possible sets/items/abilities
         double expectedPercent = 0;  // expected roll of that worst-case config
+        // Probability-weighted expected damage over the possible-move union:
+        // revealed moves count in full, unrevealed union moves are discounted
+        // by the chance they're actually in the 4-move set. This is the
+        // "will it die on arrival" number — worst-casing over the whole union
+        // marked EVERY candidate doomed vs boosted opponents, which used to
+        // disable the switch veto entirely.
+        double typicalPercent = 0;
     };
 
     battle::calc::Combatant ourCombatant(const battle::TeamSlot& slot,

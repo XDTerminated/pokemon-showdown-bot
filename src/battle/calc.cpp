@@ -1,5 +1,6 @@
 #include "battle/calc.h"
 
+#include <algorithm>
 #include <cmath>
 
 // Mirrors Showdown's sim exactly (sim/battle-actions.ts getDamage/modifyDamage,
@@ -137,6 +138,12 @@ std::string resolveMoveType(const data::MoveData& move, const Combatant& attacke
         if (weather == "Sandstorm") return "Rock";
         return move.type;
     }
+    if (move.name == "Tera Blast") {
+        // Becomes the user's tera type once terastallized (regression: a +2
+        // tera-Fighting Tera Blast priced as neutral Normal OHKO'd us).
+        if (!attacker.teraType.empty()) return attacker.teraType;
+        return move.type;
+    }
     return move.type;
 }
 
@@ -166,7 +173,7 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
                               const data::MoveData& move, const data::Dex& dex,
                               const DamageContext& ctx) {
     DamageEstimate out;
-    if (move.category == data::MoveCategory::Status || move.basePower <= 0) return out;
+    if (move.category == data::MoveCategory::Status) return out;
 
     const std::string moveType = resolveMoveType(move, attacker, ctx.weather);
     const int steps = typeModSteps(moveType, defender, dex);
@@ -177,6 +184,23 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     if (move.priority > 0 && ctx.terrain == "psychicterrain" && isGroundedMon(defender)) {
         return out;
     }
+
+    // Fixed-damage moves (Seismic Toss / Night Shade: the user's level; Dragon
+    // Rage / Sonic Boom: a flat number) bypass every modifier — boosts, STAB,
+    // effectiveness — but NOT the immunity checks above (Seismic Toss still
+    // does 0 into Ghost). Regression: these were modeled as zero damage.
+    if (move.damageIsLevel || move.fixedDamage > 0) {
+        int dmg = move.damageIsLevel ? attacker.level : move.fixedDamage;
+        if (defender.hpPercent >= 100 &&
+            (defender.ability == "sturdy" || defender.item == "focussash")) {
+            dmg = std::min(dmg, std::max(1, defender.stats.hp - 1));
+        }
+        out.minDamage = out.maxDamage = dmg;
+        const double fixedMaxHp = std::max(1, defender.stats.hp);
+        out.minPercent = out.maxPercent = dmg * 100.0 / fixedMaxHp;
+        return out;
+    }
+    if (move.basePower <= 0) return out;
 
     const bool physical = move.category == data::MoveCategory::Physical;
 

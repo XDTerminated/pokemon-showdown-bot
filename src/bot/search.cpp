@@ -411,7 +411,18 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     }
 
     if (m->heals) {
-        return user.c.hpPercent >= 100 || incoming >= user.c.hpPercent + 45;
+        if (user.c.hpPercent >= 100 || incoming >= user.c.hpPercent + 45) return true;
+        // Rest's 2-turn self-sleep is a free setup window: never click it while
+        // a healthy opponent may carry a boosting move (audit: Rest as a Swords
+        // Dance Sawsbuck entered let it reach +6 and sweep four mons).
+        if (moveId == "rest" && target.c.hpPercent > 50) {
+            if (target.setupThreat) return true;
+            for (const auto& mid : target.moves) {
+                const data::MoveData* tm = dex.move(mid);
+                if (tm && tm->selfBoostSum > 0) return true;
+            }
+        }
+        return false;
     }
     // Near-death boosting is still a losing race (Shiftry SD'd into a ~92% hit).
     if (m->selfBoostSum > 0 && incoming >= 0.85 * user.c.hpPercent) return true;

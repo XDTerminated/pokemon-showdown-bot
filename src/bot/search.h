@@ -22,6 +22,9 @@ struct SimMon {
     // Body Press in the role-narrowed possible-move UNION, not just the
     // (sampled) concrete set: Def boosts stay scary in every MCTS world.
     bool bodyPressThreat = false;
+    // A setup move in the possible-move UNION (same rationale): Rest's sleep
+    // window stays vetoed even in sampled worlds that lack the setup move.
+    bool setupThreat = false;
     // Root-only hard veto set by the agent: this bench mon dies on arrival to
     // the opponent's possible-move union, so never generate the switch.
     bool rootSwitchVeto = false;

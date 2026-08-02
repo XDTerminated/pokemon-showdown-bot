@@ -143,6 +143,13 @@ Dex Dex::load(const std::string& dataDir) {
         if (entry.contains("drain") && entry["drain"].is_array() && entry["drain"].size() == 2) {
             m.drainFraction = entry["drain"][0].get<double>() / entry["drain"][1].get<double>();
         }
+        // Fixed-damage moves: "damage": "level" (Seismic Toss) or a number
+        // (Dragon Rage). Their basePower is 0, so without this they price as zero.
+        if (entry.contains("damage")) {
+            const auto& dmg = entry["damage"];
+            if (dmg.is_number()) m.fixedDamage = dmg.get<int>();
+            else if (dmg.is_string() && dmg.get<std::string>() == "level") m.damageIsLevel = true;
+        }
         if (entry.contains("multihit")) {
             const auto& mh = entry["multihit"];
             if (mh.is_number()) {
