@@ -148,24 +148,80 @@ int main(int argc, char** argv) {
         CHECK(withFlag <= noFlag - 200);  // +4 Body Press OHKOs/2HKOs the team
     }
 
-    // --- Sweep projection: the boosted-sweeper penalty grows with each of our
-    // mons its best hit OHKOs (a +2/+2/+2 sweeper was priced at half a mon
-    // and swept five at rising eval). ---
+    // --- Sweep projection: the census fires on 3+ OHKO/2HKO victims even at
+    // ZERO boosts (an unboosted team-wide OHKO threat is a sweep in progress;
+    // the old offStages gate priced it at nothing), pays half fee unboosted
+    // and full fee boosted, counts +1 Spe as boosted (the old /2 rounded it
+    // to zero), and stays silent below 3 victims. The "harmless" twin (same
+    // state, sweeper's moves cleared) isolates the penalty from sideScore. ---
     {
-        SimMon sweeper = makeMon(dex, "Garchomp", 80, {"earthquake"});
-        sweeper.c.boosts.atk = 2;
-        SimState a;  // one boosted-OHKO victim (Pikachu is 2x weak and frail)
-        a.them.mons.push_back(sweeper);
-        a.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
-        SimState b = a;  // two victims
-        b.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
-        SimState a0 = a, b0 = b;  // same states, no boosts
-        a0.them.mons[0].c.boosts.reset();
-        b0.them.mons[0].c.boosts.reset();
-        const double penA = evaluate(a0, dex) - evaluate(a, dex);
-        const double penB = evaluate(b0, dex) - evaluate(b, dex);
-        CHECK(penA >= 90);            // at least one OHKO priced
-        CHECK(penB - penA >= 89);     // grows per OHKO'd mon
+        SimState s;  // three OHKO victims of an unboosted Garchomp
+        for (int i = 0; i < 3; ++i) {
+            s.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
+        }
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimState harmless = s;
+        harmless.them.mons[0].moves.clear();
+        const double pen = evaluate(harmless, dex) - evaluate(s, dex);
+        CHECK(pen >= 100);  // fires at 0 boosts: 3 OHKOs at half fee
+
+        // Below the 3-victim threshold: no penalty at all.
+        SimState two = s;
+        two.us.mons.pop_back();
+        SimState twoHarmless = two;
+        twoHarmless.them.mons[0].moves.clear();
+        CHECK(evaluate(twoHarmless, dex) - evaluate(two, dex) < 10);
+
+        // +2 Atk: same victims, full fee (roughly double the unboosted one).
+        SimState boosted = s;
+        boosted.them.mons[0].c.boosts.atk = 2;
+        SimState boostedHarmless = boosted;
+        boostedHarmless.them.mons[0].moves.clear();
+        const double penBoosted =
+            evaluate(boostedHarmless, dex) - evaluate(boosted, dex);
+        CHECK(penBoosted >= pen * 1.8);
+
+        // +1 Spe alone counts as boosted too (integer-division regression).
+        SimState fast = s;
+        fast.them.mons[0].c.boosts.spe = 1;
+        SimState fastHarmless = fast;
+        fastHarmless.them.mons[0].moves.clear();
+        const double penFast = evaluate(fastHarmless, dex) - evaluate(fast, dex);
+        CHECK(penFast >= pen * 1.8);
+
+        // A fourth victim still grows the (boosted) fee.
+        SimState four = boosted;
+        four.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
+        SimState fourHarmless = four;
+        fourHarmless.them.mons[0].moves.clear();
+        const double penFour = evaluate(fourHarmless, dex) - evaluate(four, dex);
+        CHECK(penFour - penBoosted >= 85);
+    }
+
+    // --- Anticipatory free-setup penalty: a setup carrier our active can
+    // barely scratch (under 25% expected, no KO threat) is priced BEFORE the
+    // boosts appear, so switching out beats donating the turn. Pikachu's
+    // Thunderbolt does nothing to Garchomp; only the Swords Dance set (or the
+    // union setupThreat flag) triggers the fee. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"swordsdance", "earthquake"}));
+        SimState noSetup = s;
+        noSetup.them.mons[0].moves = {"earthquake"};
+        CHECK(evaluate(noSetup, dex) - evaluate(s, dex) >= 55);  // -60 fired
+
+        // The union flag triggers it even when the sampled set lacks the move.
+        SimState flagged = noSetup;
+        flagged.them.mons[0].setupThreat = true;
+        CHECK(evaluate(noSetup, dex) - evaluate(flagged, dex) >= 55);
+
+        // An active that DOES hurt the setup carrier pays nothing.
+        SimState armed = s;
+        armed.us.mons[0] = makeMon(dex, "Greninja", 80, {"icebeam"});  // 4x
+        SimState armedNoSetup = armed;
+        armedNoSetup.them.mons[0].moves = {"earthquake"};
+        CHECK(evaluate(armedNoSetup, dex) - evaluate(armed, dex) < 10);
     }
 
     // --- Toxic ramp: 6.25% x turns served (turn 3 = 18.75%), reset by

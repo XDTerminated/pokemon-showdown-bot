@@ -257,6 +257,42 @@ double SmartAgent::bestAttackFrom(const battle::TeamSlot& slot,
     return best;
 }
 
+int SmartAgent::revengeBonus(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
+                             const battle::BattleState& state) const {
+    const int oppHp = opp.hpPercent();
+    const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
+    const Combatant cand = ourCombatant(slot, state, slot.active);
+    const Combatant oppC = opponentCombatant(opp, state, predicted);
+    const bool outspeeds =
+        battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind, state.weather()) >
+        battle::calc::effectiveSpeed(oppC, state.opponentConditions().tailwind,
+                                     state.weather());
+    if (outspeeds && bestAttackFrom(slot, opp, state) >= oppHp) return 120;
+    for (const auto& moveId : slot.moves) {
+        const data::MoveData* move = dex_.move(moveId);
+        if (!move || move->priority <= 0 ||
+            move->category == data::MoveCategory::Status) {
+            continue;
+        }
+        const DamageEstimate est = ourDamage(cand, opp, state, *move);
+        if (est.expected() * move->accuracyFraction() >= oppHp) return 100;
+    }
+    return 0;
+}
+
+bool SmartAgent::oppSweepThreat(const battle::ObservedPokemon& opp,
+                                const std::vector<battle::TeamSlot>& team,
+                                const battle::BattleState& state) const {
+    int victims = 0;
+    for (const auto& slot : team) {
+        if (slot.fainted()) continue;
+        const Threat t = opponentThreat(opp, slot, state);
+        // OHKO or 2HKO on expected damage (the OHKO case is subsumed).
+        if (2 * t.typicalPercent >= slotHpPercent(slot)) ++victims;
+    }
+    return victims >= 3;
+}
+
 double SmartAgent::hazardEntryCost(const battle::TeamSlot& slot,
                                    const battle::BattleState& state) const {
     if (slot.item == "heavydutyboots" || slot.ability == "magicguard") return 0;
@@ -289,6 +325,8 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
         double score;
         bool doomed;            // expected incoming over the move union kills it on arrival
         double survivalMargin;  // HP left after typical incoming + hazards (<= 0: doomed)
+        double hpPct;           // current HP% (all-doomed sack: lowest stake goes first)
+        int revenge;            // revengeBonus vs their active (>0: preserve, don't sack)
     };
     std::vector<Candidate> cands;
     for (size_t i = 0; i < req.team.size(); ++i) {
@@ -302,6 +340,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
         bool doomed = survivalMargin <= 0;
         if (doomed) score -= 200;  // never switch into a hazard faint
 
+        int revenge = 0;
         if (opp) {
             const Threat threat = opponentThreat(*opp, slot, state, /*targetSwitchingIn=*/true);
             // Continuous survivability: expected chunk taken on arrival, plus a
@@ -314,19 +353,27 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
                 score -= 150;
                 doomed = true;
             }
-            score += std::min(bestAttackFrom(slot, *opp, state), 100.0);
+            // A revenge killer (acts first and deletes their current HP)
+            // outranks any chip total: flat damage scoring kept feeding the
+            // wrong mon to attackers a bench mon could simply have KO'd.
+            revenge = revengeBonus(slot, *opp, state);
+            if (revenge > 0) {
+                score += revenge;
+            } else {
+                score += std::min(bestAttackFrom(slot, *opp, state), 100.0);
 
-            const battle::PredictedSet predicted = battle::predictSet(*opp, dex_);
-            const Combatant cand = ourCombatant(slot, state, false);
-            const Combatant oppC = opponentCombatant(*opp, state, predicted);
-            if (battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind,
-                                             state.weather()) >
-                battle::calc::effectiveSpeed(oppC, state.opponentConditions().tailwind,
-                                             state.weather())) {
-                score += 30;
+                const battle::PredictedSet predicted = battle::predictSet(*opp, dex_);
+                const Combatant cand = ourCombatant(slot, state, false);
+                const Combatant oppC = opponentCombatant(*opp, state, predicted);
+                if (battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind,
+                                                 state.weather()) >
+                    battle::calc::effectiveSpeed(oppC, state.opponentConditions().tailwind,
+                                                 state.weather())) {
+                    score += 30;
+                }
             }
         }
-        cands.push_back({i, score, doomed, survivalMargin});
+        cands.push_back({i, score, doomed, survivalMargin, hpPct, revenge});
     }
     if (cands.empty()) return "default";
 
@@ -336,6 +383,22 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
     // one(s) — feeding the sturdiest mon beats feeding a full-HP sweeper.
     bool anySafe = false;
     for (const auto& c : cands) anySafe = anySafe || !c.doomed;
+    // ...unless the opponent trips the sweep census (OHKO/2HKO on 3+ of our
+    // living mons): then everything dies to it eventually and survival margin
+    // is noise — sack the LOWEST-stake candidate (lowest HP%, no revenge
+    // capability) and preserve any revenge killer for the free turn after.
+    if (!anySafe && opp && oppSweepThreat(*opp, req.team, state)) {
+        const Candidate* sack = nullptr;
+        for (const auto& c : cands) {
+            if (c.revenge > 0) continue;  // preserve: it can KO them later
+            if (!sack || c.hpPct < sack->hpPct) sack = &c;
+        }
+        if (sack) {  // every-candidate-revenges falls through to margin ranking
+            turnsSinceSwitch_ = 0;
+            lastDecision_ = "switch-sack lowest stake vs sweeper";
+            return "switch " + std::to_string(sack->index + 1);
+        }
+    }
     double bestMargin = -1e9;
     for (const auto& c : cands) bestMargin = std::max(bestMargin, c.survivalMargin);
     double bestScore = -1e9;
@@ -591,10 +654,21 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             if (!bestKO.e || better(cand, bestKO)) bestKO = cand;
         }
         // A lock-risky pick, or a KO a plausible defensive tera blanks while
-        // they threaten to KO us back, goes through the search instead (3 of
-        // 21 gKO firings were tera-falsified, each losing the pivotal mon).
+        // the target is dangerous — it can KO us back, carries setup (the
+        // blanked turn becomes a boost turn), or just hits for half our HP —
+        // goes through the search instead (3 of 21 gKO firings were
+        // tera-falsified, each losing the pivotal mon).
         if (bestKO.e && bestKO.lockRisky) bestKO.e = nullptr;
-        if (bestKO.e && bestKO.teraBlanked && theyCanKOUs) bestKO.e = nullptr;
+        if (bestKO.e && bestKO.teraBlanked) {
+            bool targetSetup = false;
+            for (const auto& mid : predicted.possibleMoves) {
+                const data::MoveData* md = dex_.move(mid);
+                if (md && md->selfBoostSum > 0) targetSetup = true;
+            }
+            if (theyCanKOUs || targetSetup || threat.maxPercent >= 0.5 * ourHp) {
+                bestKO.e = nullptr;
+            }
+        }
         // A revealed teammate that's immune to the chosen move (by type, or by
         // an ability that is its only possibility) can turn the "free" KO turn
         // into a free switch-in for them — but only abandon the shortcut when
@@ -707,10 +781,39 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         if (anySafe) {
             for (const auto& d : doomed) sim.us.mons[d.index].rootSwitchVeto = true;
         } else {
-            double bestMargin = -1e9;
-            for (const auto& d : doomed) bestMargin = std::max(bestMargin, d.margin);
-            for (const auto& d : doomed) {
-                if (d.margin < bestMargin - 5.0) sim.us.mons[d.index].rootSwitchVeto = true;
+            // All-doomed vs the sweep census (OHKO/2HKO on 3+ living mons):
+            // survival margin is noise — allow only the lowest-stake sack
+            // (lowest HP%, no revenge capability) and preserve revenge
+            // killers for the free turn after it drops.
+            bool sacked = false;
+            if (!doomed.empty() && oppSweepThreat(*opp, req.team, state)) {
+                bool found = false;
+                size_t sackIdx = 0;
+                double sackHp = 0;
+                for (const auto& d : doomed) {
+                    if (revengeBonus(req.team[d.index], *opp, state) > 0) continue;
+                    const double hp = slotHpPercent(req.team[d.index]);
+                    if (!found || hp < sackHp) {
+                        found = true;
+                        sackIdx = d.index;
+                        sackHp = hp;
+                    }
+                }
+                if (found) {  // every-candidate-revenges keeps margin ranking
+                    for (const auto& d : doomed) {
+                        if (d.index != sackIdx) sim.us.mons[d.index].rootSwitchVeto = true;
+                    }
+                    sacked = true;
+                }
+            }
+            if (!sacked) {
+                double bestMargin = -1e9;
+                for (const auto& d : doomed) bestMargin = std::max(bestMargin, d.margin);
+                for (const auto& d : doomed) {
+                    if (d.margin < bestMargin - 5.0) {
+                        sim.us.mons[d.index].rootSwitchVeto = true;
+                    }
+                }
             }
         }
     }
