@@ -16,3 +16,4 @@ config/config.json
 # OS
 Thumbs.db
 .DS_Store
+stop.grind

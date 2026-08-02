@@ -21,6 +21,7 @@ double boostMultiplier(int stage);
 // One side of a damage calculation.
 struct Combatant {
     int level = 100;
+    std::string species;             // display name; form-dependent move types (Ivy Cudgel)
     Stats stats;                     // exact (ours) or estimated (theirs)
     std::vector<std::string> types;  // original typing
     std::string teraType;            // non-empty once terastallized
@@ -36,6 +37,7 @@ struct DamageContext {
     std::string weather;                        // "RainDance", "SunnyDay", "Sandstorm", "Snow"
     std::string terrain;                        // "psychicterrain", "electricterrain", ...
     const SideConditions* defenderSide = nullptr;  // screens on the defender's side
+    bool defenderSwitchedIn = false;            // Stakeout doubles into switch-ins
 };
 
 // Not Flying-type / Levitate / Air Balloon (terrain and grounded-hazard checks).

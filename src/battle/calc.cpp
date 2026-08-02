@@ -110,6 +110,36 @@ double stabMultiplier(const Combatant& attacker, const std::string& moveType) {
 
 namespace {
 
+// data/moves.json stores one fixed type per move, but a few moves change type
+// with the user's form or the weather. Resolved here so every caller (search,
+// agent, MCTS worlds) prices e.g. Ogerpon-Wellspring's Ivy Cudgel as Water.
+std::string resolveMoveType(const data::MoveData& move, const Combatant& attacker,
+                            const std::string& weather) {
+    const auto speciesHas = [&](const char* fragment) {
+        return attacker.species.find(fragment) != std::string::npos;
+    };
+    if (move.name == "Ivy Cudgel") {
+        if (speciesHas("Wellspring")) return "Water";
+        if (speciesHas("Hearthflame")) return "Fire";
+        if (speciesHas("Cornerstone")) return "Rock";
+        return "Grass";
+    }
+    if (move.name == "Raging Bull") {
+        if (speciesHas("Paldea-Combat")) return "Fighting";
+        if (speciesHas("Blaze")) return "Fire";
+        if (speciesHas("Aqua")) return "Water";
+        return move.type;
+    }
+    if (move.name == "Weather Ball") {
+        if (weather == "SunnyDay") return "Fire";
+        if (weather == "RainDance") return "Water";
+        if (weather == "Snow" || weather == "Hail") return "Ice";
+        if (weather == "Sandstorm") return "Rock";
+        return move.type;
+    }
+    return move.type;
+}
+
 // Defender ability/item grants full immunity to this move type.
 bool defenderImmune(const Combatant& defender, const std::string& moveType) {
     const std::string& a = defender.ability;
@@ -138,9 +168,10 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     DamageEstimate out;
     if (move.category == data::MoveCategory::Status || move.basePower <= 0) return out;
 
-    const int steps = typeModSteps(move.type, defender, dex);
+    const std::string moveType = resolveMoveType(move, attacker, ctx.weather);
+    const int steps = typeModSteps(moveType, defender, dex);
     if (steps == kImmune) return out;
-    if (defenderImmune(defender, move.type)) return out;
+    if (defenderImmune(defender, moveType)) return out;
     if (defender.ability == "wonderguard" && steps <= 0) return out;
     // Psychic Terrain blocks priority moves against grounded targets.
     if (move.priority > 0 && ctx.terrain == "psychicterrain" && isGroundedMon(defender)) {
@@ -165,8 +196,8 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     if (physical && attacker.ability == "guts" && !attacker.status.empty()) {
         rawAtk = rawAtk * 3 / 2;
     }
-    if (attacker.ability == "waterbubble" && move.type == "Water") rawAtk *= 2;
-    if (attacker.ability == "transistor" && move.type == "Electric") {
+    if (attacker.ability == "waterbubble" && moveType == "Water") rawAtk *= 2;
+    if (attacker.ability == "transistor" && moveType == "Electric") {
         rawAtk = rawAtk * 13 / 10;
     }
     if (physical && attacker.item == "choiceband") rawAtk = rawAtk * 3 / 2;
@@ -207,7 +238,7 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
 
     // Terastallized attackers get a minimum 60 BP on weak tera-type moves.
     int basePower = move.basePower;
-    if (!attacker.teraType.empty() && attacker.teraType == move.type && basePower < 60 &&
+    if (!attacker.teraType.empty() && attacker.teraType == moveType && basePower < 60 &&
         move.priority <= 0) {
         basePower = 60;
     }
@@ -219,10 +250,10 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     if (attacker.ability == "toughclaws" && move.makesContact) basePower = basePower * 13 / 10;
     // Pinch abilities: 1.5x power on the matching type below 1/3 HP.
     if (attacker.hpPercent <= 33 &&
-        ((attacker.ability == "blaze" && move.type == "Fire") ||
-         (attacker.ability == "torrent" && move.type == "Water") ||
-         (attacker.ability == "overgrow" && move.type == "Grass") ||
-         (attacker.ability == "swarm" && move.type == "Bug"))) {
+        ((attacker.ability == "blaze" && moveType == "Fire") ||
+         (attacker.ability == "torrent" && moveType == "Water") ||
+         (attacker.ability == "overgrow" && moveType == "Grass") ||
+         (attacker.ability == "swarm" && moveType == "Bug"))) {
         basePower = basePower * 3 / 2;
     }
 
@@ -236,13 +267,13 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     // Weather is a modifier applied BEFORE the random roll.
     double weatherMod = 1.0;
     if (ctx.weather == "RainDance") {
-        weatherMod = move.type == "Water" ? 1.5 : move.type == "Fire" ? 0.5 : 1.0;
+        weatherMod = moveType == "Water" ? 1.5 : moveType == "Fire" ? 0.5 : 1.0;
     } else if (ctx.weather == "SunnyDay") {
-        weatherMod = move.type == "Fire" ? 1.5 : move.type == "Water" ? 0.5 : 1.0;
+        weatherMod = moveType == "Fire" ? 1.5 : moveType == "Water" ? 0.5 : 1.0;
     }
     if (weatherMod != 1.0) base = pokeRound(base * weatherMod);
 
-    double stab = stabMultiplier(attacker, move.type);
+    double stab = stabMultiplier(attacker, moveType);
     if (attacker.ability == "adaptability" && stab >= 1.5) stab = stab == 2.0 ? 2.25 : 2.0;
     const bool burned = physical && attacker.status == "brn" && attacker.ability != "guts";
     bool screened = false;
@@ -258,16 +289,16 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     if (!ctx.terrain.empty()) {
         const bool atkGrounded = isGroundedMon(attacker);
         if (atkGrounded &&
-            ((ctx.terrain == "electricterrain" && move.type == "Electric") ||
-             (ctx.terrain == "psychicterrain" && move.type == "Psychic") ||
-             (ctx.terrain == "grassyterrain" && move.type == "Grass"))) {
+            ((ctx.terrain == "electricterrain" && moveType == "Electric") ||
+             (ctx.terrain == "psychicterrain" && moveType == "Psychic") ||
+             (ctx.terrain == "grassyterrain" && moveType == "Grass"))) {
             finalMod *= 1.3;
         }
         if (ctx.terrain == "grassyterrain" &&
             (move.name == "Earthquake" || move.name == "Bulldoze")) {
             finalMod *= 0.5;
         }
-        if (ctx.terrain == "mistyterrain" && move.type == "Dragon" &&
+        if (ctx.terrain == "mistyterrain" && moveType == "Dragon" &&
             isGroundedMon(defender)) {
             finalMod *= 0.5;
         }
@@ -276,13 +307,14 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     if (attacker.item == "expertbelt" && steps > 0) finalMod *= 1.2;
     if (attacker.ability == "sheerforce" && move.hasSecondaryEffect()) finalMod *= 1.3;
     if (attacker.ability == "tintedlens" && steps < 0) finalMod *= 2.0;
-    if (defender.ability == "purifyingsalt" && move.type == "Ghost") finalMod *= 0.5;
+    if (attacker.ability == "stakeout" && ctx.defenderSwitchedIn) finalMod *= 2.0;
+    if (defender.ability == "purifyingsalt" && moveType == "Ghost") finalMod *= 0.5;
     if ((defender.ability == "multiscale" || defender.ability == "shadowshield") &&
         defender.hpPercent >= 100) {
         finalMod *= 0.5;
     }
     if (defender.ability == "icescales" && !physical) finalMod *= 0.5;
-    if (defender.ability == "thickfat" && (move.type == "Fire" || move.type == "Ice")) {
+    if (defender.ability == "thickfat" && (moveType == "Fire" || moveType == "Ice")) {
         finalMod *= 0.5;
     }
     if ((defender.ability == "filter" || defender.ability == "solidrock" ||

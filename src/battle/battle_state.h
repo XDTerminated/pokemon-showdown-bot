@@ -29,6 +29,7 @@ struct ObservedPokemon {
     bool substitute = false;              // behind a Substitute right now
     bool leechSeed = false;
     bool confused = false;
+    bool encored = false;                 // locked into lastMove by Encore
 
     // 0..100, parsed from condition ("62/100 par" -> 62).
     int hpPercent() const;
@@ -75,6 +76,7 @@ public:
     bool ourSubstitute() const { return ourSubstitute_; }
     bool ourLeechSeed() const { return ourLeechSeed_; }
     bool ourConfused() const { return ourConfused_; }
+    bool ourEncored() const { return ourEncored_; }
 
     // Manager-driven inference (e.g. Choice Scarf from turn order).
     ObservedPokemon* opponentActiveMutable();
@@ -99,6 +101,7 @@ private:
     std::string weather_;
     std::string terrain_;
     bool ourSubstitute_ = false, ourLeechSeed_ = false, ourConfused_ = false;
+    bool ourEncored_ = false;
     int ourTurnsOnField_ = 0;
     std::string ourLastMove_;
 };

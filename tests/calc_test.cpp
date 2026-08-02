@@ -209,6 +209,42 @@ int main(int argc, char** argv) {
     CHECK(closecombat && closecombat->makesContact);
     CHECK(earthquake && !earthquake->makesContact);
 
+    // --- Form-dependent move types (regression: Ivy Cudgel data-typed Grass
+    // always; the bot switched Water Absorb Cacturne OUT of a Wellspring one) ---
+    const auto* ivycudgel = dex.move("Ivy Cudgel");
+    CHECK(ivycudgel && ivycudgel->type == "Grass");
+    Combatant ogerpon = makeMon(dex, "Ogerpon-Wellspring", 80);
+    ogerpon.species = "Ogerpon-Wellspring";
+    Combatant absorber = makeMon(dex, "Vaporeon", 80);
+    absorber.ability = "waterabsorb";
+    // Wellspring form: Water move, so Water Absorb zeroes it.
+    CHECK(battle::calc::estimateDamage(ogerpon, absorber, *ivycudgel, dex).maxDamage == 0);
+    // Base form: stays Grass and hits through Water Absorb.
+    Combatant baseOgerpon = ogerpon;
+    baseOgerpon.species = "Ogerpon";
+    CHECK(battle::calc::estimateDamage(baseOgerpon, absorber, *ivycudgel, dex).maxDamage > 0);
+
+    // Weather Ball becomes Fire in sun: a Flash Fire defender takes zero.
+    const auto* weatherball = dex.move("Weather Ball");
+    CHECK(weatherball);
+    Combatant flashfire = heatran;
+    flashfire.ability = "flashfire";
+    DamageContext sun;
+    sun.weather = "SunnyDay";
+    CHECK(battle::calc::estimateDamage(blissey, flashfire, *weatherball, dex, sun).maxDamage ==
+          0);
+    CHECK(battle::calc::estimateDamage(blissey, garchomp, *weatherball, dex).maxDamage > 0);
+
+    // --- Stakeout doubles damage into a defender that switched in ---
+    Combatant stakeoutChomp = garchomp;
+    stakeoutChomp.ability = "stakeout";
+    DamageContext switchedIn;
+    switchedIn.defenderSwitchedIn = true;
+    CHECK(battle::calc::estimateDamage(stakeoutChomp, toxapex, *earthquake, dex, switchedIn)
+              .maxDamage == 364);  // 182 * 2
+    CHECK(battle::calc::estimateDamage(stakeoutChomp, toxapex, *earthquake, dex).maxDamage ==
+          182);  // no doubling when the target stayed in
+
     // --- Speed ---
     Combatant fast = garchomp;  // 209 speed
     CHECK(battle::calc::effectiveSpeed(fast, false) == 209);

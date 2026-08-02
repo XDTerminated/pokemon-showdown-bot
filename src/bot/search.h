@@ -17,6 +17,14 @@ struct SimMon {
     bool substitute = false;         // active-mon volatiles (poke-engine: +40/-30/-20)
     bool leechSeed = false;
     bool confused = false;
+    bool encored = false;            // locked into lastMove (Encore legality)
+    std::string lastMove;            // last move id used (Encore targeting)
+    // Body Press in the role-narrowed possible-move UNION, not just the
+    // (sampled) concrete set: Def boosts stay scary in every MCTS world.
+    bool bodyPressThreat = false;
+    // Root-only hard veto set by the agent: this bench mon dies on arrival to
+    // the opponent's possible-move union, so never generate the switch.
+    bool rootSwitchVeto = false;
     bool fainted() const { return c.hpPercent <= 0; }
 };
 

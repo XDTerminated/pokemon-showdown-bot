@@ -111,7 +111,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         !ourSide_.empty()) {
         (isOpponent(args[0]) ? oppBoosts_ : ourBoosts_).reset();
         if (!isOpponent(args[0])) {
-            ourSubstitute_ = ourLeechSeed_ = ourConfused_ = false;
+            ourSubstitute_ = ourLeechSeed_ = ourConfused_ = ourEncored_ = false;
             ourTurnsOnField_ = 0;
         }
     }
@@ -121,17 +121,18 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         const bool start = msg.type == "-start";
         const std::string what = util::toId(args[1]);  // "Substitute", "move: Leech Seed"...
         const bool opponentSide = isOpponent(args[0]);
-        auto apply = [&](bool& sub, bool& leech, bool& conf) {
+        auto apply = [&](bool& sub, bool& leech, bool& conf, bool& enc) {
             if (what.find("substitute") != std::string::npos) sub = start;
             else if (what.find("leechseed") != std::string::npos) leech = start;
             else if (what == "confusion") conf = start;
+            else if (what.find("encore") != std::string::npos) enc = start;
         };
         if (opponentSide) {
             if (ObservedPokemon* mon = findOpponent(args[0])) {
-                apply(mon->substitute, mon->leechSeed, mon->confused);
+                apply(mon->substitute, mon->leechSeed, mon->confused, mon->encored);
             }
         } else {
-            apply(ourSubstitute_, ourLeechSeed_, ourConfused_);
+            apply(ourSubstitute_, ourLeechSeed_, ourConfused_, ourEncored_);
         }
     }
 
@@ -145,7 +146,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // |switch|p2a: Nick|Great Tusk, L77|100/100
         for (auto& mon : opponents_) {
             mon.active = false;
-            mon.substitute = mon.leechSeed = mon.confused = false;  // volatiles end on switch
+            mon.substitute = mon.leechSeed = mon.confused = mon.encored = false;
         }
         ObservedPokemon* mon = upsertOpponent(args[0], args.size() > 1 ? args[1] : "");
         if (args.size() > 2) mon->condition = args[2];

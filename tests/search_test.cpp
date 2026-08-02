@@ -101,6 +101,104 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- Regression: Toxic Spikes poison switch-ins (a mon died to unpriced
+    // layers in session 6); grounded Poison-types absorb them instead. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        s.us.mons.push_back(makeMon(dex, "Azumarill", 80, {"playrough"}));  // grounded
+        s.us.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));   // Steel: immune
+        s.us.mons.push_back(makeMon(dex, "Toxapex", 80, {"surf"}));         // Poison: absorbs
+        s.us.cond.toxicSpikes = 2;
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+
+        const Action noop{Action::Move, "", 0, false};
+        SimState after = simulateTurn(s, {Action::Switch, "", 1, false}, noop, dex);
+        CHECK(after.us.mons[1].c.status == "tox");  // 2 layers = badly poisoned
+
+        s.us.cond.toxicSpikes = 1;
+        after = simulateTurn(s, {Action::Switch, "", 1, false}, noop, dex);
+        CHECK(after.us.mons[1].c.status == "psn");  // 1 layer = regular poison
+
+        s.us.cond.toxicSpikes = 2;
+        after = simulateTurn(s, {Action::Switch, "", 2, false}, noop, dex);
+        CHECK(after.us.mons[2].c.status.empty());   // Steel-type unaffected
+        CHECK(after.us.cond.toxicSpikes == 2);
+
+        after = simulateTurn(s, {Action::Switch, "", 3, false}, noop, dex);
+        CHECK(after.us.mons[3].c.status.empty());
+        CHECK(after.us.cond.toxicSpikes == 0);      // absorbed by grounded Poison
+    }
+
+    // --- Regression: evaluate() fears +4 Def when bodyPressThreat is set even
+    // though bodypress is absent from the (sampled) concrete move set. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimMon regi = makeMon(dex, "Regirock", 80, {"rockslide", "irondefense"});
+        regi.c.boosts.def = 4;
+        s.them.mons.push_back(regi);
+        const double noFlag = evaluate(s, dex);
+        s.them.mons[0].bodyPressThreat = true;
+        const double withFlag = evaluate(s, dex);
+        CHECK(withFlag <= noFlag - 200);  // fear term is 70*(4-1) = 210
+    }
+
+    // --- Regression: Encore vetoed on encored / setup-lastMove / no-lastMove
+    // targets (bot Encored a +3 Comfey INTO Calm Mind). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"encore", "flamethrower"}));
+        SimMon comfey = makeMon(dex, "Comfey", 80, {"calmmind", "drainingkiss"});
+        s.them.mons.push_back(comfey);
+        const auto hasEncore = [](const std::vector<Action>& actions) {
+            for (const auto& a : actions) {
+                if (a.kind == Action::Move && a.moveId == "encore") return true;
+            }
+            return false;
+        };
+        const auto filtered = [&](const SimState& state) {
+            std::vector<Action> actions = legalActionsFor(state.us, false, dex);
+            filterUselessMoves(actions, state, true, dex);
+            return actions;
+        };
+        CHECK(!hasEncore(filtered(s)));  // no last move -> guaranteed fail
+        s.them.mons[0].lastMove = "calmmind";
+        CHECK(!hasEncore(filtered(s)));  // locking them into setup helps them
+        s.them.mons[0].lastMove = "drainingkiss";
+        CHECK(hasEncore(filtered(s)));   // damaging last move: Encore is fine
+        s.them.mons[0].encored = true;
+        CHECK(!hasEncore(filtered(s)));  // re-Encore fails
+    }
+
+    // --- Regression: status moves into a known Lum Berry are wasted turns
+    // (Will-O-Wisp into Frisk-revealed Lum: burn cured same turn). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"willowisp", "flamethrower"}));
+        SimMon target = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        target.c.item = "lumberry";
+        s.them.mons.push_back(target);
+        std::vector<Action> actions = legalActionsFor(s.us, false, dex);
+        filterUselessMoves(actions, s, true, dex);
+        for (const auto& a : actions) {
+            CHECK(!(a.kind == Action::Move && a.moveId == "willowisp"));
+        }
+    }
+
+    // --- Regression: confused attackers pay the expected self-hit in the sim
+    // (Outrage at +4 while confused killed our own sweeper from full). ---
+    {
+        SimState s;
+        SimMon chomp = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        chomp.confused = true;
+        s.us.mons.push_back(chomp);
+        s.them.mons.push_back(makeMon(dex, "Corviknight", 80, {"roost"}));  // EQ-immune
+        const SimState after = simulateTurn(s, {Action::Move, "earthquake", 0, false},
+                                            {Action::Move, "", 0, false}, dex);
+        CHECK(after.us.mons[0].c.hpPercent < 100);  // expected confusion chip landed
+    }
+
     // --- Depth-3 search completes in sane time. ---
     {
         SimState s;

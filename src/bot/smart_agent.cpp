@@ -82,6 +82,7 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot,
                                    const battle::BattleState& state, bool active) const {
     Combatant c;
     c.level = slot.level();
+    c.species = slot.speciesName();
     c.stats = {slot.maxHp(), slot.stats.atk, slot.stats.def,
                slot.stats.spa, slot.stats.spd, slot.stats.spe};
     if (const data::Species* s = dex_.species(slot.speciesName())) {
@@ -102,6 +103,7 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
                                         const battle::PredictedSet& predicted) const {
     Combatant c;
     c.level = mon.level();
+    c.species = mon.species;
     if (const data::Species* s = dex_.species(mon.species)) {
         c.types = s->types;
         c.stats = battle::calc::estimateRandbatsStats(s->baseStats, c.level);
@@ -124,7 +126,8 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
 
 SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp,
                                               const battle::TeamSlot& target,
-                                              const battle::BattleState& state) const {
+                                              const battle::BattleState& state,
+                                              bool targetSwitchingIn) const {
     const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
     const Combatant baseAttacker = opponentCombatant(opp, state, predicted);
     const Combatant defender = ourCombatant(target, state, target.active);
@@ -134,6 +137,7 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
     ctx.terrain = state.terrain();
     const battle::SideConditions ourSide = state.ourConditions();
     ctx.defenderSide = &ourSide;
+    ctx.defenderSwitchedIn = targetSwitchingIn;  // Stakeout hits switch-ins for 2x
 
     // Worst case over the offensive items they might still hold.
     std::vector<std::string> itemCandidates{baseAttacker.item};
@@ -245,6 +249,12 @@ double SmartAgent::hazardEntryCost(const battle::TeamSlot& slot,
     if (grounded && sc.spikes > 0) {
         cost += sc.spikes == 1 ? 12.5 : sc.spikes == 2 ? 16.7 : 25.0;
     }
+    // Toxic Spikes: poison on entry (Boots already returned 0 above; a grounded
+    // Poison-type absorbs them instead).
+    if (grounded && sc.toxicSpikes > 0 && !hasType(s->types, "Poison") &&
+        !hasType(s->types, "Steel")) {
+        cost += sc.toxicSpikes == 1 ? 20.0 : 45.0;
+    }
     return cost;
 }
 
@@ -252,8 +262,12 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
                                    const battle::BattleState& state) {
     const battle::ObservedPokemon* opp = state.opponentActive();
 
-    double bestScore = -1e9;
-    std::vector<size_t> best;
+    struct Candidate {
+        size_t index;
+        double score;
+        bool doomed;  // max incoming over the possible-move union kills it on arrival
+    };
+    std::vector<Candidate> cands;
     for (size_t i = 0; i < req.team.size(); ++i) {
         const auto& slot = req.team[i];
         if (slot.active || slot.fainted()) continue;
@@ -261,14 +275,18 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
         const double hazardCost = hazardEntryCost(slot, state);
         const double hpPct = slotHpPercent(slot);
         double score = -hazardCost;
-        if (hazardCost >= hpPct) score -= 200;  // never switch into a hazard faint
+        bool doomed = hazardCost >= hpPct;
+        if (doomed) score -= 200;  // never switch into a hazard faint
 
         if (opp) {
-            const Threat threat = opponentThreat(*opp, slot, state);
-            if (threat.maxPercent < hpPct - hazardCost) {
-                score += 100;  // survives the worst hit
-            } else {
-                score -= 150;  // hard-avoid feeding a mon that dies on arrival
+            const Threat threat = opponentThreat(*opp, slot, state, /*targetSwitchingIn=*/true);
+            // Continuous survivability: expected chunk taken on arrival, plus a
+            // hard penalty if the worst case kills outright (the old binary
+            // step sent full-HP mons into guaranteed OHKOs).
+            score -= 1.5 * threat.expectedPercent;
+            if (threat.maxPercent + hazardCost >= hpPct) {
+                score -= 150;
+                doomed = true;
             }
             score += std::min(bestAttackFrom(slot, *opp, state), 100.0);
 
@@ -282,12 +300,23 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
                 score += 30;
             }
         }
+        cands.push_back({i, score, doomed});
+    }
+    if (cands.empty()) return "default";
 
-        if (score > bestScore + 1e-9) {
-            bestScore = score;
-            best = {i};
-        } else if (score > bestScore - 1e-9) {
-            best.push_back(i);
+    // Hard veto: drop candidates that die on arrival, unless every option does
+    // (forced switch = no "stay in" alternative here).
+    bool anySafe = false;
+    for (const auto& c : cands) anySafe = anySafe || !c.doomed;
+    double bestScore = -1e9;
+    std::vector<size_t> best;
+    for (const auto& c : cands) {
+        if (anySafe && c.doomed) continue;
+        if (c.score > bestScore + 1e-9) {
+            bestScore = c.score;
+            best = {c.index};
+        } else if (c.score > bestScore - 1e-9) {
+            best.push_back(c.index);
         }
     }
     if (best.empty()) return "default";
@@ -407,6 +436,13 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         const MoveEval* bestKO = nullptr;
         for (const auto& e : evals) {
             if (e.option->id == "suckerpunch") continue;  // conditional: never "guaranteed"
+            // Confused + lock-in: confusion self-hits use the (boosted) Atk and
+            // the lock keeps offering them (audit: +4 Outrage killed our own mon).
+            if (state.ourConfused() &&
+                (e.option->id == "outrage" || e.option->id == "ragingfury" ||
+                 e.option->id == "thrash" || e.option->id == "petaldance")) {
+                continue;
+            }
             if (!e.damage.guaranteedKO(oppHp) || e.damage.maxDamage <= 0) continue;
             if (e.data->accuracyFraction() < 0.95) continue;  // a miss = a dead mon
             if (e.data->recoilFraction > 0 && ourHp < 40) continue;  // recoil suicide
@@ -451,6 +487,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             m.substitute = state.ourSubstitute();
             m.leechSeed = state.ourLeechSeed();
             m.confused = state.ourConfused();
+            m.encored = state.ourEncored();
+            m.lastMove = state.ourLastMove();
         } else {
             m.moves = slot.moves;
         }
@@ -459,6 +497,27 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     }
     sim.us.active = activeIdx;
     sim.us.teraAvailable = teraAvailable && !sim.us.teraUsed;
+
+    // Root switch veto: never generate a switch into a bench mon the opponent's
+    // possible-move union kills on arrival — unless every candidate (staying in
+    // included) fails that test.
+    {
+        std::vector<size_t> doomed;
+        bool anySafe = !theyCanKOUs;  // staying in counts as a candidate
+        for (size_t i = 0; i < req.team.size(); ++i) {
+            const auto& slot = req.team[i];
+            if (slot.active || slot.fainted()) continue;
+            const Threat t = opponentThreat(*opp, slot, state, /*targetSwitchingIn=*/true);
+            if (t.maxPercent + hazardEntryCost(slot, state) >= slotHpPercent(slot)) {
+                doomed.push_back(i);
+            } else {
+                anySafe = true;
+            }
+        }
+        if (anySafe) {
+            for (size_t i : doomed) sim.us.mons[i].rootSwitchVeto = true;
+        }
+    }
 
     // Their side: revealed mons with predicted movesets; hidden ones count in eval.
     size_t oppIdx = 0;
@@ -478,9 +537,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
         }
         m.moves = p.possibleMoves;
+        // From the possible-move UNION: survives world sampling replacing m.moves
+        // with a concrete 4-move set (evaluate() fears Def stages either way).
+        m.bodyPressThreat = contains(p.possibleMoves, "bodypress");
         m.substitute = mon.substitute;
         m.leechSeed = mon.leechSeed;
         m.confused = mon.confused;
+        m.encored = mon.encored;
+        m.lastMove = mon.lastMove;
         if (!mon.teraType.empty()) sim.them.teraUsed = true;
         if (&mon == opp) oppIdx = i;
         sim.them.mons.push_back(std::move(m));
@@ -563,6 +627,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     }
     const int delta = static_cast<int>(best.value - rootEval);
 
+    std::string fallbackReason = "search empty";
     if (best.action.kind == search::Action::Switch) {
         if (!req.trapped && turnsSinceSwitch_ > 1) {
             turnsSinceSwitch_ = 0;
@@ -571,7 +636,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             return "switch " + std::to_string(best.action.switchTo + 1);
         }
         // Trapped or just switched: fall through to the best attacking move.
+        fallbackReason = req.trapped ? "switch while trapped" : "switch churn";
     } else if (!best.action.moveId.empty()) {
+        fallbackReason = "root move not usable";
         for (const auto& e : evals) {
             if (e.option->id == best.action.moveId) {
                 // The search decides tera, but with discipline gates on top:
@@ -591,7 +658,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
     }
 
-    // Fallback: highest expected damage.
+    // Fallback: highest expected damage. e.damage was computed from `us`, whose
+    // boosts are the live stat stages, so a -2 SpA Draco Meteor already ranks
+    // below a neutral Hurricane here.
     const MoveEval* fallback = &evals[0];
     for (const auto& e : evals) {
         if (e.damage.expected() * e.data->accuracyFraction() >
@@ -599,7 +668,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             fallback = &e;
         }
     }
-    lastDecision_ = "fallback: best expected damage";
+    lastDecision_ = "fallback (" + fallbackReason + "): best expected damage";
     return withTera(*fallback);
 }
 

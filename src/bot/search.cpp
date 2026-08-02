@@ -122,11 +122,30 @@ int clampStage(int v) {
 
 // Apply one side's move to the state. Returns true if the defender fainted.
 bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
-               const std::string& weather, const std::string& terrain, const data::Dex& dex) {
+               const std::string& weather, const std::string& terrain, const data::Dex& dex,
+               bool defenderSwitchedIn = false) {
     SimMon& attacker = atkSide.mons[atkSide.active];
     SimMon& defender = defSide.mons[defSide.active];
     const data::MoveData* move = dex.move(moveId);
     if (!move || attacker.fainted() || defender.fainted()) return false;
+    attacker.lastMove = moveId;
+
+    // Confusion as expected value (no RNG): 33% of turns are a 40-BP typeless
+    // self-hit with the user's own (boosted) Atk into its own Def.
+    if (attacker.confused) {
+        const double atk =
+            attacker.c.stats.atk * battle::calc::boostMultiplier(attacker.c.boosts.atk);
+        const double def = std::max(
+            1.0, attacker.c.stats.def * battle::calc::boostMultiplier(attacker.c.boosts.def));
+        const double selfHit =
+            std::floor(std::floor(std::floor(2.0 * attacker.c.level / 5.0 + 2.0) * 40.0 *
+                                  atk / def) /
+                       50.0) +
+            2.0;
+        attacker.c.hpPercent -=
+            static_cast<int>(0.33 * selfHit * 100.0 / std::max(1, attacker.c.stats.hp));
+        if (attacker.fainted()) return false;
+    }
 
     if (move->category == data::MoveCategory::Status) {
         // Self boosts.
@@ -176,9 +195,11 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     ctx.weather = weather;
     ctx.terrain = terrain;
     ctx.defenderSide = &defSide.cond;
+    ctx.defenderSwitchedIn = defenderSwitchedIn;  // Stakeout doubling
     const DamageEstimate est =
         battle::calc::estimateDamage(attacker.c, defender.c, *move, dex, ctx);
-    const double dealt = est.expected() * move->accuracyFraction();
+    double dealt = est.expected() * move->accuracyFraction();
+    if (attacker.confused) dealt *= 0.67;  // the self-hit chance above
     defender.c.hpPercent = static_cast<int>(defender.c.hpPercent - dealt);
 
     // Recoil/drain are fractions of damage dealt in real HP; convert across HP pools.
@@ -263,7 +284,8 @@ void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data:
     if (a.kind != Action::Switch || a.switchTo >= side.mons.size()) return;
     if (side.mons[a.switchTo].fainted()) return;
     SimMon& out = side.mons[side.active];
-    out.substitute = out.leechSeed = out.confused = false;  // volatiles end on switch
+    out.substitute = out.leechSeed = out.confused = out.encored = false;  // volatiles end
+    out.lastMove.clear();
     if (out.c.ability == "regenerator" && !out.fainted()) {
         out.c.hpPercent = std::min(100, out.c.hpPercent + 33);
     }
@@ -277,6 +299,16 @@ void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data:
     if (m.c.item != "heavydutyboots" && m.c.ability != "magicguard" && isGrounded(m) &&
         side.cond.spikes > 0) {
         m.c.hpPercent -= side.cond.spikes == 1 ? 12 : side.cond.spikes == 2 ? 16 : 25;
+    }
+    // Toxic Spikes: a grounded Poison-type absorbs the layers; other grounded
+    // non-Steel mons without Boots are poisoned (badly at 2 layers).
+    if (side.cond.toxicSpikes > 0 && isGrounded(m)) {
+        if (hasType(m.c.types, "Poison")) {
+            side.cond.toxicSpikes = 0;
+        } else if (!hasType(m.c.types, "Steel") && m.c.item != "heavydutyboots" &&
+                   m.c.status.empty()) {
+            m.c.status = side.cond.toxicSpikes >= 2 ? "tox" : "psn";
+        }
     }
     // Intimidate greets the opposing active.
     if (m.c.ability == "intimidate" && !m.fainted()) {
@@ -305,7 +337,8 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch,
     }
     if (allowSwitch) {
         for (size_t i = 0; i < side.mons.size(); ++i) {
-            if (i != side.active && !side.mons[i].fainted()) {
+            if (i != side.active && !side.mons[i].fainted() &&
+                !side.mons[i].rootSwitchVeto) {
                 actions.push_back({Action::Switch, "", i, false});
             }
         }
@@ -380,8 +413,12 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     if (m->heals) {
         return user.c.hpPercent >= 100 || incoming >= user.c.hpPercent + 45;
     }
-    if (m->selfBoostSum > 0 && incoming >= user.c.hpPercent) return true;  // dies boosting
+    // Near-death boosting is still a losing race (Shiftry SD'd into a ~92% hit).
+    if (m->selfBoostSum > 0 && incoming >= 0.85 * user.c.hpPercent) return true;
     if (!m->inflictsStatus.empty()) {
+        // A known Lum Berry cures anything the same turn; Chesto wakes sleep.
+        if (target.c.item == "lumberry") return true;
+        if (target.c.item == "chestoberry" && m->inflictsStatus == "slp") return true;
         return !target.c.status.empty() || statusImmune(target, m->inflictsStatus);
     }
     if (m->selfBoostSum > 0) {
@@ -397,6 +434,17 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
                            (m->selfBoostSpd <= 0 || b.spd >= 6) &&
                            (m->selfBoostSpe <= 0 || b.spe >= 6);
         return maxed;
+    }
+    if (moveId == "encore") {
+        // Locking a mon INTO its setup/status move helps it (audit: Encored a
+        // +3 Comfey's Calm Mind); re-Encore and no-last-move are guaranteed fails.
+        if (target.encored || target.lastMove.empty()) return true;
+        if (const data::MoveData* lm = dex.move(target.lastMove)) {
+            if (lm->category == data::MoveCategory::Status || lm->selfBoostSum > 0) {
+                return true;
+            }
+        }
+        return false;
     }
     if (moveId == "stealthrock") return defSide.cond.stealthRock;
     if (moveId == "spikes") return defSide.cond.spikes >= 3;
@@ -554,14 +602,17 @@ double evaluate(const SimState& s, const data::Dex& dex) {
     const auto& oppActive = s.them.mons[s.them.active];
     if (!oppActive.fainted()) {
         int offStages = std::max(oppActive.c.boosts.atk, oppActive.c.boosts.spa);
+        // Body Press turns Def stages offensive. The threat flag comes from the
+        // role-narrowed possible-move UNION: in MCTS each world holds a concrete
+        // sampled 4-move set, so checking moves alone missed it half the time.
+        bool bodyPress = oppActive.bodyPressThreat;
         for (const auto& mid : oppActive.moves) {
-            if (mid == "bodypress") {
-                offStages = std::max(offStages, oppActive.c.boosts.def);
-            }
+            if (mid == "bodypress") bodyPress = true;
         }
+        if (bodyPress) offStages = std::max(offStages, oppActive.c.boosts.def);
         // Speed boosts turn a breaker into a sweeper: count them halfway.
         offStages += std::max(0, oppActive.c.boosts.spe) / 2;
-        if (offStages >= 2) score -= 40.0 * (offStages - 1);
+        if (offStages >= 2) score -= std::min(400.0, 70.0 * (offStages - 1));
     }
     // High-ladder tera discipline: "the first one to tera often loses" — being
     // the only side to have spent tera is worth a bit extra beyond USED_TERA.
@@ -614,13 +665,14 @@ SimState simulateTurn(const SimState& s, const Action& ours, const Action& their
         SimSide& def = turn.us ? next.them : next.us;
         if (atk.mons[atk.active].fainted()) continue;  // died before moving: move cancelled
         // Sucker Punch only works if the target chose a damaging move.
+        const Action* defAct = turn.us ? &theirs : &ours;
         if (turn.action->moveId == "suckerpunch") {
-            const Action* defAct = turn.us ? &theirs : &ours;
             const data::MoveData* dm =
                 defAct->kind == Action::Move ? dex.move(defAct->moveId) : nullptr;
             if (!dm || dm->category == data::MoveCategory::Status) continue;  // fails
         }
-        applyMove(atk, def, turn.action->moveId, next.weather, next.terrain, dex);
+        applyMove(atk, def, turn.action->moveId, next.weather, next.terrain, dex,
+                  /*defenderSwitchedIn=*/defAct->kind == Action::Switch);
         // Replacements happen at end of turn (replaceFainted below), so a
         // KO'd side's queued move stays cancelled.
     }

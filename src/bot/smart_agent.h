@@ -52,8 +52,10 @@ private:
     battle::calc::Combatant opponentCombatant(const battle::ObservedPokemon& mon,
                                               const battle::BattleState& state,
                                               const battle::PredictedSet& predicted) const;
+    // targetSwitchingIn: the hit lands on a switch-in (Stakeout doubles it).
     Threat opponentThreat(const battle::ObservedPokemon& opp, const battle::TeamSlot& target,
-                          const battle::BattleState& state) const;
+                          const battle::BattleState& state,
+                          bool targetSwitchingIn = false) const;
     // Our damage with `move`, pessimistic over the defender's possible abilities/items.
     battle::calc::DamageEstimate ourDamage(const battle::calc::Combatant& attacker,
                                            const battle::ObservedPokemon& opp,
