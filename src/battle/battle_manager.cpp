@@ -22,6 +22,7 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
       format_(cfg.format),
       challengeUser_(cfg.challenge_user),
       maxBattles_(cfg.max_battles),
+      concurrent_(std::max(1, cfg.concurrent_battles)),
       ladder_(cfg.ladder),
       agentName_(cfg.agent),
       acceptFrom_([&cfg] {
@@ -40,6 +41,7 @@ void BattleManager::onLoggedIn() {
     } else if (ladder_) {
         std::cout << "[battle] Searching for a " << format_ << " battle...\n";
         client_.sendGlobal("/search " + format_);
+        pendingSearch_ = true;
     } else {
         std::cout << "[battle] Waiting for incoming challenges (" << format_ << ")\n";
     }
@@ -86,6 +88,8 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
             state.started = true;
             live_.fetch_add(1);
             pendingAccept_ = false;
+            pendingSearch_ = false;  // the ladder search was consumed by this game
+            queueNext();             // top back up to the concurrency target
         }
         std::cout << "[battle] Started: " << msg.room << "\n";
         client_.sendRoom(msg.room, "/timer on");  // don't let a stalling opponent hang us
@@ -278,8 +282,16 @@ void BattleManager::queueNext() {
         std::cout << "[battle] Challenging " << challengeUser_ << " again...\n";
         client_.sendGlobal("/challenge " + challengeUser_ + ", " + format_);
     } else if (ladder_) {
-        std::cout << "[battle] Searching for the next battle...\n";
+        // Keep `concurrent_` games in flight. Showdown allows only one
+        // outstanding ladder search, so wait until |init| consumes it.
+        if (pendingSearch_ || live_.load() >= concurrent_ ||
+            finished_.load() + live_.load() >= maxBattles_) {
+            return;
+        }
+        std::cout << "[battle] Searching for the next battle... (" << live_.load()
+                  << " live)\n";
         client_.sendGlobal("/search " + format_);
+        pendingSearch_ = true;
     }
     // accept-only mode: just go idle and wait for the next challenge
 }

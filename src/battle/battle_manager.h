@@ -64,6 +64,7 @@ private:
     std::string challengeUser_;  // if set, challenge this user instead of laddering
     std::vector<std::string> acceptFrom_;  // if non-empty, only these userids may challenge
     int maxBattles_;
+    int concurrent_;  // target number of simultaneous ladder games
     bool ladder_;
     std::string agentName_;  // "smart" (default), "effective", "random"
 
@@ -74,6 +75,7 @@ private:
     std::atomic<int> finished_{0};
     std::atomic<int> live_{0};   // battles started but not yet over
     bool pendingAccept_ = false;  // accepted a challenge whose room hasn't opened yet
+    bool pendingSearch_ = false;  // /search sent, no |init| yet (server allows one)
     int wins_ = 0;
 };
 

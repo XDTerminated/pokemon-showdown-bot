@@ -43,6 +43,7 @@ Config Config::load(const std::string& path) {
         }
     }
     cfg.max_battles = j.value("max_battles", 1);
+    cfg.concurrent_battles = j.value("concurrent_battles", 1);
     cfg.ladder = j.value("ladder", true);
     cfg.log_protocol = j.value("log_protocol", false);
     cfg.insecure_tls = j.value("insecure_tls", false);
