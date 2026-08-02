@@ -4,7 +4,8 @@
 
 namespace net {
 
-ShowdownClient::ShowdownClient(const std::string& url, bool insecureTls) {
+ShowdownClient::ShowdownClient(const std::string& url, bool insecureTls)
+    : sendQueue_([this](const std::string& text) { ws_.sendText(text); }) {
     ws_.setUrl(url);
 
     ix::SocketTLSOptions tls;
@@ -41,11 +42,12 @@ void ShowdownClient::connect() {
 }
 
 void ShowdownClient::close() {
+    sendQueue_.flush();  // don't drop a queued /savereplay or /leave
     ws_.stop();
 }
 
 void ShowdownClient::sendRaw(const std::string& text) {
-    ws_.sendText(text);
+    sendQueue_.push(text);
 }
 
 void ShowdownClient::sendGlobal(const std::string& command) {

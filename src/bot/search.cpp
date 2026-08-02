@@ -87,8 +87,13 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
 
         if (i == side.active) {
             const auto& b = m.c.boosts;
-            score += boostValue(b.atk, 30) + boostValue(b.spa, 30) + boostValue(b.spe, 30) +
-                     boostValue(b.def, 15) + boostValue(b.spd, 15);
+            // Boosts on a mon about to die are mostly phantom value: scale the
+            // bonus by survival so a 17%-HP mon's Take Heart isn't worth the
+            // same +45 as a healthy sweeper's.
+            const double survival = std::min(1.0, std::max(0, m.c.hpPercent) / 50.0);
+            score += survival * (boostValue(b.atk, 30) + boostValue(b.spa, 30) +
+                                 boostValue(b.spe, 30) + boostValue(b.def, 15) +
+                                 boostValue(b.spd, 15));
             if (m.substitute) score += 40;
             if (m.leechSeed) score -= 30;
             if (m.confused) score -= 20;
@@ -227,6 +232,8 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         dealt -= absorbed;
     }
     defender.c.hpPercent = static_cast<int>(defender.c.hpPercent - dealt);
+    // First real hit busts Mimikyu's Disguise: later sim turns deal full damage.
+    if (dealt > 0) defender.c.disguiseBusted = true;
 
     // Recoil/drain are fractions of damage dealt in real HP; convert across HP pools.
     const double hpRatio =
@@ -344,6 +351,11 @@ void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data:
         side.cond.spikes > 0) {
         m.c.hpPercent -= side.cond.spikes == 1 ? 12 : side.cond.spikes == 2 ? 16 : 25;
     }
+    // Sticky Web: grounded switch-ins arrive at -1 Spe (not damage, so Magic
+    // Guard doesn't help; Boots do).
+    if (side.cond.stickyWeb && isGrounded(m) && m.c.item != "heavydutyboots") {
+        m.c.boosts.spe = std::max(-6, m.c.boosts.spe - 1);
+    }
     // Toxic Spikes: a grounded Poison-type absorbs the layers; other grounded
     // non-Steel mons without Boots are poisoned (badly at 2 layers).
     if (side.cond.toxicSpikes > 0 && isGrounded(m)) {
@@ -397,7 +409,12 @@ double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex
     if (a.kind == Action::Switch) return 20;  // keep switches competitive but not dominant
     const data::MoveData* m = dex.move(a.moveId);
     if (!m) return 0;
-    if (m->category == data::MoveCategory::Status) return 25;
+    if (m->category == data::MoveCategory::Status) {
+        // Opponent setup must survive depth pruning: a flat 25 let Swords
+        // Dance rows get culled, so deeper plies never saw the sweep coming.
+        if (!ours && m->selfBoostSum > 0) return 45;
+        return 25;
+    }
     DamageContext ctx;
     ctx.weather = s.weather;
     ctx.terrain = s.terrain;
@@ -708,41 +725,58 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         return best;
     };
 
-    // Sweep projection: a boosted opposing active is priced by what it DOES —
-    // how many of our living mons its best (boosted) hit OHKOs or 2HKOs —
-    // instead of a flat stage fee (the old -70/stage priced a +2/+2/+2 Shell
-    // Smasher at half a mon; its 140-BP Stored Power swept five). Body Press
-    // counts Def stages via the role-union threat flag; Speed counts halfway.
-    const auto& oppActive = s.them.mons[s.them.active];
-    if (!oppActive.fainted()) {
-        int offStages = std::max(oppActive.c.boosts.atk, oppActive.c.boosts.spa);
-        bool bodyPress = oppActive.bodyPressThreat;
-        for (const auto& mid : oppActive.moves) {
+    // Sweep census: an opposing mon is priced by what it DOES — how many of
+    // our living mons its best hit OHKOs or 2HKOs — instead of a flat stage
+    // fee (the old -70/stage priced a +2/+2/+2 Shell Smasher at half a mon;
+    // its 140-BP Stored Power swept five). The census is CONTINUOUS: it runs
+    // even at zero boosts (an unboosted wallbreaker that deletes the whole
+    // team is a sweep in progress), with boosts scaling the fee from 30% up
+    // to full and the total capped at 130 so it can't drown the rest of the
+    // eval. Body Press counts Def stages via the role-union threat flag; any
+    // positive Speed counts at least +1 (the old /2 rounded +1 Spe to zero).
+    const auto sweepPenalty = [&](const SimMon& threat) {
+        int offStages = std::max(threat.c.boosts.atk, threat.c.boosts.spa);
+        bool bodyPress = threat.bodyPressThreat;
+        for (const auto& mid : threat.moves) {
             if (mid == "bodypress") bodyPress = true;
         }
-        if (bodyPress) offStages = std::max(offStages, oppActive.c.boosts.def);
-        offStages += std::max(0, oppActive.c.boosts.spe) / 2;
-        if (offStages >= 1) {
-            std::vector<std::string> moves = oppActive.moves;
-            if (bodyPress &&
-                std::find(moves.begin(), moves.end(), "bodypress") == moves.end()) {
-                moves.push_back("bodypress");  // union threat, not in the sampled set
-            }
-            double penalty = 0;
-            for (const auto& mon : s.us.mons) {
-                if (mon.fainted()) continue;
-                const double dmg = bestMoveDamage(oppActive, mon, moves, &s.us.cond);
-                // Cap each victim's fear at its remaining stake (alive bonus +
-                // HP): a 90-point OHKO fee on a 20%-HP mon would exceed what
-                // the mon is worth, rewarding the search for SACKING it to
-                // shrink the penalty.
-                const double stake = kAlive + std::max(0, mon.c.hpPercent);
-                if (dmg >= mon.c.hpPercent) penalty += std::min(90.0, stake);
-                else if (2 * dmg >= mon.c.hpPercent) penalty += std::min(40.0, stake);
-            }
-            score -= std::min(500.0, penalty);
+        if (bodyPress) offStages = std::max(offStages, threat.c.boosts.def);
+        if (threat.c.boosts.spe > 0) {
+            offStages += std::max(1, threat.c.boosts.spe / 2);
+        }
+        std::vector<std::string> moves = threat.moves;
+        if (bodyPress &&
+            std::find(moves.begin(), moves.end(), "bodypress") == moves.end()) {
+            moves.push_back("bodypress");  // union threat, not in the sampled set
+        }
+        double penalty = 0;
+        for (const auto& mon : s.us.mons) {
+            if (mon.fainted()) continue;
+            const double dmg = bestMoveDamage(threat, mon, moves, &s.us.cond);
+            // Cap each victim's fear at its remaining stake (alive bonus +
+            // HP): a 90-point OHKO fee on a 20%-HP mon would exceed what
+            // the mon is worth, rewarding the search for SACKING it to
+            // shrink the penalty.
+            const double stake = kAlive + std::max(0, mon.c.hpPercent);
+            if (dmg >= mon.c.hpPercent) penalty += std::min(90.0, stake);
+            else if (2 * dmg >= mon.c.hpPercent) penalty += std::min(40.0, stake);
+        }
+        const double scale = std::clamp(0.30 + 0.15 * offStages, 0.30, 1.0);
+        return std::min(130.0, penalty * scale);
+    };
+    const auto& oppActive = s.them.mons[s.them.active];
+    if (!oppActive.fainted()) score -= sweepPenalty(oppActive);
+    // The census also covers their healthiest revealed BENCH mon at 40%
+    // weight: 9 audited losses sat at eval > +100 while the sweeper that won
+    // the game was still benched and priced at nothing.
+    const SimMon* benchThreat = nullptr;
+    for (size_t i = 0; i < s.them.mons.size(); ++i) {
+        if (i == s.them.active || s.them.mons[i].fainted()) continue;
+        if (!benchThreat || s.them.mons[i].c.hpPercent > benchThreat->c.hpPercent) {
+            benchThreat = &s.them.mons[i];
         }
     }
+    if (benchThreat) score -= 0.4 * sweepPenalty(*benchThreat);
 
     // No-progress: our active can't out-damage the opposing active's per-turn
     // recovery and can't KO within 3 turns — the position is a stall loss in
@@ -760,6 +794,17 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         }
         const double recovery = oppHeals ? 50.0 : 6.0;  // heal move, else Leftovers pace
         if (ourBest < recovery && 3.0 * ourBest < oppActive.c.hpPercent) score -= 120;
+
+        // Free-setup penalty, post-boost only: once their active has visibly
+        // boosted AND our best expected hit is under a quarter of its current
+        // HP, every turn we stall donates another boost — switching out must
+        // beat shuffling in place. (The pre-boost anticipatory version fired
+        // on every passive matchup and was reverted.)
+        const auto& ob = oppActive.c.boosts;
+        if (ob.atk + ob.def + ob.spa + ob.spd + ob.spe > 0 &&
+            ourBest < 0.25 * oppActive.c.hpPercent) {
+            score -= 60;
+        }
     }
 
     // High-ladder tera discipline: "the first one to tera often loses" — being

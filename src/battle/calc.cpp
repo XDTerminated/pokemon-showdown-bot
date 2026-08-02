@@ -430,6 +430,15 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
         out.minDamage = std::min(out.minDamage, cap);
         out.maxDamage = std::min(out.maxDamage, cap);
     }
+    // Disguise: an intact Mimikyu blocks the first hit outright — it only
+    // loses 1/8 max HP busting the disguise (a "guaranteed KO" into fresh
+    // Mimikyu is anything but).
+    if (!defender.disguiseBusted && defender.species.rfind("Mimikyu", 0) == 0 &&
+        (defender.ability.empty() || defender.ability == "disguise")) {
+        const int bust = std::max(1, defender.stats.hp / 8);
+        out.minDamage = std::min(out.minDamage, bust);
+        out.maxDamage = std::min(out.maxDamage, bust);
+    }
     const double maxHp = std::max(1, defender.stats.hp);
     out.minPercent = out.minDamage * 100.0 / maxHp;
     out.maxPercent = out.maxDamage * 100.0 / maxHp;

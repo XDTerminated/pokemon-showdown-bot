@@ -144,6 +144,61 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- Revenge bonus is ADDITIVE: the opponent's Corviknight sits at 18%;
+    // Garchomp outspeeds it and Stone Edge covers its remaining HP, so its
+    // chip + speed + revenge stack must outrank Torkoal's bigger raw chip
+    // (Lava Plume ~55% scored higher under chip-only ranking, feeding the
+    // slow mon instead of just ending the threat). ---
+    {
+        const std::string frame =
+            ">battle-gen9randombattle-4\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Foe|Corviknight, L80|18/100\n"
+            "|move|p2a: Foe|Brave Bird|p1a: Us\n"
+            "|faint|p1a: Us\n";
+        const battle::BattleState state = makeState(frame);
+        battle::Request req;
+        req.forceSwitch = true;
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 0, true));
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"stoneedge"}, 100, false));
+        req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, false));
+        bot::SmartAgent agent(dex, 2);
+        for (int i = 0; i < 5; ++i) {  // switch picks randomize ties: try repeatedly
+            CHECK(agent.choose(req, state) == "switch 2");
+        }
+    }
+
+    // --- Scored sack: when EVERY candidate is doomed AND the opponent trips
+    // the sweep census (> 80), sack the lowest stake (HP + revenge + chip)
+    // instead of the best survival margin, and hard-preserve revenge killers.
+    // A +6 Ursaring at 25% HP kills all three on arrival; Mienshao (20%,
+    // outspeeds and CC covers 25%) revenges, so despite being the lowest-HP
+    // mon it must be preserved and Torkoal (lower stake than Slowbro) fed. ---
+    {
+        const std::string frame =
+            ">battle-gen9randombattle-5\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Ursaring, L84|100/100\n"
+            "|-boost|p2a: Foe|atk|6\n"
+            "|-damage|p2a: Foe|25/100\n"
+            "|move|p2a: Foe|Facade|p1a: Us\n"
+            "|faint|p1a: Us\n";
+        const battle::BattleState state = makeState(frame);
+        battle::Request req;
+        req.forceSwitch = true;
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, true));
+        req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 80, false));
+        req.team.push_back(makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
+        req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 40, false));
+        bot::SmartAgent agent(dex, 2);
+        for (int i = 0; i < 5; ++i) {  // the sack is a deterministic argmin
+            CHECK(agent.choose(req, state) == "switch 4");
+            CHECK(agent.lastDecision() == "switch-sack lowest stake vs sweeper");
+        }
+    }
+
     // --- predictSet: role.moves is the POOL the generator draws 4 from, so a
     // role only pins moves when its pool is exactly 4; any compatible role
     // with a bigger pool voids all certainty (regression: pool-wide pins made

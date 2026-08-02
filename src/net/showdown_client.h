@@ -5,12 +5,15 @@
 
 #include <ixwebsocket/IXWebSocket.h>
 
+#include "net/send_queue.h"
 #include "protocol/message.h"
 
 namespace net {
 
 // Thin wrapper around the websocket connection to a Showdown server.
 // Runs its own background thread; handlers are invoked from that thread.
+// Outbound messages go through a SendQueue that spaces them under the
+// server's untrusted-user throttle and prioritizes /choose payloads.
 class ShowdownClient {
 public:
     using MessageHandler = std::function<void(const protocol::Message&)>;
@@ -20,7 +23,7 @@ public:
     void setMessageHandler(MessageHandler handler) { onMessage_ = std::move(handler); }
 
     void connect();  // non-blocking; auto-reconnects on drop
-    void close();
+    void close();    // flushes the outbound queue first
 
     // Raw protocol send, e.g. "|/trn Name,0,assertion" or "room|/choose move 1".
     void sendRaw(const std::string& text);
@@ -32,6 +35,7 @@ public:
 private:
     ix::WebSocket ws_;
     MessageHandler onMessage_;
+    SendQueue sendQueue_;  // declared after ws_: it writes into the socket
 };
 
 }  // namespace net

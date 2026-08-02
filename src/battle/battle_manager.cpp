@@ -59,6 +59,7 @@ void BattleManager::onLoggedIn() {
 }
 
 void BattleManager::handleMessage(const protocol::Message& msg) {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (msg.room.rfind("battle-", 0) == 0) {
         handleBattleMessage(msg);
     } else if (msg.type == "updatesearch") {
@@ -116,8 +117,21 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
         std::cout << "[battle] Started: " << msg.room << "\n";
         client_.sendRoom(msg.room, "/timer on");  // don't let a stalling opponent hang us
     } else if (msg.type == "request") {
+        // A new request supersedes whatever we chose for the previous one.
+        state.pendingChoice.clear();
+        state.pendingChoiceRqid = -1;
         const std::string json = protocol::joinArgs(msg.args);
         if (!json.empty()) handleRequest(msg.room, json);
+    } else if (msg.type == "raw") {
+        // The throttle notice is the only trace of a silently-dropped message;
+        // if a choice is outstanding, it was very likely the victim.
+        if (msg.raw.find("message-throttle-notice") != std::string::npos &&
+            !state.pendingChoice.empty()) {
+            std::cerr << "[battle] " << msg.room
+                      << ": server throttle dropped our choice; resending\n";
+            state.pendingChoiceSent = std::chrono::steady_clock::now();
+            client_.sendRoom(msg.room, state.pendingChoice);
+        }
     } else if (msg.type == "error") {
         // |error| is the generic command-failure channel. Only fall back to
         // "default" for genuine choice rejections — a default sent after an
@@ -128,7 +142,10 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
                                  err.rfind("[Unavailable choice]", 0) == 0;
         if (choiceError && state.rqid > 0 && state.defaultedRqid != state.rqid) {
             state.defaultedRqid = state.rqid;
-            client_.sendRoom(msg.room, "/choose default|" + std::to_string(state.rqid));
+            state.pendingChoice = "/choose default|" + std::to_string(state.rqid);
+            state.pendingChoiceRqid = state.rqid;
+            state.pendingChoiceSent = std::chrono::steady_clock::now();
+            client_.sendRoom(msg.room, state.pendingChoice);
         }
     } else if (msg.type == "deinit") {
         // Room closed under us without a result (kick, expiry). Don't count it
@@ -147,7 +164,27 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
     } else if (msg.type == "tie") {
         battleFinished(msg.room, "TIED");
     } else if (msg.type == "turn") {
+        // The turn advanced: our previous choice was consumed.
+        state.pendingChoice.clear();
+        state.pendingChoiceRqid = -1;
         std::cout << "[battle] " << msg.room << ": turn " << protocol::joinArgs(msg.args) << "\n";
+    }
+}
+
+// Choice watchdog: the server throttle can eat a /choose without an |error|
+// (5 of 32 audited losses timed out that way). If a choice has been
+// outstanding for 15s with no |request|/|turn| movement, send it again —
+// a duplicate of an accepted choice is rejected harmlessly.
+void BattleManager::tick() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto now = std::chrono::steady_clock::now();
+    for (auto& [room, state] : battles_) {
+        if (state.over || state.pendingChoice.empty()) continue;
+        if (now - state.pendingChoiceSent < std::chrono::seconds(15)) continue;
+        std::cerr << "[battle] " << room << ": choice unanswered for 15s; resending "
+                  << state.pendingChoice << "\n";
+        state.pendingChoiceSent = now;
+        client_.sendRoom(room, state.pendingChoice);
     }
 }
 
@@ -252,7 +289,10 @@ void BattleManager::handleRequest(const std::string& room, const std::string& js
         std::cout << "[decide] " << room << ": " << choice << " ("
                   << agentFor(room).lastDecision() << ")\n";
     }
-    client_.sendRoom(room, "/choose " + choice + "|" + std::to_string(parsed->rqid));
+    state.pendingChoice = "/choose " + choice + "|" + std::to_string(parsed->rqid);
+    state.pendingChoiceRqid = parsed->rqid;
+    state.pendingChoiceSent = std::chrono::steady_clock::now();
+    client_.sendRoom(room, state.pendingChoice);
 }
 
 void BattleManager::handleChallenges(const std::string& json) {

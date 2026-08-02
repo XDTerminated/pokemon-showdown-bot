@@ -1,5 +1,6 @@
 // Sanity checks for the maximin turn-simulator search.
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <string>
 
@@ -145,27 +146,86 @@ int main(int argc, char** argv) {
         const double noFlag = evaluate(s, dex);
         s.them.mons[0].bodyPressThreat = true;
         const double withFlag = evaluate(s, dex);
-        CHECK(withFlag <= noFlag - 200);  // +4 Body Press OHKOs/2HKOs the team
+        CHECK(withFlag <= noFlag - 100);  // +4 Body Press: census near its 130 cap
     }
 
-    // --- Sweep projection: the boosted-sweeper penalty grows with each of our
-    // mons its best hit OHKOs (a +2/+2/+2 sweeper was priced at half a mon
-    // and swept five at rising eval). ---
+    // --- Sweep census: continuous (fires at ZERO boosts on an unboosted
+    // team-wide OHKO threat — the old offStages gate priced it at nothing),
+    // boost-scaled from 30% up to full, capped at 130, +1 Spe counts as
+    // boosted (the old /2 rounded it to zero), and the opponent's healthiest
+    // BENCH mon is priced at 40% weight (9 losses had eval > +100 with the
+    // sweeper still benched). The "harmless" twin (same state, threat's moves
+    // cleared) isolates the census from every other eval term. ---
     {
-        SimMon sweeper = makeMon(dex, "Garchomp", 80, {"earthquake"});
-        sweeper.c.boosts.atk = 2;
-        SimState a;  // one boosted-OHKO victim (Pikachu is 2x weak and frail)
-        a.them.mons.push_back(sweeper);
-        a.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
-        SimState b = a;  // two victims
-        b.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
-        SimState a0 = a, b0 = b;  // same states, no boosts
-        a0.them.mons[0].c.boosts.reset();
-        b0.them.mons[0].c.boosts.reset();
-        const double penA = evaluate(a0, dex) - evaluate(a, dex);
-        const double penB = evaluate(b0, dex) - evaluate(b, dex);
-        CHECK(penA >= 90);            // at least one OHKO priced
-        CHECK(penB - penA >= 89);     // grows per OHKO'd mon
+        SimState s;  // three OHKO victims of an unboosted Garchomp
+        for (int i = 0; i < 3; ++i) {
+            s.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
+        }
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimState harmless = s;
+        harmless.them.mons[0].moves.clear();
+        const double pen = evaluate(harmless, dex) - evaluate(s, dex);
+        CHECK(pen >= 60);   // fires unboosted: 3 OHKO stakes at the 0.30 floor
+        CHECK(pen <= 130);  // never past the cap
+
+        // +2 Atk: same victims, scaled up to the cap.
+        SimState boosted = s;
+        boosted.them.mons[0].c.boosts.atk = 2;
+        SimState boostedHarmless = boosted;
+        boostedHarmless.them.mons[0].moves.clear();
+        const double penBoosted =
+            evaluate(boostedHarmless, dex) - evaluate(boosted, dex);
+        CHECK(penBoosted > pen);
+        CHECK(penBoosted <= 130);
+
+        // +1 Spe alone counts as at least one stage (integer-division regression).
+        SimState fast = s;
+        fast.them.mons[0].c.boosts.spe = 1;
+        SimState fastHarmless = fast;
+        fastHarmless.them.mons[0].moves.clear();
+        const double penFast = evaluate(fastHarmless, dex) - evaluate(fast, dex);
+        CHECK(penFast >= pen * 1.4);
+
+        // Benched sweeper behind a passive active: 40% of its census applies.
+        SimState benched;
+        for (int i = 0; i < 3; ++i) {
+            benched.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
+        }
+        benched.them.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        benched.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimState benchedHarmless = benched;
+        benchedHarmless.them.mons[1].moves.clear();
+        const double penBench =
+            evaluate(benchedHarmless, dex) - evaluate(benched, dex);
+        CHECK(penBench >= 25);  // 0.4 * the unboosted census
+        CHECK(penBench <= 60);
+    }
+
+    // --- Free-setup penalty is post-boost only: -60 once the opponent's
+    // active has boosted AND our best expected hit is under 25% of its
+    // current HP; no anticipatory fee at zero boosts (that version fired on
+    // every passive matchup and was reverted). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));  // can't scratch
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"swordsdance", "earthquake"}));
+
+        // Zero boosts: carrying Swords Dance changes nothing by itself.
+        SimState noSd = s;
+        noSd.them.mons[0].moves = {"earthquake"};
+        CHECK(std::abs(evaluate(s, dex) - evaluate(noSd, dex)) < 10);
+
+        // Post-boost: the eval drop for us (vs the same boost with an active
+        // that CAN scratch them) must include the -60 fee.
+        SimState boosted = s;
+        boosted.them.mons[0].c.boosts.atk = 1;
+        const double helplessDelta = evaluate(s, dex) - evaluate(boosted, dex);
+        SimState armed = s;
+        armed.us.mons[0] = makeMon(dex, "Greninja", 80, {"icebeam"});  // 4x: > 25%
+        SimState armedBoosted = armed;
+        armedBoosted.them.mons[0].c.boosts.atk = 1;
+        const double armedDelta = evaluate(armed, dex) - evaluate(armedBoosted, dex);
+        CHECK(helplessDelta - armedDelta >= 50);  // the fee fired only when helpless
     }
 
     // --- Toxic ramp: 6.25% x turns served (turn 3 = 18.75%), reset by
@@ -290,6 +350,42 @@ int main(int argc, char** argv) {
         const SimState after = simulateTurn(s, {Action::Move, "earthquake", 0, false},
                                             {Action::Move, "", 0, false}, dex);
         CHECK(after.us.mons[0].c.hpPercent == 90);
+    }
+
+    // --- Disguise: an intact Mimikyu absorbs the first hit (only the 1/8
+    // bust lands); the sim marks it busted so the second hit is full. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimMon mimikyu = makeMon(dex, "Mimikyu", 80, {"playrough"});
+        mimikyu.c.species = "Mimikyu";
+        s.them.mons.push_back(mimikyu);
+        const Action noop{Action::Move, "", 0, false};
+        const Action eq{Action::Move, "earthquake", 0, false};
+        const SimState t1 = simulateTurn(s, eq, noop, dex);
+        CHECK(t1.them.mons[0].c.hpPercent >= 85);  // ~12.5% bust, not the real hit
+        CHECK(t1.them.mons[0].c.disguiseBusted);
+        const SimState t2 = simulateTurn(t1, eq, noop, dex);
+        CHECK(t1.them.mons[0].c.hpPercent - t2.them.mons[0].c.hpPercent >= 30);
+    }
+
+    // --- Sticky Web: grounded switch-ins arrive at -1 Spe; Flying-types and
+    // Heavy-Duty Boots don't care. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        s.us.mons.push_back(makeMon(dex, "Azumarill", 80, {"playrough"}));    // grounded
+        s.us.mons.push_back(makeMon(dex, "Corviknight", 80, {"bravebird"}));  // Flying
+        s.us.cond.stickyWeb = true;
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        const Action noop{Action::Move, "", 0, false};
+        SimState after = simulateTurn(s, {Action::Switch, "", 1, false}, noop, dex);
+        CHECK(after.us.mons[1].c.boosts.spe == -1);
+        after = simulateTurn(s, {Action::Switch, "", 2, false}, noop, dex);
+        CHECK(after.us.mons[2].c.boosts.spe == 0);
+        s.us.mons[1].c.item = "heavydutyboots";
+        after = simulateTurn(s, {Action::Switch, "", 1, false}, noop, dex);
+        CHECK(after.us.mons[1].c.boosts.spe == 0);
     }
 
     // --- Powder immunity: Spore-class moves are wasted on Grass-types,

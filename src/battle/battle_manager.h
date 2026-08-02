@@ -1,7 +1,9 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <map>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
@@ -30,6 +32,10 @@ public:
 
     void onLoggedIn();  // called once per login: start searching or challenging
     void handleMessage(const protocol::Message& msg);
+    // Called from the main loop (~200ms): resends a /choose the server has
+    // neither answered with a |request|/|turn| nor rejected within 15s — the
+    // throttle can silently discard choices, which stalls the battle timer out.
+    void tick();
 
     // Finished the configured number of battles AND nothing is still live —
     // never shut down mid-game, it forfeits for a real opponent.
@@ -43,6 +49,13 @@ private:
         bool started = false;    // saw |init| (guards double-count on reconnect re-join)
         bool over = false;
         BattleState state;       // everything observed about this battle
+
+        // Last "/choose ...|rqid" sent and still unanswered. Cleared by the
+        // next |request| or |turn|; resent by tick() after 15s and immediately
+        // on a |raw| message-throttle-notice (the server ate the original).
+        std::string pendingChoice;
+        int pendingChoiceRqid = -1;
+        std::chrono::steady_clock::time_point pendingChoiceSent{};
 
         // Turn-order observation for Choice Scarf inference.
         double ourEffSpeed = 0;      // our active's effective speed (from the request)
@@ -62,6 +75,10 @@ private:
     void handleChallenges(const std::string& json);
     void battleFinished(const std::string& room, const std::string& resultLine);
     void queueNext();  // start the next battle if we still owe some
+
+    // handleMessage runs on the websocket thread, tick() on the main loop:
+    // both walk battles_, so they serialize on this.
+    std::mutex mutex_;
 
     net::ShowdownClient& client_;
     std::string userId_;

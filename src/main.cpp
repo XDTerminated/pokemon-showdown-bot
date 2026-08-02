@@ -108,6 +108,7 @@ int main(int argc, char** argv) {
 
     while (g_running && !battles.done()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        battles.tick();  // choice watchdog: resend a throttled-away /choose
         // Graceful stop: once stop.grind exists and all battles have finished,
         // exit without abandoning anyone mid-game.
         if (battles.idle() && std::ifstream("stop.grind").good()) {

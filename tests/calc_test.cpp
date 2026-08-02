@@ -110,6 +110,19 @@ int main(int argc, char** argv) {
     auto immune = battle::calc::estimateDamage(garchomp, corviknight, *earthquake, dex);
     CHECK(immune.maxDamage == 0);
 
+    // Disguise: an intact Mimikyu only loses the 1/8 bust to the first hit;
+    // once busted the same move deals full damage.
+    Combatant mimikyu = makeMon(dex, "Mimikyu", 80);
+    mimikyu.species = "Mimikyu";
+    auto disguised = battle::calc::estimateDamage(garchomp, mimikyu, *earthquake, dex);
+    CHECK(disguised.minDamage == mimikyu.stats.hp / 8);
+    CHECK(disguised.maxDamage == mimikyu.stats.hp / 8);
+    CHECK(!disguised.guaranteedKO(100));
+    Combatant bustedMimikyu = mimikyu;
+    bustedMimikyu.disguiseBusted = true;
+    auto fullHit = battle::calc::estimateDamage(garchomp, bustedMimikyu, *earthquake, dex);
+    CHECK(fullHit.minDamage > disguised.maxDamage);
+
     // Tera defender: EQ vs Heatran tera'd to Grass is 0.5x, not 4x.
     Combatant teraHeatran = heatran;
     teraHeatran.teraType = "Grass";

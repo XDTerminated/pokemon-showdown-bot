@@ -71,6 +71,18 @@ private:
     // Expected % (of target max HP) of the best accuracy-weighted attack from `slot`.
     double bestAttackFrom(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
                           const battle::BattleState& state) const;
+    // Revenge-kill capability of `slot` vs the opponent's active: +60 when it
+    // outspeeds and its best expected attack covers their current HP, +45 when
+    // a priority damaging move does. ADDED to the normal switch score (chip +
+    // speed), never replacing it.
+    int revengeBonus(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
+                     const battle::BattleState& state) const;
+    // Agent-side mirror of the evaluator's sweep census: OHKO/2HKO stakes over
+    // our living mons, boost-scaled and capped at 130. The single definition
+    // of "sweeper" for the all-doomed scored-sack branches (> 80 fires them).
+    double sweepPenalty(const battle::ObservedPokemon& opp,
+                        const std::vector<battle::TeamSlot>& team,
+                        const battle::BattleState& state) const;
     double hazardEntryCost(const battle::TeamSlot& slot,
                            const battle::BattleState& state) const;
     std::string pickSwitch(const battle::Request& req, const battle::BattleState& state);

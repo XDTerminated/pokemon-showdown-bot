@@ -22,6 +22,7 @@ add_executable(showdown-bot
     src/bot/smart_agent.cpp
     src/data/dex.cpp
     src/net/login.cpp
+    src/net/send_queue.cpp
     src/net/showdown_client.cpp
     src/protocol/message.cpp
     src/util/config.cpp
@@ -123,6 +124,16 @@ endif()
 add_test(NAME agent-test
          COMMAND agent-test
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(send-queue-test
+    tests/send_queue_test.cpp
+    src/net/send_queue.cpp
+)
+target_include_directories(send-queue-test PRIVATE src)
+if(MINGW)
+    target_link_options(send-queue-test PRIVATE -static)
+endif()
+add_test(NAME send-queue-test COMMAND send-queue-test)
 
 add_executable(mcts-test
     tests/mcts_test.cpp

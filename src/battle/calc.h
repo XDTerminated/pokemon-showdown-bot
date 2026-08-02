@@ -32,6 +32,9 @@ struct Combatant {
     std::string item;                // item id, "" if none/unknown
     bool nfe = false;                // Eviolite eligibility
     double weightKg = 0;             // species weight (Grass Knot / Heavy Slam classes)
+    // Mimikyu only: Disguise already broken. While intact, the first hit only
+    // busts the disguise (1/8 max HP); the sim flips this after the first hit.
+    bool disguiseBusted = false;
 };
 
 struct DamageContext {
