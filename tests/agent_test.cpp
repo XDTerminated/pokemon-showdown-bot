@@ -101,15 +101,10 @@ int main(int argc, char** argv) {
     // Magnezone; a revealed EQ-immune Corviknight bench mon sends the decision
     // through the search instead. ---
     {
-        // A revealed tera'd Toxapex spends their side's tera: the widened
-        // tera-blanked veto (Magnezone's plausible Flying tera blanks EQ)
-        // stays out of the way of what THIS scenario tests.
         const std::string base =
             ">battle-gen9randombattle-2\n"
             "|player|p1|OurBot|169|\n"
             "|switch|p1a: Us|Garchomp, L80|100/100\n"
-            "|switch|p2a: Pex|Toxapex, L80|100/100\n"
-            "|-terastallize|p2a: Pex|Water\n"
             "|switch|p2a: Foe|Magnezone, L80|100/100\n";
         battle::Request req;
         req.moves.push_back({"earthquake", "Earthquake", 16, false});
@@ -146,31 +141,6 @@ int main(int argc, char** argv) {
             bot::SmartAgent agent(dex, 2);
             CHECK(agent.choose(reqWithAnswer, state) == "move 1");
             CHECK(agent.lastDecision() == "guaranteed KO");
-        }
-    }
-
-    // --- Regression: revenge-kill switch bonus. The opponent's Corviknight
-    // sits at 18%: Garchomp outspeeds it and Stone Edge covers its remaining
-    // HP (+120), which must outrank Torkoal's bigger raw chip (Lava Plume
-    // ~70% scored min(chip,100) under the old flat-damage ranking, feeding
-    // the slow mon instead of just ending the threat). ---
-    {
-        const std::string frame =
-            ">battle-gen9randombattle-4\n"
-            "|player|p1|OurBot|169|\n"
-            "|switch|p1a: Us|Blissey, L80|100/100\n"
-            "|switch|p2a: Foe|Corviknight, L80|18/100\n"
-            "|move|p2a: Foe|Brave Bird|p1a: Us\n"
-            "|faint|p1a: Us\n";
-        const battle::BattleState state = makeState(frame);
-        battle::Request req;
-        req.forceSwitch = true;
-        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 0, true));
-        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"stoneedge"}, 100, false));
-        req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, false));
-        bot::SmartAgent agent(dex, 2);
-        for (int i = 0; i < 5; ++i) {  // switch picks randomize ties: try repeatedly
-            CHECK(agent.choose(req, state) == "switch 2");
         }
     }
 

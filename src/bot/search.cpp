@@ -397,12 +397,7 @@ double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex
     if (a.kind == Action::Switch) return 20;  // keep switches competitive but not dominant
     const data::MoveData* m = dex.move(a.moveId);
     if (!m) return 0;
-    if (m->category == data::MoveCategory::Status) {
-        // Opponent setup must survive depth pruning: a flat 25 let Swords
-        // Dance rows get culled, so deeper plies never saw the sweep coming.
-        if (!ours && m->selfBoostSum > 0) return 45;
-        return 25;
-    }
+    if (m->category == data::MoveCategory::Status) return 25;
     DamageContext ctx;
     ctx.weather = s.weather;
     ctx.terrain = s.terrain;
@@ -713,14 +708,11 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         return best;
     };
 
-    // Sweep projection: the opposing active is priced by what it DOES — how
-    // many of our living mons its best hit OHKOs or 2HKOs — instead of a flat
-    // stage fee (the old -70/stage priced a +2/+2/+2 Shell Smasher at half a
-    // mon; its 140-BP Stored Power swept five). The census runs regardless of
-    // boosts (an unboosted wallbreaker that OHKOs the whole team is still a
-    // sweep in progress) but only fires on 3+ victims; boosts scale the fee.
-    // Body Press counts Def stages via the role-union threat flag; any
-    // positive Speed counts at least +1 (the old /2 rounded +1 Spe to zero).
+    // Sweep projection: a boosted opposing active is priced by what it DOES —
+    // how many of our living mons its best (boosted) hit OHKOs or 2HKOs —
+    // instead of a flat stage fee (the old -70/stage priced a +2/+2/+2 Shell
+    // Smasher at half a mon; its 140-BP Stored Power swept five). Body Press
+    // counts Def stages via the role-union threat flag; Speed counts halfway.
     const auto& oppActive = s.them.mons[s.them.active];
     if (!oppActive.fainted()) {
         int offStages = std::max(oppActive.c.boosts.atk, oppActive.c.boosts.spa);
@@ -729,34 +721,26 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             if (mid == "bodypress") bodyPress = true;
         }
         if (bodyPress) offStages = std::max(offStages, oppActive.c.boosts.def);
-        if (oppActive.c.boosts.spe > 0) {
-            offStages += std::max(1, oppActive.c.boosts.spe / 2);
-        }
-        std::vector<std::string> moves = oppActive.moves;
-        if (bodyPress &&
-            std::find(moves.begin(), moves.end(), "bodypress") == moves.end()) {
-            moves.push_back("bodypress");  // union threat, not in the sampled set
-        }
-        double penalty = 0;
-        int victims = 0;
-        for (const auto& mon : s.us.mons) {
-            if (mon.fainted()) continue;
-            const double dmg = bestMoveDamage(oppActive, mon, moves, &s.us.cond);
-            // Cap each victim's fear at its remaining stake (alive bonus +
-            // HP): a 90-point OHKO fee on a 20%-HP mon would exceed what
-            // the mon is worth, rewarding the search for SACKING it to
-            // shrink the penalty.
-            const double stake = kAlive + std::max(0, mon.c.hpPercent);
-            if (dmg >= mon.c.hpPercent) {
-                penalty += std::min(90.0, stake);
-                ++victims;
-            } else if (2 * dmg >= mon.c.hpPercent) {
-                penalty += std::min(40.0, stake);
-                ++victims;
+        offStages += std::max(0, oppActive.c.boosts.spe) / 2;
+        if (offStages >= 1) {
+            std::vector<std::string> moves = oppActive.moves;
+            if (bodyPress &&
+                std::find(moves.begin(), moves.end(), "bodypress") == moves.end()) {
+                moves.push_back("bodypress");  // union threat, not in the sampled set
             }
-        }
-        if (victims >= 3) {
-            score -= std::min(500.0, penalty * (offStages >= 1 ? 1.0 : 0.5));
+            double penalty = 0;
+            for (const auto& mon : s.us.mons) {
+                if (mon.fainted()) continue;
+                const double dmg = bestMoveDamage(oppActive, mon, moves, &s.us.cond);
+                // Cap each victim's fear at its remaining stake (alive bonus +
+                // HP): a 90-point OHKO fee on a 20%-HP mon would exceed what
+                // the mon is worth, rewarding the search for SACKING it to
+                // shrink the penalty.
+                const double stake = kAlive + std::max(0, mon.c.hpPercent);
+                if (dmg >= mon.c.hpPercent) penalty += std::min(90.0, stake);
+                else if (2 * dmg >= mon.c.hpPercent) penalty += std::min(40.0, stake);
+            }
+            score -= std::min(500.0, penalty);
         }
     }
 
@@ -776,32 +760,6 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         }
         const double recovery = oppHeals ? 50.0 : 6.0;  // heal move, else Leftovers pace
         if (ourBest < recovery && 3.0 * ourBest < oppActive.c.hpPercent) score -= 120;
-
-        // Anticipatory free-setup penalty: a setup carrier we can barely
-        // scratch (best expected hit under a quarter of its current HP) and
-        // can't possibly KO gets free boost turns — price the gift BEFORE the
-        // boosts appear, so switching out wins over donating the turn.
-        bool oppSetup = oppActive.setupThreat;
-        for (const auto& mid : oppActive.moves) {
-            const data::MoveData* md = dex.move(mid);
-            if (md && md->selfBoostSum > 0) oppSetup = true;
-        }
-        if (oppSetup && ourBest < 0.25 * oppActive.c.hpPercent) {
-            double bestMax = 0;  // best-case roll: do we threaten the KO at all?
-            for (const auto& mid : ourActive.moves) {
-                const data::MoveData* md = dex.move(mid);
-                if (!md || md->category == data::MoveCategory::Status) continue;
-                DamageContext ctx;
-                ctx.weather = s.weather;
-                ctx.terrain = s.terrain;
-                ctx.defenderSide = &s.them.cond;
-                bestMax = std::max(
-                    bestMax, battle::calc::estimateDamage(ourActive.c, oppActive.c, *md,
-                                                          dex, ctx)
-                                 .maxPercent);
-            }
-            if (bestMax < oppActive.c.hpPercent) score -= 60;
-        }
     }
 
     // High-ladder tera discipline: "the first one to tera often loses" — being
