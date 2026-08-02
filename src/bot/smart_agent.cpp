@@ -254,7 +254,11 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
 
         if (opp) {
             const Threat threat = opponentThreat(*opp, slot, state);
-            if (threat.maxPercent < hpPct - hazardCost) score += 100;  // survives worst hit
+            if (threat.maxPercent < hpPct - hazardCost) {
+                score += 100;  // survives the worst hit
+            } else {
+                score -= 150;  // hard-avoid feeding a mon that dies on arrival
+            }
             score += std::min(bestAttackFrom(slot, *opp, state), 100.0);
 
             const battle::PredictedSet predicted = battle::predictSet(*opp, dex_);
@@ -386,7 +390,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         const MoveEval* bestKO = nullptr;
         for (const auto& e : evals) {
             if (e.option->id == "suckerpunch") continue;  // conditional: never "guaranteed"
-            if (!e.damage.guaranteedKO(oppHp)) continue;
+            if (!e.damage.guaranteedKO(oppHp) || e.damage.maxDamage <= 0) continue;
+            if (e.data->accuracyFraction() < 0.95) continue;  // a miss = a dead mon
+            if (e.data->recoilFraction > 0 && ourHp < 40) continue;  // recoil suicide
             if (!bestKO || e.data->accuracyFraction() > bestKO->data->accuracyFraction()) {
                 bestKO = &e;
             }

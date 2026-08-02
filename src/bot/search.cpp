@@ -355,6 +355,11 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
         return !target.c.status.empty() || statusImmune(target, m->inflictsStatus);
     }
     if (m->selfBoostSum > 0) {
+        // Offensive boosts are wasted against an Unaware wall.
+        if (target.c.ability == "unaware" &&
+            (m->selfBoostAtk > 0 || m->selfBoostSpa > 0) && m->selfBoostSpe <= 0) {
+            return true;
+        }
         const auto& b = user.c.boosts;
         const bool maxed = (m->selfBoostAtk <= 0 || b.atk >= 6) &&
                            (m->selfBoostSpa <= 0 || b.spa >= 6) &&
@@ -499,9 +504,12 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth) {
         }
         return false;
     };
-    if (!alive(s.us)) return -10000 - 100.0 * depth + evaluate(s, dex);
+    // Capped at +-2500 (not +-10000): simulated "wins" rest on predicted sets
+    // and expected rolls, so saturation just destroys move discrimination
+    // (a claimed forced win preceded 5 real losses last session).
+    if (!alive(s.us)) return -2500 - 25.0 * depth + evaluate(s, dex);
     if (!alive(s.them) && s.them.hiddenCount == 0) {
-        return 10000 + 100.0 * depth + evaluate(s, dex);
+        return 2500 + 25.0 * depth + evaluate(s, dex);
     }
     return maximin(s, dex, depth, false).value;
 }
@@ -510,6 +518,12 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth) {
 
 double evaluate(const SimState& s, const data::Dex& dex) {
     double score = sideScore(s.us, dex) - sideScore(s.them, dex);
+    // Fear boosted opposing sweepers beyond the symmetric boost value: 62% of
+    // losses were one mon killing 3+ of ours after getting to +2 unopposed.
+    const auto& oppActive = s.them.mons[s.them.active];
+    const int offStages =
+        std::max(oppActive.c.boosts.atk, oppActive.c.boosts.spa);
+    if (!oppActive.fainted() && offStages >= 2) score -= 25.0 * (offStages - 1);
     // High-ladder tera discipline: "the first one to tera often loses" — being
     // the only side to have spent tera is worth a bit extra beyond USED_TERA.
     if (s.us.teraUsed && !s.them.teraUsed) score -= 15;

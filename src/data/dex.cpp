@@ -202,7 +202,15 @@ Dex Dex::load(const std::string& dataDir) {
 }
 
 const Species* Dex::species(const std::string& nameOrId) const {
-    auto it = species_.find(util::toId(nameOrId));
+    const std::string id = util::toId(nameOrId);
+    auto it = species_.find(id);
+    // Cosmetic formes (miniorgreen, gastrodoneast...) ship without types in the
+    // client dex; fall back to the longest base-species prefix that has them.
+    if (it != species_.end() && !it->second.types.empty()) return &it->second;
+    for (size_t len = id.size() - 1; len >= 4; --len) {
+        auto base = species_.find(id.substr(0, len));
+        if (base != species_.end() && !base->second.types.empty()) return &base->second;
+    }
     return it == species_.end() ? nullptr : &it->second;
 }
 
@@ -212,8 +220,14 @@ const MoveData* Dex::move(const std::string& nameOrId) const {
 }
 
 const RandbatsSet* Dex::randbats(const std::string& nameOrId) const {
-    auto it = randbats_.find(util::toId(nameOrId));
-    return it == randbats_.end() ? nullptr : &it->second;
+    const std::string id = util::toId(nameOrId);
+    auto it = randbats_.find(id);
+    if (it != randbats_.end()) return &it->second;
+    for (size_t len = id.size() - 1; len >= 4; --len) {  // forme -> base species
+        auto base = randbats_.find(id.substr(0, len));
+        if (base != randbats_.end()) return &base->second;
+    }
+    return nullptr;
 }
 
 const ItemData* Dex::item(const std::string& nameOrId) const {
