@@ -150,12 +150,14 @@ int main(int argc, char** argv) {
     }
 
     // --- Sweep census: continuous (fires at ZERO boosts on an unboosted
-    // team-wide OHKO threat — the old offStages gate priced it at nothing),
-    // boost-scaled from 30% up to full, soft-saturated (200*raw/(raw+200))
-    // instead of hard-capped so +2..+6 keep differentiating, +1 Spe counts as
-    // boosted (the old /2 rounded it to zero), and BENCH mons are priced at
-    // 0.15 weight by their computed fee. The "harmless" twin (same state,
-    // threat's moves cleared) isolates the census from every other eval term. ---
+    // team-wide OHKO threat), charged against REAL MATERIAL — an OHKO fees
+    // each victim's full stake (30 + HP), a 2HKO 45% of it — with NO cap and
+    // NO soft-saturation (the 200*raw/(raw+200) form made fees WEAKER than
+    // the old cap below raw 340). Boosts scale from the raised 0.45 floor
+    // (43% of audited sweeps were unboosted) up to full; +1 Spe counts as
+    // boosted; BENCH mons are priced at 0.15 weight by their computed fee.
+    // The "harmless" twin (same state, threat's moves cleared) isolates the
+    // census from every other eval term. ---
     {
         SimState s;  // three OHKO victims of an unboosted Garchomp
         for (int i = 0; i < 3; ++i) {
@@ -165,9 +167,11 @@ int main(int argc, char** argv) {
         SimState harmless = s;
         harmless.them.mons[0].moves.clear();
         const double pen = evaluate(harmless, dex) - evaluate(s, dex);
-        CHECK(pen >= 45);   // fires unboosted: 3 OHKO stakes at the 0.30 floor
-        CHECK(pen <= 130);
-        // +2 Atk: same victims, scaled up.
+        // Unboosted team-wide OHKO threat prices near the team stake: 3 full
+        // stakes of 130 at the 0.45 floor = 175.5.
+        CHECK(pen >= 150);
+        CHECK(pen <= 200);
+        // +2 Atk: same victims, scaled up (0.75 of the 390 team stake).
         SimState boosted = s;
         boosted.them.mons[0].c.boosts.atk = 2;
         SimState boostedHarmless = boosted;
@@ -175,9 +179,8 @@ int main(int argc, char** argv) {
         const double penBoosted =
             evaluate(boostedHarmless, dex) - evaluate(boosted, dex);
         CHECK(penBoosted > pen);
-        CHECK(penBoosted <= 200);  // soft saturation: asymptote, not a wall
-        // Soft saturation keeps differentiating where the old 130 cap clipped:
-        // +6 must still price above +2.
+        CHECK(penBoosted <= 330);
+        // No cap: +6 must still price above +2 (full team stake, 390).
         SimState maxed = s;
         maxed.them.mons[0].c.boosts.atk = 6;
         SimState maxedHarmless = maxed;
@@ -204,8 +207,8 @@ int main(int argc, char** argv) {
         benchedHarmless.them.mons[1].moves.clear();
         const double penBench =
             evaluate(benchedHarmless, dex) - evaluate(benched, dex);
-        CHECK(penBench >= 4);   // 0.15 * the unboosted census
-        CHECK(penBench <= 25);
+        CHECK(penBench >= 15);  // 0.15 * the unboosted census (~26)
+        CHECK(penBench <= 45);
     }
 
     // --- Census mirror symmetry: on a turn-1-like state with identical
@@ -555,6 +558,52 @@ int main(int argc, char** argv) {
         CHECK(hasRest(filtered(s)));   // no setup move anywhere: fine
         s.them.mons[0].setupThreat = true;  // union has setup even if this set doesn't
         CHECK(!hasRest(filtered(s)));
+    }
+
+    // --- Turn-loss modeling: a statused attacker's expected damage is
+    // act-chance-scaled (slp 0.45, frz 0.20, par 0.75), and a sleeping mon's
+    // status click fizzles — 122 phantom sim turns audited in one session. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "swordsdance"}));
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"haze"}));
+        const Action eq{Action::Move, "earthquake", 0, false};
+        const Action noop{Action::Move, "", 0, false};
+        const double awake =
+            100 - simulateTurn(s, eq, noop, dex).them.mons[0].c.hpPercent;
+        CHECK(awake > 10);  // sanity: the hit actually lands
+        SimState asleep = s;
+        asleep.us.mons[0].c.status = "slp";
+        const double slept =
+            100 - simulateTurn(asleep, eq, noop, dex).them.mons[0].c.hpPercent;
+        CHECK(slept > 0.30 * awake && slept < 0.60 * awake);  // ~0.45x
+        SimState frozen = s;
+        frozen.us.mons[0].c.status = "frz";
+        const double froze =
+            100 - simulateTurn(frozen, eq, noop, dex).them.mons[0].c.hpPercent;
+        CHECK(froze < 0.35 * awake);  // ~0.20x
+        // Sleeping Swords Dance: the boost mostly doesn't happen — gated out.
+        const Action sd{Action::Move, "swordsdance", 0, false};
+        CHECK(simulateTurn(asleep, sd, noop, dex).us.mons[0].c.boosts.atk == 0);
+        CHECK(simulateTurn(s, sd, noop, dex).us.mons[0].c.boosts.atk == 2);
+    }
+
+    // --- Setup denial: holding a live Taunt/Encore/phaze/status answer vs a
+    // setup-threat opponent is worth +25 in the eval; no bonus without the
+    // setup threat. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"swordsdance", "earthquake"}));
+        SimState armed = s;
+        armed.us.mons[0].moves = {"seismictoss", "willowisp"};
+        const double delta = evaluate(armed, dex) - evaluate(s, dex);
+        CHECK(delta >= 20 && delta <= 30);
+        SimState passive = s;
+        passive.them.mons[0].moves = {"earthquake"};  // no setup threat
+        SimState passiveArmed = passive;
+        passiveArmed.us.mons[0].moves = {"seismictoss", "willowisp"};
+        CHECK(std::abs(evaluate(passiveArmed, dex) - evaluate(passive, dex)) < 1.0);
     }
 
     // --- Regression: confused attackers pay the expected self-hit in the sim

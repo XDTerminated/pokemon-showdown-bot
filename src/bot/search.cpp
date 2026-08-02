@@ -137,6 +137,19 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     if (!move || attacker.fainted() || defender.fainted()) return false;
     attacker.lastMove = moveId;
 
+    // Turn-loss modeling: a statused attacker only acts part of the time —
+    // slp 0.45 (0.65 with Early Bird), frz 0.20, par 0.75. Damage and side
+    // effects are EV-scaled by the act chance; 122 phantom sim turns were
+    // audited in one session (a Smeargle reached +4 during "our" sleep turns).
+    double actChance = 1.0;
+    if (attacker.c.status == "slp") {
+        actChance = attacker.c.ability == "earlybird" ? 0.65 : 0.45;
+    } else if (attacker.c.status == "frz") {
+        actChance = 0.20;
+    } else if (attacker.c.status == "par") {
+        actChance = 0.75;
+    }
+
     // Confusion as expected value (no RNG): 33% of turns are a 40-BP typeless
     // self-hit with the user's own (boosted) Atk into its own Def.
     if (attacker.confused) {
@@ -159,6 +172,11 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     const int selfBoostDir = attacker.c.ability == "contrary" ? -1 : 1;
 
     if (move->category == data::MoveCategory::Status) {
+        // A sleeping/frozen attacker's status click mostly fizzles: boolean
+        // effects (boosts, hazards, volatiles) can't be EV-scaled, so gate
+        // them at the act chance. Paralysis (0.75) keeps its effects, with
+        // the heal fraction scaled below.
+        if (actChance < 0.5) return false;
         // Self boosts.
         auto& b = attacker.c.boosts;
         b.atk = clampStage(b.atk + selfBoostDir * move->selfBoostAtk);
@@ -177,7 +195,8 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
             } else if (moveId == "strengthsap") {
                 heal = 40;  // defender-Atk-stat proxy
             }
-            attacker.c.hpPercent = std::min(100, attacker.c.hpPercent + heal);
+            attacker.c.hpPercent = std::min(
+                100, attacker.c.hpPercent + static_cast<int>(heal * actChance));
         }
         // Status infliction (accuracy-scaled would be probabilistic; apply if
         // likely). A Substitute or a successful Protect blocks it.
@@ -228,6 +247,7 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     const std::string effWeather =
         battle::calc::weatherNegated(attacker.c, defender.c) ? std::string() : weather;
     double dealt = est.expected() * battle::calc::moveAccuracy(*move, effWeather);
+    dealt *= actChance;                    // slp/frz/par: the move may not happen
     if (attacker.confused) dealt *= 0.67;  // the self-hit chance above
     // Protect: a fresh Protect blanks the hit outright; a consecutive one only
     // succeeds 1/3 of the time, so EV-scale instead of skipping.
@@ -257,27 +277,32 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
             100,
             static_cast<int>(attacker.c.hpPercent + dealt * move->drainFraction * hpRatio));
     }
-    // Life Orb chips the attacker 10% max HP whenever the move connects.
+    // Life Orb chips the attacker 10% max HP whenever the move connects
+    // (EV-scaled with the act chance, like the damage it accompanies).
     if (attacker.c.item == "lifeorb" && est.expected() > 0 && defenderProtectChance < 1.0) {
-        attacker.c.hpPercent -= 10;
+        attacker.c.hpPercent -= static_cast<int>(10 * actChance);
     }
     // Contact punishment (Rocky Helmet 1/6, Rough Skin / Iron Barbs 1/8).
     if (move->makesContact && !attacker.fainted() && defenderProtectChance < 1.0) {
-        if (defender.c.item == "rockyhelmet") attacker.c.hpPercent -= 16;
+        if (defender.c.item == "rockyhelmet") {
+            attacker.c.hpPercent -= static_cast<int>(16 * actChance);
+        }
         if (defender.c.ability == "roughskin" || defender.c.ability == "ironbarbs") {
-            attacker.c.hpPercent -= 12;
+            attacker.c.hpPercent -= static_cast<int>(12 * actChance);
         }
     }
     // High-probability secondary statuses stick in the simulation (blocked by
-    // a Substitute, even one this hit just broke, and by a successful Protect).
-    if (!move->secondaryStatus.empty() && move->secondaryChance >= 0.5 && !hadSub &&
-        defenderProtectChance < 0.5 && defender.c.status.empty() &&
+    // a Substitute, even one this hit just broke, and by a successful Protect;
+    // the act chance discounts them like everything else the move does).
+    if (!move->secondaryStatus.empty() && move->secondaryChance * actChance >= 0.5 &&
+        !hadSub && defenderProtectChance < 0.5 && defender.c.status.empty() &&
         !statusImmune(defender, move->secondaryStatus)) {
         defender.c.status = move->secondaryStatus;
     }
     // Self stat changes of damaging moves (Leaf Storm -2 SpA, Superpower
-    // -1 Atk/-1 Def...), inverted into free setup by Contrary above.
-    if (!attacker.fainted() &&
+    // -1 Atk/-1 Def...), inverted into free setup by Contrary above. Gated on
+    // the act chance: a mostly-immobilized attacker mostly doesn't get them.
+    if (!attacker.fainted() && actChance >= 0.5 &&
         (move->selfBoostAtk != 0 || move->selfBoostSpa != 0 || move->selfBoostDef != 0 ||
          move->selfBoostSpd != 0 || move->selfBoostSpe != 0)) {
         auto& b = attacker.c.boosts;
@@ -450,7 +475,10 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch,
 double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex& dex) {
     const SimSide& atk = ours ? s.us : s.them;
     const SimSide& def = ours ? s.them : s.us;
-    if (a.kind == Action::Switch) return 20;  // keep switches competitive but not dominant
+    // Keep switches competitive but not dominant. OPPONENT switches are worth
+    // more (30): with the sampled bench their pivots are real rows now, and at
+    // 20 they were pruned before deeper plies could see the counter-switch.
+    if (a.kind == Action::Switch) return ours ? 20 : 30;
     const data::MoveData* m = dex.move(a.moveId);
     if (!m) return 0;
     if (m->category == data::MoveCategory::Status) {
@@ -780,14 +808,16 @@ double evaluate(const SimState& s, const data::Dex& dex) {
     // side's living mons its best hit OHKOs or 2HKOs — instead of a flat stage
     // fee (the old -70/stage priced a +2/+2/+2 Shell Smasher at half a mon;
     // its 140-BP Stored Power swept five). The census is CONTINUOUS: it runs
-    // even at zero boosts (an unboosted wallbreaker that deletes the whole
-    // team is a sweep in progress), with boosts scaling the fee from 30% up
-    // to full. Instead of a hard 130 cap the total soft-saturates
-    // (200*raw/(raw+200)) so +2..+6 keep differentiating, and a survivability
-    // gate scales it by the threat's own HP — a 6-16%-HP "sweeper" that dies
-    // to any chip must score low. Body Press counts Def stages via the
-    // role-union threat flag; any positive Speed counts at least +1 (the old
-    // /2 rounded +1 Spe to zero).
+    // even at zero boosts (43% of audited sweeps were UNBOOSTED), charging
+    // REAL MATERIAL: an OHKO fees the victim's full stake (alive bonus + HP),
+    // a 2HKO 45% of it — the old min(90/40, stake) caps made a team-wide OHKO
+    // threat cost less than a single mon. Boosts scale the fee from 45% up to
+    // full; NO cap and NO soft-saturation (the 200*raw/(raw+200) form made
+    // fees WEAKER than the old cap below raw 340). A survivability gate scales
+    // it by the threat's own HP — a 6-16%-HP "sweeper" that dies to any chip
+    // must score low. Body Press counts Def stages via the role-union threat
+    // flag; any positive Speed counts at least +1 (the old /2 rounded +1 Spe
+    // to zero).
     const auto sweepPenalty = [&](const SimMon& threat, const SimSide& victims) {
         int offStages = std::max(threat.c.boosts.atk, threat.c.boosts.spa);
         bool bodyPress = threat.bodyPressThreat;
@@ -807,18 +837,16 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         for (const auto& mon : victims.mons) {
             if (mon.fainted()) continue;
             const double dmg = bestMoveDamage(threat, mon, moves, &victims.cond);
-            // Cap each victim's fear at its remaining stake (alive bonus +
-            // HP): a 90-point OHKO fee on a 20%-HP mon would exceed what
-            // the mon is worth, rewarding the search for SACKING it to
-            // shrink the penalty.
+            // Each victim's fear equals its stake (alive bonus + HP): an OHKO
+            // is a whole mon on the ledger, a 2HKO nearly half of one. Bounded
+            // by the stake, so the fee can never reward sacking the victim.
             const double stake = kAlive + std::max(0, mon.c.hpPercent);
-            if (dmg >= mon.c.hpPercent) penalty += std::min(90.0, stake);
-            else if (2 * dmg >= mon.c.hpPercent) penalty += std::min(40.0, stake);
+            if (dmg >= mon.c.hpPercent) penalty += stake;
+            else if (2 * dmg >= mon.c.hpPercent) penalty += 0.45 * stake;
         }
-        const double scale = std::clamp(0.30 + 0.15 * offStages, 0.30, 1.0);
+        const double scale = std::clamp(0.45 + 0.15 * offStages, 0.45, 1.0);
         const double survival = std::clamp(threat.c.hpPercent / 60.0, 0.15, 1.0);
-        const double raw = penalty * scale * survival;
-        return 200.0 * raw / (raw + 200.0);
+        return penalty * scale * survival;
     };
     // MIRRORED: both actives and both benches are priced. The one-sided
     // version charged only us and shifted the turn-1 median eval to -18,
@@ -884,10 +912,47 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         }
     }
 
+    // Setup denial: holding a live Taunt/Encore/phaze/status answer against a
+    // setup threat is worth real points — otherwise the search trades those
+    // rows away for a few damage percent and then faces the +2. Mirrored so
+    // symmetric openings stay at ~0.
+    const auto denialBonus = [&](const SimMon& own, const SimMon& enemy) {
+        if (own.fainted() || enemy.fainted()) return 0.0;
+        bool enemySetsUp = enemy.setupThreat;
+        for (const auto& mid : enemy.moves) {
+            const data::MoveData* md = dex.move(mid);
+            if (md && md->selfBoostSum > 0) enemySetsUp = true;
+        }
+        if (!enemySetsUp) return 0.0;
+        for (const auto& mid : own.moves) {
+            if (mid == "taunt" || mid == "encore" || mid == "haze" ||
+                mid == "clearsmog" || mid == "whirlwind" || mid == "roar" ||
+                mid == "dragontail" || mid == "circlethrow") {
+                return 25.0;
+            }
+            const data::MoveData* md = dex.move(mid);
+            if (md && !md->inflictsStatus.empty() && enemy.c.status.empty() &&
+                !statusImmune(enemy, md->inflictsStatus) &&
+                dex.effectiveness(md->type,
+                                  enemy.c.teraType.empty()
+                                      ? enemy.c.types
+                                      : std::vector<std::string>{enemy.c.teraType}) > 0) {
+                return 25.0;
+            }
+        }
+        return 0.0;
+    };
+    if (!ourActive.fainted() && !oppActive.fainted()) {
+        score += denialBonus(ourActive, oppActive);
+        score -= denialBonus(oppActive, ourActive);
+    }
+
     // High-ladder tera discipline: "the first one to tera often loses" — being
     // the only side to have spent tera is worth a bit extra beyond USED_TERA.
     if (s.us.teraUsed && !s.them.teraUsed) score -= 15;
-    if (s.them.teraUsed && !s.us.teraUsed) score += 15;
+    // ...but hoarding tera in a clearly lost position is no virtue: the
+    // hold-tera bonus only applies while the game is still close.
+    if (s.them.teraUsed && !s.us.teraUsed && score >= -100) score += 15;
     return score;
 }
 

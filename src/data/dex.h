@@ -93,6 +93,11 @@ public:
     const Species* species(const std::string& nameOrId) const;
     const MoveData* move(const std::string& nameOrId) const;
     const RandbatsSet* randbats(const std::string& nameOrId) const;
+    // Full randbats table, keyed by species id: the hidden-team world sampler
+    // draws uniformly over every species the format can generate.
+    const std::unordered_map<std::string, RandbatsSet>& allRandbats() const {
+        return randbats_;
+    }
     const ItemData* item(const std::string& nameOrId) const;
     const AbilityData* ability(const std::string& nameOrId) const;
 

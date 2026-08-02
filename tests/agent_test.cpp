@@ -2,6 +2,7 @@
 // guaranteed-KO immune-switch-in guard, and predictSet's guaranteed moves.
 #include <algorithm>
 #include <cstdio>
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -219,7 +220,7 @@ int main(int argc, char** argv) {
         bot::SmartAgent agent(dex, 2);
         for (int i = 0; i < 5; ++i) {  // the sack is a deterministic argmin
             CHECK(agent.choose(req, state) == "switch 4");
-            CHECK(agent.lastDecision() == "switch-sack lowest stake vs sweeper");
+            CHECK(agent.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
         }
     }
 
@@ -347,9 +348,11 @@ int main(int argc, char** argv) {
         CHECK(choice.rfind("switch", 0) == 0);
     }
 
-    // --- Recoil hard-veto: never click a recoil move whose expected recoil
+    // --- Recoil hard-veto: never PREFER a recoil move whose expected recoil
     // is lethal from our current HP — unless it guarantees the KO (trading
-    // the last sliver for a kill is fine). ---
+    // the last sliver for a kill is fine). When it is the ONLY move, the
+    // empty-evals re-admission must still choose it explicitly rather than
+    // bailing to a blind "default". ---
     {
         const std::string frame =
             ">battle-gen9randombattle-8\n"
@@ -361,7 +364,15 @@ int main(int argc, char** argv) {
         req.moves.push_back({"bravebird", "Brave Bird", 16, false});
         req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird"}, 8, true));
         bot::SmartAgent agent(dex, 2);
-        CHECK(agent.choose(req, state) == "default");  // the only move is suicide
+        // Only move = forced anyway: re-admitted and picked, never "default".
+        CHECK(agent.choose(req, state) == "move 1");
+
+        // With a safe alternative, the lethal-recoil row must lose to it.
+        battle::Request twoMoves = req;
+        twoMoves.moves.push_back({"irondefense", "Iron Defense", 16, false});
+        twoMoves.team[0] =
+            makeSlot(dex, "Corviknight", 80, {"bravebird", "irondefense"}, 8, true);
+        CHECK(agent.choose(twoMoves, state) != "move 1");
 
         battle::Request healthy = req;  // at full HP the same click is fine
         healthy.team[0] = makeSlot(dex, "Corviknight", 80, {"bravebird"}, 100, true);
@@ -375,6 +386,24 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Garchomp, L80|100/100\n"
             "|-damage|p2a: Foe|3/100\n");
         CHECK(agent.choose(req, lowFoe) == "move 1");
+    }
+
+    // --- HP-truncation regression: a mon at 2/262 HP truncated to hpPercent 0,
+    // which made the recoil veto's selfPct >= ourHp true for EVERY move (0 >=
+    // 0) and dropped them all — 9 blind server-picked turns in one game. At a
+    // sliver of HP the bot must still pick its move itself. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-13\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Corviknight, L80|1/100\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100\n");
+        battle::Request req;
+        req.moves.push_back({"bravebird", "Brave Bird", 16, false});
+        req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird"}, 1, true));
+        bot::SmartAgent agent(dex, 2);
+        CHECK(agent.choose(req, state) == "move 1");
+        CHECK(agent.lastDecision() != "bailout: no usable moves");
     }
 
     // --- Status hard-filters: hazards already up / target already seeded are
@@ -391,18 +420,136 @@ int main(int argc, char** argv) {
         req.team.push_back(
             makeSlot(dex, "Garchomp", 80, {"stealthrock", "leechseed"}, 100, true));
 
-        {  // Both no-ops (SR up, target seeded): nothing left -> default.
+        {  // Both no-ops (SR up, target seeded): the hard filters drop them,
+           // then the empty-evals re-admission still picks a move itself
+           // (a blind "default" logs nothing and cedes the pick).
             const battle::BattleState state = makeState(
                 base +
                 "|-sidestart|p2: Opponent|move: Stealth Rock\n"
                 "|-start|p2a: Foe|move: Leech Seed\n");
             bot::SmartAgent agent(dex, 2);
-            CHECK(agent.choose(req, state) == "default");
+            CHECK(agent.choose(req, state).rfind("move", 0) == 0);
         }
         {  // Fresh field: both are live options again.
             const battle::BattleState state = makeState(base);
             bot::SmartAgent agent(dex, 2);
             CHECK(agent.choose(req, state) != "default");
+        }
+    }
+
+    // --- Bulk-revenge tier: a SLOW mon that survives the typical incoming hit
+    // with >5% margin and whose best attack covers their current HP earns +35
+    // (outspeed-revenge stays 60; a frail mon that dies on arrival gets 0). ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-11\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Foe|Corviknight, L80|18/100\n"
+            "|move|p2a: Foe|Brave Bird|p1a: Us\n");
+        const battle::ObservedPokemon* opp = state.opponentActive();
+        CHECK(opp != nullptr);
+        bot::SmartAgent agent(dex, 2);
+        // Torkoal: far slower than Corviknight, no priority, but Lava Plume
+        // covers 18% and it survives the typical Brave Bird comfortably.
+        const battle::TeamSlot torkoal =
+            makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, false);
+        CHECK(agent.revengeBonus(torkoal, *opp, state) == 35);
+        // Garchomp outspeeds and covers: the full 60, not the bulk tier.
+        const battle::TeamSlot chomp =
+            makeSlot(dex, "Garchomp", 80, {"stoneedge"}, 100, false);
+        CHECK(agent.revengeBonus(chomp, *opp, state) == 60);
+        // The same Torkoal at 8% no longer survives the hit: no revenge credit.
+        const battle::TeamSlot frail =
+            makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 8, false);
+        CHECK(agent.revengeBonus(frail, *opp, state) == 0);
+    }
+
+    // --- Finish discipline: opposing active under 15% HP and staying in is
+    // not lethal -> every switch row is hard-vetoed; the bot must attack
+    // (six audited losses turned on refusing to finish a sub-5%-HP mon).
+    // Torkoal's Lava Plume into Blissey's huge HP is NOT a guaranteed KO even
+    // at 14%, so the decision reaches the search rather than the gKO shortcut. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-12\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Torkoal, L80|100/100\n"
+            "|switch|p2a: Foe|Blissey, L80|14/100\n");
+        battle::Request req;
+        req.moves.push_back({"lavaplume", "Lava Plume", 16, false});
+        req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, true));
+        req.team.push_back(
+            makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
+        bot::SmartAgent agent(dex, 2);
+        for (int i = 0; i < 5; ++i) {
+            CHECK(agent.choose(req, state).rfind("move", 0) == 0);
+        }
+    }
+
+    // --- Phantom-bench sampling: hidden opponents drawn per the generation
+    // rules — species/sister clause, <= 2 per type, one SR setter per team,
+    // <= 1 Tera Blast user, tera-matching attack, >= 2 attacks outside Bulky
+    // Support. ---
+    {
+        battle::ObservedPokemon lead;
+        lead.species = "Garchomp";
+        lead.details = "Garchomp, L80";
+        lead.moves = {"stealthrock"};  // the team's SR setter is revealed
+        const std::vector<battle::ObservedPokemon> revealed{lead};
+        std::mt19937 rng(7);
+        for (int trial = 0; trial < 15; ++trial) {
+            const std::vector<battle::SampledOpponent> team =
+                battle::sampleHiddenTeam(revealed, 5, dex, rng);
+            CHECK(team.size() == 5);
+            std::map<std::string, int> typeCount;
+            const data::Species* leadSp = dex.species("Garchomp");
+            for (const auto& t : leadSp->types) ++typeCount[t];
+            std::vector<std::string> names{"Garchomp"};
+            int teraBlastUsers = 0, webSetters = 0;
+            for (const auto& hm : team) {
+                CHECK(!contains(names, hm.species));  // species clause
+                names.push_back(hm.species);
+                const data::Species* sp = dex.species(hm.species);
+                CHECK(sp != nullptr);
+                for (const auto& t : sp->types) ++typeCount[t];
+                CHECK(!contains(hm.moves, "stealthrock"));  // one SR setter/team
+                if (contains(hm.moves, "stickyweb")) ++webSetters;
+                if (contains(hm.moves, "terablast")) ++teraBlastUsers;
+
+                // Find the sampled role's pool for the per-role move rules.
+                const data::RandbatsSet* set = dex.randbats(hm.species);
+                CHECK(set != nullptr);
+                const data::RandbatsRole* role = nullptr;
+                for (const auto& r : set->roles) {
+                    if (r.name == hm.role) role = &r;
+                }
+                CHECK(role != nullptr);
+                CHECK(hm.moves.size() == std::min<size_t>(4, role->moves.size()));
+                for (const auto& m : hm.moves) CHECK(contains(role->moves, m));
+
+                int attacks = 0, poolAttacks = 0;
+                bool teraAttack = false, poolHasTeraAttack = false;
+                for (const auto& m : role->moves) {
+                    const data::MoveData* md = dex.move(m);
+                    if (!md || md->category == data::MoveCategory::Status) continue;
+                    ++poolAttacks;
+                    if (md->type == hm.teraType) poolHasTeraAttack = true;
+                }
+                for (const auto& m : hm.moves) {
+                    const data::MoveData* md = dex.move(m);
+                    if (!md || md->category == data::MoveCategory::Status) continue;
+                    ++attacks;
+                    if (md->type == hm.teraType || m == "terablast") teraAttack = true;
+                }
+                if (hm.role != "Bulky Support") {
+                    CHECK(attacks >= std::min(2, poolAttacks));
+                    if (poolHasTeraAttack) CHECK(teraAttack);
+                }
+            }
+            for (const auto& [type, count] : typeCount) CHECK(count <= 2);
+            CHECK(teraBlastUsers <= 1);
+            CHECK(webSetters <= 1);
         }
     }
 

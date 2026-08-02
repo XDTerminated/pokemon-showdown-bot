@@ -32,6 +32,25 @@ public:
     // One-line rationale for the most recent choice (for decision logging).
     const std::string& lastDecision() const { return lastDecision_; }
 
+    // Revenge-kill capability of `slot` vs the opponent's active: +60 when it
+    // outspeeds and its best expected attack covers their current HP, +45 when
+    // a priority damaging move does, +35 (bulk revenge) when it survives the
+    // typical incoming hit with >5% margin after hazards AND its best attack
+    // still covers their HP. ADDED to the normal switch score (chip + speed),
+    // never replacing it. Public for tests.
+    int revengeBonus(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
+                     const battle::BattleState& state) const;
+    // Agent-side mirror of the evaluator's sweep census: OHKO fees each living
+    // teammate's full stake (30 + HP), a 2HKO 45% of it; boosts scale the
+    // total (0.45 floor, +0.15 per offensive stage, capped 1.0) and a
+    // survivability gate scales it by the threat's own HP (HP/60, floor 0.15).
+    // No cap and no soft-saturation — sweeps are charged against real
+    // material. The single definition of "sweeper" for the all-doomed scored-
+    // sack branches (> 80 fires them). Public for tests.
+    double sweepPenalty(const battle::ObservedPokemon& opp,
+                        const std::vector<battle::TeamSlot>& team,
+                        const battle::BattleState& state) const;
+
 private:
     struct MoveEval {
         size_t index = 0;
@@ -71,20 +90,6 @@ private:
     // Expected % (of target max HP) of the best accuracy-weighted attack from `slot`.
     double bestAttackFrom(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
                           const battle::BattleState& state) const;
-    // Revenge-kill capability of `slot` vs the opponent's active: +60 when it
-    // outspeeds and its best expected attack covers their current HP, +45 when
-    // a priority damaging move does. ADDED to the normal switch score (chip +
-    // speed), never replacing it.
-    int revengeBonus(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
-                     const battle::BattleState& state) const;
-    // Agent-side mirror of the evaluator's sweep census: OHKO/2HKO stakes over
-    // our living mons, boost-scaled, gated by the threat's own survivability
-    // (HP/60, floor 0.15) and soft-saturated at 200*raw/(raw+200). The single
-    // definition of "sweeper" for the all-doomed scored-sack branches (> 80
-    // fires them — which now requires a reasonably healthy threat).
-    double sweepPenalty(const battle::ObservedPokemon& opp,
-                        const std::vector<battle::TeamSlot>& team,
-                        const battle::BattleState& state) const;
     double hazardEntryCost(const battle::TeamSlot& slot,
                            const battle::BattleState& state) const;
     std::string pickSwitch(const battle::Request& req, const battle::BattleState& state);

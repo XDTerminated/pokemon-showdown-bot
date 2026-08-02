@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <random>
+#include <unordered_map>
+#include <utility>
 
 #include "util/ids.h"
 
@@ -35,6 +37,111 @@ bool roleCompatible(const data::RandbatsRole& role, const ObservedPokemon& mon) 
     if (!mon.teraType.empty() && !contains(role.teraTypes, mon.teraType)) return false;
     return true;
 }
+
+bool isAttackMove(const data::MoveData* m) {
+    return m && m->category != data::MoveCategory::Status;
+}
+
+// Draw a concrete 4-move set from one role's pool, honoring the role-forced-
+// move rules of docs/randbats-generation-rules.md (#1/#2): the Tera Blast
+// role always runs Tera Blast; setup roles always include their setup move;
+// bulky roles include their recovery when the pool has one; every role except
+// Bulky Support carries an attack matching its tera type (when the pool
+// offers one) and at least 2 attacks. `seed` holds already-revealed moves;
+// `teamExcluded` removes ids (Stealth Rock / Sticky Web already covered by a
+// teammate) from the RANDOM fill only — forced/seeded moves stay.
+std::vector<std::string> drawRoleMoves(const data::RandbatsRole& role,
+                                       std::vector<std::string> moves,
+                                       const std::string& teraType,
+                                       const std::vector<std::string>& teamExcluded,
+                                       const data::Dex& dex, std::mt19937& rng) {
+    const bool bulkySupport = role.name == "Bulky Support";
+    const auto add = [&moves](const std::string& id) {
+        if (moves.size() < 4 && !contains(moves, id)) moves.push_back(id);
+    };
+    if (role.name == "Tera Blast user" && contains(role.moves, "terablast")) {
+        add("terablast");
+    }
+    if (role.name.find("Setup") != std::string::npos) {
+        for (const auto& m : role.moves) {
+            const data::MoveData* md = dex.move(m);
+            if (md && md->selfBoostSum > 0) add(m);
+        }
+    }
+    // Tera-matching attack before recovery: rule 1 holds for every role
+    // except Bulky Support, so it must survive even a crowded forced set.
+    if (!bulkySupport && !teraType.empty()) {
+        bool haveTeraAttack = false;
+        for (const auto& m : moves) {
+            const data::MoveData* md = dex.move(m);
+            if (isAttackMove(md) && (md->type == teraType || m == "terablast")) {
+                haveTeraAttack = true;
+            }
+        }
+        if (!haveTeraAttack) {
+            for (const auto& m : role.moves) {
+                const data::MoveData* md = dex.move(m);
+                if (isAttackMove(md) && md->type == teraType) {
+                    add(m);
+                    break;
+                }
+            }
+        }
+    }
+    if (role.name.find("Bulky") != std::string::npos) {
+        for (const auto& m : role.moves) {
+            const data::MoveData* md = dex.move(m);
+            if (md && md->heals) add(m);
+        }
+    }
+    const size_t protectedCount = moves.size();  // seeds + forced: never swapped out
+
+    std::vector<std::string> pool;
+    for (const auto& m : role.moves) {
+        if (!contains(moves, m) && !contains(teamExcluded, m)) pool.push_back(m);
+    }
+    std::shuffle(pool.begin(), pool.end(), rng);
+    for (const auto& m : pool) {
+        if (moves.size() >= 4) break;
+        moves.push_back(m);
+    }
+
+    // >= 2 attacks everywhere but Bulky Support: swap random status filler
+    // for unused pool attacks until satisfied (or the pool runs out).
+    if (!bulkySupport) {
+        const auto attackCount = [&]() {
+            int n = 0;
+            for (const auto& m : moves) {
+                if (isAttackMove(dex.move(m))) ++n;
+            }
+            return n;
+        };
+        for (const auto& candidate : pool) {
+            if (attackCount() >= 2) break;
+            if (contains(moves, candidate) || !isAttackMove(dex.move(candidate))) continue;
+            for (size_t i = protectedCount; i < moves.size(); ++i) {
+                if (!isAttackMove(dex.move(moves[i]))) {
+                    moves[i] = candidate;
+                    break;
+                }
+            }
+        }
+    }
+    return moves;
+}
+
+// Species clause spans formes ("Zoroark-Hisui" vs "Zoroark") and sister
+// species (Chansey/Blissey): collapse a display name to its family key.
+std::string familyKey(const std::string& displayName) {
+    std::string id = util::toId(displayName.substr(0, displayName.find('-')));
+    if (id == "blissey" || id == "happiny") id = "chansey";
+    return id;
+}
+
+constexpr const char* kAllTypes[] = {
+    "Normal", "Fire",  "Water",   "Electric", "Grass",  "Ice",    "Fighting",
+    "Poison", "Ground", "Flying", "Psychic",  "Bug",    "Rock",   "Ghost",
+    "Dragon", "Dark",  "Steel",   "Fairy"};
 
 }  // namespace
 
@@ -139,16 +246,131 @@ std::vector<std::string> sampleMoveset(const ObservedPokemon& mon, const data::D
 
     const data::RandbatsRole& role = *compatible[std::uniform_int_distribution<size_t>(
         0, compatible.size() - 1)(rng)];
-    std::vector<std::string> pool;
-    for (const auto& m : role.moves) {
-        if (!contains(moves, m)) pool.push_back(m);
+    // Role-forced-move rules apply to the draw; the tera type only constrains
+    // it once revealed (unrevealed tera is sampled separately per world).
+    return drawRoleMoves(role, std::move(moves), mon.teraType, {}, dex, rng);
+}
+
+std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>& revealed,
+                                              int hiddenCount, const data::Dex& dex,
+                                              std::mt19937& rng) {
+    std::vector<SampledOpponent> out;
+    if (hiddenCount <= 0) return out;
+
+    // Team state the constraints are checked against (revealed + sampled).
+    std::vector<std::string> families;
+    std::unordered_map<std::string, int> typeCount;  // members per typing
+    std::unordered_map<std::string, int> weakCount;  // members weak to atk type
+    bool hasSR = false, hasWeb = false, hasTeraBlast = false;
+    const auto addTypes = [&](const std::vector<std::string>& types) {
+        for (const auto& t : types) ++typeCount[t];
+        for (const char* atk : kAllTypes) {
+            if (dex.effectiveness(atk, types) > 1.0) ++weakCount[atk];
+        }
+    };
+    const auto noteMoves = [&](const std::vector<std::string>& moves) {
+        for (const auto& m : moves) {
+            if (m == "stealthrock") hasSR = true;
+            if (m == "stickyweb") hasWeb = true;
+            if (m == "terablast") hasTeraBlast = true;
+        }
+    };
+    for (const auto& mon : revealed) {
+        families.push_back(familyKey(mon.species));
+        if (const data::Species* sp = dex.species(mon.species)) addTypes(sp->types);
+        noteMoves(mon.moves);
     }
-    std::shuffle(pool.begin(), pool.end(), rng);
-    for (const auto& m : pool) {
-        if (moves.size() >= 4) break;
-        moves.push_back(m);
+
+    // Uniform species prior over everything the format can generate.
+    std::vector<const std::pair<const std::string, data::RandbatsSet>*> all;
+    all.reserve(dex.allRandbats().size());
+    for (const auto& kv : dex.allRandbats()) all.push_back(&kv);
+    if (all.empty()) return out;
+
+    for (int slot = 0; slot < hiddenCount; ++slot) {
+        for (int attempt = 0; attempt < 80; ++attempt) {
+            const auto& kv = *all[std::uniform_int_distribution<size_t>(
+                0, all.size() - 1)(rng)];
+            const data::RandbatsSet& set = kv.second;
+            if (set.roles.empty()) continue;
+            const data::Species* sp = dex.species(kv.first);
+            if (!sp || sp->types.empty()) continue;
+            const std::string family = familyKey(sp->name);
+            if (contains(families, family)) continue;  // species/sister clause
+            // Intrepid Sword / Dauntless Shield users never generate as the
+            // lead; only relevant when nothing has been revealed yet.
+            if (revealed.empty() && out.empty() &&
+                (family == "zacian" || family == "zamazenta")) {
+                continue;
+            }
+            bool ok = true;
+            for (const auto& t : sp->types) {  // <= 2 mons per type
+                if (typeCount[t] >= 2) ok = false;
+            }
+            for (const char* atk : kAllTypes) {  // <= 3 weak per shared type
+                if (ok && dex.effectiveness(atk, sp->types) > 1.0 &&
+                    weakCount[atk] >= 3) {
+                    ok = false;
+                }
+            }
+            if (!ok) continue;
+
+            // Role: uniform, minus the Tera Blast role once the team has one.
+            std::vector<const data::RandbatsRole*> roles;
+            for (const auto& r : set.roles) {
+                if (hasTeraBlast && r.name == "Tera Blast user") continue;
+                roles.push_back(&r);
+            }
+            if (roles.empty()) continue;
+            const data::RandbatsRole& role = *roles[std::uniform_int_distribution<size_t>(
+                0, roles.size() - 1)(rng)];
+            std::string tera;
+            if (!role.teraTypes.empty()) {
+                tera = role.teraTypes[std::uniform_int_distribution<size_t>(
+                    0, role.teraTypes.size() - 1)(rng)];
+            }
+            // One SR setter + one Web setter per team: exclude from the random
+            // fill, and reject roles whose pool can't fill a set without them.
+            std::vector<std::string> excluded;
+            if (hasSR) excluded.push_back("stealthrock");
+            if (hasWeb) excluded.push_back("stickyweb");
+            int available = 0;
+            for (const auto& m : role.moves) {
+                if (!contains(excluded, m)) ++available;
+            }
+            if (available < static_cast<int>(std::min<size_t>(4, role.moves.size()))) {
+                continue;
+            }
+            std::vector<std::string> moves =
+                drawRoleMoves(role, {}, tera, excluded, dex, rng);
+            bool violates = false;
+            for (const auto& ex : excluded) {
+                if (contains(moves, ex)) violates = true;
+            }
+            if (violates) continue;
+
+            SampledOpponent mon;
+            mon.species = sp->name;
+            mon.level = set.level > 0 ? set.level : 80;
+            mon.role = role.name;
+            mon.teraType = std::move(tera);
+            mon.moves = std::move(moves);
+            if (!role.abilities.empty()) {
+                mon.ability = util::toId(role.abilities[std::uniform_int_distribution<size_t>(
+                    0, role.abilities.size() - 1)(rng)]);
+            }
+            if (!role.items.empty()) {
+                mon.item = util::toId(role.items[std::uniform_int_distribution<size_t>(
+                    0, role.items.size() - 1)(rng)]);
+            }
+            families.push_back(family);
+            addTypes(sp->types);
+            noteMoves(mon.moves);
+            out.push_back(std::move(mon));
+            break;
+        }
     }
-    return moves;
+    return out;
 }
 
 }  // namespace battle
