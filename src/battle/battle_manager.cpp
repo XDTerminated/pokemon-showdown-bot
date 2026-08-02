@@ -61,6 +61,17 @@ void BattleManager::onLoggedIn() {
 void BattleManager::handleMessage(const protocol::Message& msg) {
     if (msg.room.rfind("battle-", 0) == 0) {
         handleBattleMessage(msg);
+    } else if (msg.type == "updatesearch") {
+        // Authoritative search state. A /search can be silently rejected
+        // (popup), which would strand pendingSearch_ true and deadlock the
+        // refill loop once all live games finish.
+        const std::string json = protocol::joinArgs(msg.args);
+        const bool searching = json.find("\"searching\":[]") == std::string::npos &&
+                               json.find("\"searching\": []") == std::string::npos;
+        if (pendingSearch_ && !searching) {
+            pendingSearch_ = false;
+            queueNext();
+        }
     } else if (msg.type == "updatechallenges") {
         handleChallenges(protocol::joinArgs(msg.args));
     } else if (msg.type == "pm" && msg.args.size() > 3 &&
