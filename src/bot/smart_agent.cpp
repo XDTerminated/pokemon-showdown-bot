@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 
+#include <map>
+
+#include "bot/mcts.h"
 #include "bot/search.h"
 #include "util/ids.h"
 
@@ -66,8 +69,14 @@ bool abilityBlocksStatus(const std::string& ability, const std::string& status) 
 
 }  // namespace
 
-SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth)
-    : dex_(dex), rng_(std::random_device{}()), searchDepth_(searchDepth) {}
+SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts,
+                       int searchTimeMs, int sampleWorlds)
+    : dex_(dex),
+      rng_(std::random_device{}()),
+      searchDepth_(searchDepth),
+      useMcts_(useMcts),
+      searchTimeMs_(searchTimeMs),
+      sampleWorlds_(std::max(1, sampleWorlds)) {}
 
 Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot,
                                    const battle::BattleState& state, bool active) const {
@@ -473,7 +482,76 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // Root eval BEFORE acting: log values as deltas so they're calibrated
     // (maximin's worst-casing gives absolute values a pessimistic offset).
     const double rootEval = search::evaluate(sim, dex_);
-    const search::SearchResult best = search::bestAction(sim, dex_, searchDepth_);
+    search::SearchResult best;
+    if (!useMcts_) {
+        best = search::bestAction(sim, dex_, searchDepth_);
+    } else {
+        // K sampled opponent worlds -> aggregate root POLICIES (never values).
+        struct Agg {
+            double weight = 0, scoreSum = 0;
+            search::Action action;
+        };
+        std::map<std::string, Agg> agg;
+        const int budget = std::max(200, searchTimeMs_ / sampleWorlds_);
+        for (int w = 0; w < sampleWorlds_; ++w) {
+            search::SimState world = sim;
+            for (size_t i = 0;
+                 i < world.them.mons.size() && i < state.opponentTeam().size(); ++i) {
+                const auto& obs = state.opponentTeam()[i];
+                const battle::PredictedSet p = battle::predictSet(obs, dex_);
+                auto& mon = world.them.mons[i];
+                if (obs.item.empty() && !p.possibleItems.empty()) {
+                    mon.c.item = p.possibleItems[std::uniform_int_distribution<size_t>(
+                        0, p.possibleItems.size() - 1)(rng_)];
+                }
+                if (obs.ability.empty() && !p.possibleAbilities.empty()) {
+                    mon.c.ability =
+                        p.possibleAbilities[std::uniform_int_distribution<size_t>(
+                            0, p.possibleAbilities.size() - 1)(rng_)];
+                }
+                // Concrete 4-move set: revealed moves stay, random fill from pool.
+                std::vector<std::string> moves = obs.moves;
+                std::vector<std::string> pool;
+                for (const auto& m : p.possibleMoves) {
+                    if (std::find(moves.begin(), moves.end(), m) == moves.end()) {
+                        pool.push_back(m);
+                    }
+                }
+                std::shuffle(pool.begin(), pool.end(), rng_);
+                for (const auto& m : pool) {
+                    if (moves.size() >= 4) break;
+                    moves.push_back(m);
+                }
+                if (!moves.empty()) mon.moves = moves;
+            }
+            for (const auto& e : mcts::runSearch(world, dex_, budget)) {
+                const std::string key =
+                    e.action.kind == search::Action::Switch
+                        ? "s" + std::to_string(e.action.switchTo)
+                        : "m" + e.action.moveId + (e.action.tera ? "T" : "");
+                auto& slot = agg[key];
+                slot.weight += e.weight;
+                slot.scoreSum += e.avgScore * e.weight;
+                slot.action = e.action;
+            }
+        }
+        double bestW = 0;
+        for (const auto& [k, v] : agg) bestW = std::max(bestW, v.weight);
+        std::vector<const Agg*> band;
+        std::vector<double> ws;
+        for (const auto& [k, v] : agg) {
+            if (v.weight >= 0.75 * bestW) {
+                band.push_back(&v);
+                ws.push_back(v.weight);
+            }
+        }
+        std::discrete_distribution<size_t> dist(ws.begin(), ws.end());
+        const Agg* pick = band[dist(rng_)];
+        best.action = pick->action;
+        // Map [0,1] win-prob back onto the eval scale (200 pts ~ certain).
+        const double avg = pick->weight > 0 ? pick->scoreSum / pick->weight : 0.5;
+        best.value = rootEval + (avg - 0.5) * 400.0;
+    }
     const int delta = static_cast<int>(best.value - rootEval);
 
     if (best.action.kind == search::Action::Switch) {

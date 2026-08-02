@@ -21,7 +21,10 @@ namespace bot {
 // abilities included), with entry damage + hazard chip charged to switch-ins.
 class SmartAgent {
 public:
-    SmartAgent(const data::Dex& dex, int searchDepth);
+    // useMcts: decide via MCTS over sampled opponent worlds (round-1 engine);
+    // otherwise depth-limited maximin.
+    SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts = false,
+               int searchTimeMs = 2500, int sampleWorlds = 4);
 
     // Same contract as the other agents: "/choose" payload, "" for wait.
     std::string choose(const battle::Request& req, const battle::BattleState& state);
@@ -66,6 +69,9 @@ private:
     const data::Dex& dex_;
     std::mt19937 rng_;
     int searchDepth_;
+    bool useMcts_;
+    int searchTimeMs_;
+    int sampleWorlds_;
     int turnsSinceSwitch_ = 99;
     std::string lastDecision_;
 };

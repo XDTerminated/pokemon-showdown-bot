@@ -30,7 +30,8 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
           return ids;
       }()),
       effectiveAgent_(dex),
-      smartAgent_(dex, cfg.search_depth) {}
+      smartAgent_(dex, cfg.search_depth, cfg.agent == "mcts", cfg.search_time_ms,
+                  cfg.sample_worlds) {}
 
 void BattleManager::onLoggedIn() {
     if (!challengeUser_.empty()) {

@@ -16,6 +16,7 @@ add_executable(showdown-bot
     src/battle/opponent_model.cpp
     src/battle/request.cpp
     src/bot/effective_agent.cpp
+    src/bot/mcts.cpp
     src/bot/random_agent.cpp
     src/bot/search.cpp
     src/bot/smart_agent.cpp
@@ -100,4 +101,21 @@ endif()
 
 add_test(NAME search-test
          COMMAND search-test
+         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(mcts-test
+    tests/mcts_test.cpp
+    src/bot/mcts.cpp
+    src/bot/search.cpp
+    src/battle/battle_state.cpp
+    src/battle/calc.cpp
+    src/data/dex.cpp
+)
+target_include_directories(mcts-test PRIVATE src)
+target_link_libraries(mcts-test PRIVATE nlohmann_json::nlohmann_json)
+if(MINGW)
+    target_link_options(mcts-test PRIVATE -static)
+endif()
+add_test(NAME mcts-test
+         COMMAND mcts-test
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

@@ -597,4 +597,14 @@ SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth) {
     return maximin(s, dex, std::max(1, depth), true);
 }
 
+std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch,
+                                    const data::Dex& dex) {
+    return legalActions(side, allowSwitch, dex);
+}
+
+void filterUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours,
+                        const data::Dex& dex) {
+    dropUselessMoves(actions, s, ours, dex);
+}
+
 }  // namespace bot::search

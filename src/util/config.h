@@ -10,8 +10,10 @@ struct Config {
     std::string password;   // empty = play as unregistered name (guest assertion)
     std::string format;
     std::string avatar;
-    std::string agent = "smart";  // "smart", "effective", or "random"
-    int search_depth = 2;         // simulated turns the smart agent looks ahead
+    std::string agent = "mcts";   // "mcts", "smart" (maximin), "effective", "random"
+    int search_depth = 2;         // simulated turns the maximin agent looks ahead
+    int search_time_ms = 2500;    // MCTS wall-clock budget per decision
+    int sample_worlds = 4;        // opponent-set samples per decision (MCTS)
     std::string data_dir = "data";    // pokedex/moves/randbats/typechart JSONs
     std::string challenge_user;  // if set, challenge this user instead of laddering
     std::vector<std::string> accept_from;  // if non-empty, only accept challenges from these users

@@ -59,4 +59,10 @@ struct SearchResult {
 };
 SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth);
 
+// Shared with the MCTS engine (bot/mcts.cpp).
+std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch,
+                                    const data::Dex& dex);
+void filterUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours,
+                        const data::Dex& dex);
+
 }  // namespace bot::search
