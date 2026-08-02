@@ -39,6 +39,7 @@ struct MoveData {
     double targetDropChance = 0;  // 0..1 chance of dropping a target stat (Moonblast)
     int targetDropSum = 0;        // total negative stages it can inflict
     double recoilFraction = 0;    // fraction of damage dealt taken as recoil
+    bool hasCrashDamage = false;  // High Jump Kick class: 50% max HP on a miss
     double drainFraction = 0;     // fraction of damage dealt healed back
     int fixedDamage = 0;          // flat-damage moves ("damage": 40 for Dragon Rage)
     bool damageIsLevel = false;   // "damage": "level" (Seismic Toss, Night Shade)

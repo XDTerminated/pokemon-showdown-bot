@@ -46,6 +46,16 @@ double slotHpPercent(const battle::TeamSlot& slot) {
     return slot.maxHp() > 0 ? slot.currentHp() * 100.0 / slot.maxHp() : 100.0;
 }
 
+// Sticky Web takes -1 Spe off a grounded, non-Boots switch-in. The sim
+// already models this; agent-side speed comparisons for BENCH mons (revenge
+// ranking, switch outspeed bonus) must price it too.
+void applyStickyWebOnEntry(Combatant& c, const battle::SideConditions& ourSide) {
+    if (ourSide.stickyWeb && battle::calc::isGroundedMon(c) &&
+        c.item != "heavydutyboots") {
+        c.boosts.spe = std::max(-6, c.boosts.spe - 1);
+    }
+}
+
 // Abilities that block a non-volatile status.
 bool abilityBlocksStatus(const std::string& ability, const std::string& status) {
     if (ability == "comatose" || ability == "purifyingsalt" || ability == "shieldsdown") {
@@ -266,7 +276,9 @@ int SmartAgent::revengeBonus(const battle::TeamSlot& slot,
                              const battle::BattleState& state) const {
     const int oppHp = opp.hpPercent();
     const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
-    const Combatant cand = ourCombatant(slot, state, slot.active);
+    Combatant cand = ourCombatant(slot, state, slot.active);
+    // Revenge candidates are bench mons: they arrive through our hazards.
+    if (!slot.active) applyStickyWebOnEntry(cand, state.ourConditions());
     const Combatant oppC = opponentCombatant(opp, state, predicted);
     const bool outspeeds =
         battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind, state.weather()) >
@@ -288,7 +300,9 @@ int SmartAgent::revengeBonus(const battle::TeamSlot& slot,
 // Mirrors the evaluator's sweep census (search.cpp) on live-battle data: per
 // living teammate, an OHKO on typical damage costs its stake (min(90,
 // 30+HP)), a 2HKO min(40, ...); boosts scale the total (0.30 floor, +0.15 per
-// offensive stage, capped 1.0) and the result is capped at 130.
+// offensive stage, capped 1.0), a survivability gate scales it by the
+// threat's own HP (a 6-16%-HP "sweeper" dies to any chip), and the result
+// soft-saturates (200*raw/(raw+200)) instead of hard-capping.
 double SmartAgent::sweepPenalty(const battle::ObservedPokemon& opp,
                                 const std::vector<battle::TeamSlot>& team,
                                 const battle::BattleState& state) const {
@@ -311,7 +325,9 @@ double SmartAgent::sweepPenalty(const battle::ObservedPokemon& opp,
         else if (2 * t.typicalPercent >= hp) penalty += std::min(40.0, stake);
     }
     const double scale = std::clamp(0.30 + 0.15 * offStages, 0.30, 1.0);
-    return std::min(130.0, penalty * scale);
+    const double survival = std::clamp(opp.hpPercent() / 60.0, 0.15, 1.0);
+    const double raw = penalty * scale * survival;
+    return 200.0 * raw / (raw + 200.0);
 }
 
 double SmartAgent::hazardEntryCost(const battle::TeamSlot& slot,
@@ -382,7 +398,8 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
             score += chip;
 
             const battle::PredictedSet predicted = battle::predictSet(*opp, dex_);
-            const Combatant cand = ourCombatant(slot, state, false);
+            Combatant cand = ourCombatant(slot, state, false);
+            applyStickyWebOnEntry(cand, state.ourConditions());  // it arrives at -1 Spe
             const Combatant oppC = opponentCombatant(*opp, state, predicted);
             if (battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind,
                                              state.weather()) >
@@ -408,18 +425,28 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
     bool anySafe = false;
     for (const auto& c : cands) anySafe = anySafe || !c.doomed;
     // ...unless their active trips the sweep census (> 80: it deletes most of
-    // the team regardless): survival margin is noise then — SACK the lowest
-    // stake (HP + revenge + chip) instead, hard-preserving any revenge killer
-    // for the free turn after the sack unless it's the only option.
+    // the team regardless — the census's survivability gate means a nearly
+    // dead "sweeper" no longer qualifies): survival margin is noise then —
+    // SACK the lowest stake (HP + revenge + chip) instead, hard-preserving
+    // any revenge killer for the free turn after the sack unless it's the
+    // only option, and never feeding a full-HP mon while a chipped
+    // non-revenge candidate exists.
     if (!anySafe && opp && sweepPenalty(*opp, req.team, state) > 80.0) {
+        const auto chipped = [&](const Candidate& c) {
+            return slotHpPercent(req.team[c.index]) < 99.5;
+        };
+        const auto betterSack = [&](const Candidate& a, const Candidate& b) {
+            if (chipped(a) != chipped(b)) return chipped(a);  // chipped mons go first
+            return a.stake < b.stake;
+        };
         const Candidate* sack = nullptr;
         for (const auto& c : cands) {
             if (c.revenge > 0) continue;  // preserve: it can KO them later
-            if (!sack || c.stake < sack->stake) sack = &c;
+            if (!sack || betterSack(c, *sack)) sack = &c;
         }
         if (!sack) {  // every candidate revenges: least valuable one goes
             for (const auto& c : cands) {
-                if (!sack || c.stake < sack->stake) sack = &c;
+                if (!sack || betterSack(c, *sack)) sack = &c;
             }
         }
         turnsSinceSwitch_ = 0;
@@ -492,6 +519,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     const double ourHp = us.hpPercent;
 
     // Evaluate all usable moves (pessimistic over their hidden ability/item).
+    const battle::SideConditions oppCond = state.opponentConditions();
     std::vector<MoveEval> evals;
     for (size_t i = 0; i < req.moves.size(); ++i) {
         const auto& option = req.moves[i];
@@ -507,6 +535,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             state.ourLastMove() == option.id) {
             continue;
         }
+        // Hard no-op filters: clicks that provably do nothing from this
+        // position (the sim vetoes them too, but the agent's non-search paths
+        // must never see them as options at all).
+        if (option.id == "leechseed" && opp->leechSeed) continue;
+        if (option.id == "stealthrock" && oppCond.stealthRock) continue;
+        if (option.id == "spikes" && oppCond.spikes >= 3) continue;
+        if (option.id == "toxicspikes" && oppCond.toxicSpikes >= 2) continue;
+        if (option.id == "substitute" && state.ourSubstitute()) continue;
         const data::MoveData* m = dex_.move(option.id);
         if (!m) continue;
         MoveEval e;
@@ -514,6 +550,24 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         e.option = &option;
         e.data = m;
         e.damage = ourDamage(us, *opp, state, *m);
+        // Recoil/crash hard-veto: never pick a move whose expected self-damage
+        // is lethal from our current HP — unless the move guarantees the KO
+        // (trading the last sliver for a kill is fine; suiciding into a
+        // survivor is not).
+        if (!e.damage.guaranteedKO(oppHp)) {
+            double selfPct = 0;
+            if (m->recoilFraction > 0) {
+                const double oppMaxHp = std::max(1, them.stats.hp);
+                const double expectedRaw =
+                    std::min((e.damage.minDamage + e.damage.maxDamage) / 2.0,
+                             oppMaxHp * oppHp / 100.0);
+                selfPct = expectedRaw * m->recoilFraction * 100.0 /
+                          std::max(1, us.stats.hp);
+            } else if (m->hasCrashDamage) {
+                selfPct = (1.0 - m->accuracyFraction()) * 50.0;  // miss = half max HP
+            }
+            if (selfPct >= ourHp) continue;
+        }
         evals.push_back(e);
     }
     if (evals.empty()) return "default";
@@ -582,17 +636,39 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 break;
             }
         }
+        // ...but a defensive tera that opens a WORSE weakness against the
+        // rest of their revealed team's possible moves trades one hole for a
+        // bigger one: compare the max effectiveness anything they might
+        // carry has into our current typing vs into the tera type.
+        if (teraFlipsDefense) {
+            double beforeMax = 0, afterMax = 0;
+            for (const auto& mon : state.opponentTeam()) {
+                if (mon.fainted) continue;
+                const battle::PredictedSet mp = battle::predictSet(mon, dex_);
+                for (const auto& mid : mp.possibleMoves) {
+                    const data::MoveData* md = dex_.move(mid);
+                    if (!md || md->category == data::MoveCategory::Status) continue;
+                    beforeMax = std::max(beforeMax, dex_.effectiveness(md->type, us.types));
+                    afterMax =
+                        std::max(afterMax, dex_.effectiveness(md->type, {req.teraType}));
+                }
+            }
+            if (afterMax > beforeMax) teraFlipsDefense = false;
+        }
     }
 
     auto withTera = [&](const MoveEval& e) {
         std::string choice = "move " + std::to_string(e.index + 1);
         if (!teraAvailable) return choice;
         if (e.data->category == data::MoveCategory::Status) return choice;
+        // Never spend tera on a move that already guarantees the KO — the
+        // extra damage is wasted and the resource is gone (audited: tera
+        // burned on gKOs that needed nothing).
+        if (e.damage.guaranteedKO(oppHp)) return choice;
         Combatant teraUs = us;
         teraUs.teraType = req.teraType;
         const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
-        const bool killsOnlyWithTera =
-            !e.damage.guaranteedKO(oppHp) && teraDmg.guaranteedKO(oppHp);
+        const bool killsOnlyWithTera = teraDmg.guaranteedKO(oppHp);
         if (killsOnlyWithTera || teraFlipsDefense) choice += " terastallize";
         return choice;
     };
@@ -666,10 +742,23 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             cand.e = &e;
             cand.lockRisky = isLockMove(e.option->id) && oppAlive >= 2 && benchSetupRisk;
             if (oppCanTera) {
+                // Tera-blank veto (re-added): RECOMPUTE the KO against every
+                // defensive tera they might pick; if the worst case no longer
+                // guarantees it, this is not a free KO turn — fall through to
+                // the search, which prices the tera branch properly.
+                DamageContext teraCtx;
+                teraCtx.weather = state.weather();
+                teraCtx.terrain = state.terrain();
+                teraCtx.defenderSide = &oppCond;
                 for (const auto& t : predicted.possibleTeraTypes) {
                     const double eff = dex_.effectiveness(e.data->type, {t});
-                    if (eff == 0.0) cand.teraBlanked = true;
                     if (eff < 1.0) cand.teraSafe = false;
+                    Combatant teraDef = them;
+                    teraDef.teraType = t;
+                    if (!battle::calc::estimateDamage(us, teraDef, *e.data, dex_, teraCtx)
+                             .guaranteedKO(oppHp)) {
+                        cand.teraBlanked = true;
+                    }
                 }
             }
             // Prefer: not lock-risky > robust to defensive tera > accuracy.
@@ -680,11 +769,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             };
             if (!bestKO.e || better(cand, bestKO)) bestKO = cand;
         }
-        // A lock-risky pick, or a KO a plausible defensive tera blanks while
-        // they threaten to KO us back, goes through the search instead (3 of
-        // 21 gKO firings were tera-falsified, each losing the pivotal mon).
+        // A lock-risky pick, or a KO a plausible defensive tera blanks, goes
+        // through the search instead (3 of 21 gKO firings were
+        // tera-falsified, each losing the pivotal mon).
         if (bestKO.e && bestKO.lockRisky) bestKO.e = nullptr;
-        if (bestKO.e && bestKO.teraBlanked && theyCanKOUs) bestKO.e = nullptr;
+        if (bestKO.e && bestKO.teraBlanked) bestKO.e = nullptr;
         // A revealed teammate that's immune to the chosen move (by type, or by
         // an ability that is its only possibility) can turn the "free" KO turn
         // into a free switch-in for them — but only abandon the shortcut when
@@ -799,14 +888,16 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         } else if (!doomed.empty() && sweepPenalty(*opp, req.team, state) > 80.0) {
             // All-doomed vs a census-confirmed sweeper (mirrors pickSwitch):
             // survival margin is noise — allow only the lowest-stake sack
-            // (HP + revenge + chip) and preserve revenge killers for the
-            // free turn after it drops, unless one is the only option.
+            // (HP + revenge + chip), preserve revenge killers for the free
+            // turn after it drops (unless one is the only option), and prefer
+            // a chipped mon over any full-HP one.
             const auto stakeOf = [&](size_t idx) {
                 const auto& slot = req.team[idx];
                 return slotHpPercent(slot) + revengeBonus(slot, *opp, state) +
                        std::min(bestAttackFrom(slot, *opp, state), 100.0);
             };
             bool found = false;
+            bool sackChipped = false;
             size_t sackIdx = 0;
             double sackStake = 0;
             for (const bool preserveRevenge : {true, false}) {
@@ -816,10 +907,15 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                         continue;
                     }
                     const double stake = stakeOf(d.index);
-                    if (!found || stake < sackStake) {
+                    const bool isChipped = slotHpPercent(req.team[d.index]) < 99.5;
+                    const bool better = !found ||
+                                        (isChipped != sackChipped ? isChipped
+                                                                  : stake < sackStake);
+                    if (better) {
                         found = true;
                         sackIdx = d.index;
                         sackStake = stake;
+                        sackChipped = isChipped;
                     }
                 }
                 if (found) break;  // only fall back to revenge killers if forced
@@ -925,6 +1021,43 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     world.them.teraAvailable = true;
                 }
             }
+            // Zoroark Illusion (minimum viable): while their team still has
+            // unrevealed slots and no Zoroark form has been revealed, ONE
+            // sampled world models "the active" as that Zoroark — otherwise
+            // Illusion is a permanent blind spot and gKOs walk into the
+            // wrong typing.
+            if (w == 1 && sim.them.hiddenCount > 0 && !world.them.mons.empty() &&
+                !world.them.mons[world.them.active].fainted()) {
+                const char* zoroId = nullptr;
+                for (const char* z : {"zoroarkhisui", "zoroark"}) {
+                    if (!dex_.randbats(z)) continue;
+                    bool revealed = false;
+                    for (const auto& obs : state.opponentTeam()) {
+                        if (util::toId(obs.species) == z) revealed = true;
+                    }
+                    if (!revealed) {
+                        zoroId = z;
+                        break;
+                    }
+                }
+                const data::Species* zs = zoroId ? dex_.species(zoroId) : nullptr;
+                const data::RandbatsSet* zset = zoroId ? dex_.randbats(zoroId) : nullptr;
+                if (zs && zset) {
+                    auto& active = world.them.mons[world.them.active];
+                    search::SimMon zoro;
+                    zoro.c.level = zset->level;
+                    zoro.c.species = zs->name;
+                    zoro.c.types = zs->types;
+                    zoro.c.stats =
+                        battle::calc::estimateRandbatsStats(zs->baseStats, zset->level);
+                    zoro.c.ability = "illusion";
+                    zoro.c.hpPercent = active.c.hpPercent;  // what the fake shows
+                    zoro.c.boosts = active.c.boosts;
+                    zoro.c.status = active.c.status;
+                    zoro.moves = zset->allMoves();
+                    world.them.mons[world.them.active] = std::move(zoro);
+                }
+            }
             for (const auto& e : mcts::runSearch(world, dex_, budget)) {
                 const std::string key =
                     e.action.kind == search::Action::Switch
@@ -1006,16 +1139,17 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     tera = false;
                 }
                 // Tera discipline (mirrors withTera): damaging move that
-                // converts a non-KO into a KO or flips a revealed SE hit.
+                // converts a non-KO into a KO or flips a revealed SE hit —
+                // and never on a move that already KOs without it.
                 if (tera) {
-                    if (e.data->category == data::MoveCategory::Status) {
+                    if (e.data->category == data::MoveCategory::Status ||
+                        e.damage.guaranteedKO(oppHp)) {
                         tera = false;
                     } else {
                         Combatant teraUs = us;
                         teraUs.teraType = req.teraType;
                         const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
-                        const bool convertsKO = !e.damage.guaranteedKO(oppHp) &&
-                                                teraDmg.guaranteedKO(oppHp);
+                        const bool convertsKO = teraDmg.guaranteedKO(oppHp);
                         if (!convertsKO && !teraFlipsDefense) tera = false;
                     }
                 }

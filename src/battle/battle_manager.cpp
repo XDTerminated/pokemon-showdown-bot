@@ -73,6 +73,19 @@ void BattleManager::handleMessage(const protocol::Message& msg) {
             pendingSearch_ = false;
             queueNext();
         }
+    } else if (msg.type == "raw" &&
+               msg.raw.find("message-throttle-notice") != std::string::npos) {
+        // The throttle notice arrives with an EMPTY room, so it must be
+        // handled here — an in-room check never fires. It's the only trace of
+        // a silently-dropped message; any outstanding choice was likely the
+        // victim, so resend every pending one.
+        for (auto& [room, st] : battles_) {
+            if (st.over || st.pendingChoice.empty()) continue;
+            std::cerr << "[battle] " << room
+                      << ": server throttle dropped a message; resending choice\n";
+            st.pendingChoiceSent = std::chrono::steady_clock::now();
+            client_.sendRoom(room, st.pendingChoice);
+        }
     } else if (msg.type == "updatechallenges") {
         handleChallenges(protocol::joinArgs(msg.args));
     } else if (msg.type == "pm" && msg.args.size() > 3 &&
@@ -103,6 +116,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
     auto& state = battles_[msg.room];
     if (state.over) return;
 
+    state.lastRoomMsg = std::chrono::steady_clock::now();  // watchdog: room is alive
     state.state.observe(msg, userId_);
     observeTurnOrder(state, msg);
 
@@ -122,30 +136,34 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
         state.pendingChoiceRqid = -1;
         const std::string json = protocol::joinArgs(msg.args);
         if (!json.empty()) handleRequest(msg.room, json);
-    } else if (msg.type == "raw") {
-        // The throttle notice is the only trace of a silently-dropped message;
-        // if a choice is outstanding, it was very likely the victim.
-        if (msg.raw.find("message-throttle-notice") != std::string::npos &&
-            !state.pendingChoice.empty()) {
-            std::cerr << "[battle] " << msg.room
-                      << ": server throttle dropped our choice; resending\n";
-            state.pendingChoiceSent = std::chrono::steady_clock::now();
-            client_.sendRoom(msg.room, state.pendingChoice);
-        }
     } else if (msg.type == "error") {
         // |error| is the generic command-failure channel. Only fall back to
         // "default" for genuine choice rejections — a default sent after an
         // unrelated error would silently REPLACE a valid pending choice.
         const std::string err = protocol::joinArgs(msg.args);
         std::cerr << "[battle] " << msg.room << ": " << msg.raw << "\n";
-        const bool choiceError = err.rfind("[Invalid choice]", 0) == 0 ||
-                                 err.rfind("[Unavailable choice]", 0) == 0;
-        if (choiceError && state.rqid > 0 && state.defaultedRqid != state.rqid) {
-            state.defaultedRqid = state.rqid;
-            state.pendingChoice = "/choose default|" + std::to_string(state.rqid);
-            state.pendingChoiceRqid = state.rqid;
-            state.pendingChoiceSent = std::chrono::steady_clock::now();
-            client_.sendRoom(msg.room, state.pendingChoice);
+        // Errors that mean our choice already STOOD (a duplicate /choose after
+        // the server accepted the original) or that there was nothing to
+        // choose at all: the position is resolved. Falling back to "default"
+        // here REPLACED the searched move with a blind first-slot pick — the
+        // watchdog's spurious resends corrupted 5 audited decisions this way.
+        const bool alreadyResolved =
+            err.find("too late to make a different move") != std::string::npos ||
+            err.find("There's nothing to choose") != std::string::npos ||
+            err.find("not allowed to choose actions") != std::string::npos;
+        if (alreadyResolved) {
+            state.pendingChoice.clear();
+            state.pendingChoiceRqid = -1;
+        } else {
+            const bool choiceError = err.rfind("[Invalid choice]", 0) == 0 ||
+                                     err.rfind("[Unavailable choice]", 0) == 0;
+            if (choiceError && state.rqid > 0 && state.defaultedRqid != state.rqid) {
+                state.defaultedRqid = state.rqid;
+                state.pendingChoice = "/choose default|" + std::to_string(state.rqid);
+                state.pendingChoiceRqid = state.rqid;
+                state.pendingChoiceSent = std::chrono::steady_clock::now();
+                client_.sendRoom(msg.room, state.pendingChoice);
+            }
         }
     } else if (msg.type == "deinit") {
         // Room closed under us without a result (kick, expiry). Don't count it
@@ -171,17 +189,23 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
     }
 }
 
-// Choice watchdog: the server throttle can eat a /choose without an |error|
-// (5 of 32 audited losses timed out that way). If a choice has been
-// outstanding for 15s with no |request|/|turn| movement, send it again —
-// a duplicate of an accepted choice is rejected harmlessly.
+// Choice watchdog, last resort only: the server throttle can eat a /choose
+// without an |error| (5 of 32 audited losses timed out that way), but a
+// too-eager resend is WORSE — the 15s version fired 42 times while the
+// opponent was merely thinking, and the "[Invalid choice] Sorry, too late..."
+// rejections it drew cascaded into defaults that replaced searched moves.
+// Resend only when the whole room has gone silent (no message for 25s), the
+// choice has been outstanding 45s, and we haven't already resent this rqid.
 void BattleManager::tick() {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto now = std::chrono::steady_clock::now();
     for (auto& [room, state] : battles_) {
         if (state.over || state.pendingChoice.empty()) continue;
-        if (now - state.pendingChoiceSent < std::chrono::seconds(15)) continue;
-        std::cerr << "[battle] " << room << ": choice unanswered for 15s; resending "
+        if (now - state.lastRoomMsg < std::chrono::seconds(25)) continue;
+        if (now - state.pendingChoiceSent < std::chrono::seconds(45)) continue;
+        if (state.resentRqid == state.pendingChoiceRqid) continue;  // one resend max
+        state.resentRqid = state.pendingChoiceRqid;
+        std::cerr << "[battle] " << room << ": room silent and choice unanswered; resending "
                   << state.pendingChoice << "\n";
         state.pendingChoiceSent = now;
         client_.sendRoom(room, state.pendingChoice);

@@ -447,6 +447,35 @@ int main(int argc, char** argv) {
     CHECK(battle::calc::estimateDamage(diceChomp, blissey, *tripleaxel, dex).maxDamage ==
           battle::calc::estimateDamage(garchomp, blissey, *tripleaxel, dex).maxDamage);
 
+    // --- Air Lock / Cloud Nine: weather mods vanish while either active has
+    // it; weather-dependent accuracy (Thunder in rain) is suppressed too. ---
+    {
+        DamageContext rain;
+        rain.weather = "RainDance";
+        const auto boosted = battle::calc::estimateDamage(greninja, blissey, *surf, dex, rain);
+        const auto calm = battle::calc::estimateDamage(greninja, blissey, *surf, dex);
+        CHECK(boosted.maxDamage > calm.maxDamage);  // rain boosts Water
+        Combatant cloudNine = blissey;
+        cloudNine.ability = "cloudnine";
+        const auto suppressed =
+            battle::calc::estimateDamage(greninja, cloudNine, *surf, dex, rain);
+        CHECK(suppressed.maxDamage == calm.maxDamage);  // defender's Cloud Nine
+        Combatant airLockAtk = greninja;
+        airLockAtk.ability = "airlock";
+        CHECK(battle::calc::estimateDamage(airLockAtk, blissey, *surf, dex, rain).maxDamage ==
+              calm.maxDamage);  // attacker's Air Lock
+
+        const data::MoveData* thunder = dex.move("thunder");
+        const data::MoveData* blizzard = dex.move("blizzard");
+        CHECK(thunder && blizzard);
+        CHECK(battle::calc::moveAccuracy(*thunder, "") == 0.7);
+        CHECK(battle::calc::moveAccuracy(*thunder, "RainDance") == 1.0);
+        CHECK(battle::calc::moveAccuracy(*thunder, "SunnyDay") == 0.5);
+        CHECK(battle::calc::moveAccuracy(*blizzard, "Snow") == 1.0);
+        CHECK(battle::calc::weatherNegated(airLockAtk, blissey));
+        CHECK(!battle::calc::weatherNegated(greninja, blissey));
+    }
+
     // --- Speed ---
     Combatant fast = garchomp;  // 209 speed
     CHECK(battle::calc::effectiveSpeed(fast, false) == 209);

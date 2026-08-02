@@ -84,12 +84,6 @@ Dex Dex::load(const std::string& dataDir) {
                    : cat == "Special"  ? MoveCategory::Special
                                        : MoveCategory::Status;
         m.inflictsStatus = entry.value("status", "");
-        if (entry.value("target", "") == "self" && entry.contains("boosts") &&
-            entry["boosts"].is_object()) {
-            for (const auto& [stat, amount] : entry["boosts"].items()) {
-                if (amount.is_number()) m.selfBoostSum += amount.get<int>();
-            }
-        }
         m.heals = entry.contains("flags") && entry["flags"].contains("heal");
         if (entry.contains("flags")) {
             const auto& f = entry["flags"];
@@ -100,15 +94,29 @@ Dex Dex::load(const std::string& dataDir) {
             m.isPulse = f.contains("pulse");
             m.isPowder = f.contains("powder");
         }
+        // Self stat changes: status moves with target "self" (Swords Dance)
+        // carry top-level boosts; damaging moves carry them under "self"
+        // (Leaf Storm's -2 SpA, Superpower's -1/-1). Both land in the same
+        // fields so the sim can apply them — and invert them for Contrary.
+        const nlohmann::json* selfBoosts = nullptr;
         if (entry.value("target", "") == "self" && entry.contains("boosts") &&
             entry["boosts"].is_object()) {
-            const auto& b = entry["boosts"];
+            selfBoosts = &entry["boosts"];
+        } else if (entry.contains("self") && entry["self"].is_object() &&
+                   entry["self"].contains("boosts") && entry["self"]["boosts"].is_object()) {
+            selfBoosts = &entry["self"]["boosts"];
+        }
+        if (selfBoosts) {
+            const auto& b = *selfBoosts;
             m.selfBoostAtk = b.value("atk", 0);
             m.selfBoostSpa = b.value("spa", 0);
             m.selfBoostDef = b.value("def", 0);
             m.selfBoostSpd = b.value("spd", 0);
             m.selfBoostSpe = b.value("spe", 0);
+            m.selfBoostSum = m.selfBoostAtk + m.selfBoostSpa + m.selfBoostDef +
+                             m.selfBoostSpd + m.selfBoostSpe;
         }
+        m.hasCrashDamage = entry.value("hasCrashDamage", false);
         // Secondary effects: single object or "secondaries" array (Ice Fang etc).
         auto readSecondary = [&m](const nlohmann::json& sec) {
             const double chance = sec.value("chance", 0) / 100.0;

@@ -99,12 +99,16 @@ int main(int argc, char** argv) {
     // teammate is immune to the chosen move (4 gKO turns were wasted into
     // immune switch-ins in one session). Garchomp EQ is a guaranteed KO on
     // Magnezone; a revealed EQ-immune Corviknight bench mon sends the decision
-    // through the search instead. ---
+    // through the search instead. Their side's tera is already SPENT (revealed
+    // on Gholdengo) so the tera-blank veto — Magnezone can roll tera Flying —
+    // stays out of this test's way. ---
     {
         const std::string base =
             ">battle-gen9randombattle-2\n"
             "|player|p1|OurBot|169|\n"
             "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Spent|Gholdengo, L80|100/100\n"
+            "|-terastallize|p2a: Spent|Steel\n"
             "|switch|p2a: Foe|Magnezone, L80|100/100\n";
         battle::Request req;
         req.moves.push_back({"earthquake", "Earthquake", 16, false});
@@ -144,6 +148,25 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- Tera-blank gKO veto (re-added): with their tera UNSPENT, Magnezone
+    // can roll tera Flying and blank the "guaranteed" Earthquake outright —
+    // the shortcut must fall through to the search, which prices the tera
+    // branch (3 of 21 audited gKO firings were tera-falsified). ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-7\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Magnezone, L80|100/100\n");
+        battle::Request req;
+        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, state);
+        CHECK(agent.lastDecision() != "guaranteed KO");
+    }
+
     // --- Revenge bonus is ADDITIVE: the opponent's Corviknight sits at 18%;
     // Garchomp outspeeds it and Stone Edge covers its remaining HP, so its
     // chip + speed + revenge stack must outrank Torkoal's bigger raw chip
@@ -170,10 +193,11 @@ int main(int argc, char** argv) {
     }
 
     // --- Scored sack: when EVERY candidate is doomed AND the opponent trips
-    // the sweep census (> 80), sack the lowest stake (HP + revenge + chip)
+    // the sweep census (> 80 — its survivability gate means the threat must
+    // be reasonably healthy), sack the lowest stake (HP + revenge + chip)
     // instead of the best survival margin, and hard-preserve revenge killers.
-    // A +6 Ursaring at 25% HP kills all three on arrival; Mienshao (20%,
-    // outspeeds and CC covers 25%) revenges, so despite being the lowest-HP
+    // A +6 Ursaring at 60% HP kills all three on arrival; Mienshao (20%,
+    // outspeeds and CC covers 60%) revenges, so despite being the lowest-HP
     // mon it must be preserved and Torkoal (lower stake than Slowbro) fed. ---
     {
         const std::string frame =
@@ -182,7 +206,7 @@ int main(int argc, char** argv) {
             "|switch|p1a: Us|Garchomp, L80|100/100\n"
             "|switch|p2a: Foe|Ursaring, L84|100/100\n"
             "|-boost|p2a: Foe|atk|6\n"
-            "|-damage|p2a: Foe|25/100\n"
+            "|-damage|p2a: Foe|60/100\n"
             "|move|p2a: Foe|Facade|p1a: Us\n"
             "|faint|p1a: Us\n";
         const battle::BattleState state = makeState(frame);
@@ -321,6 +345,65 @@ int main(int argc, char** argv) {
             makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
         const std::string choice = agent.choose(req, state);
         CHECK(choice.rfind("switch", 0) == 0);
+    }
+
+    // --- Recoil hard-veto: never click a recoil move whose expected recoil
+    // is lethal from our current HP — unless it guarantees the KO (trading
+    // the last sliver for a kill is fine). ---
+    {
+        const std::string frame =
+            ">battle-gen9randombattle-8\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Corviknight, L80|8/100\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100\n";
+        const battle::BattleState state = makeState(frame);
+        battle::Request req;
+        req.moves.push_back({"bravebird", "Brave Bird", 16, false});
+        req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird"}, 8, true));
+        bot::SmartAgent agent(dex, 2);
+        CHECK(agent.choose(req, state) == "default");  // the only move is suicide
+
+        battle::Request healthy = req;  // at full HP the same click is fine
+        healthy.team[0] = makeSlot(dex, "Corviknight", 80, {"bravebird"}, 100, true);
+        CHECK(agent.choose(healthy, state) == "move 1");
+
+        // Guaranteed-KO exception: vs a 3% target the trade is allowed.
+        const battle::BattleState lowFoe = makeState(
+            ">battle-gen9randombattle-9\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Corviknight, L80|8/100\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100\n"
+            "|-damage|p2a: Foe|3/100\n");
+        CHECK(agent.choose(req, lowFoe) == "move 1");
+    }
+
+    // --- Status hard-filters: hazards already up / target already seeded are
+    // dead clicks the agent must never even list as options. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-10\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Blissey, L80|100/100\n";
+        battle::Request req;
+        req.moves.push_back({"stealthrock", "Stealth Rock", 16, false});
+        req.moves.push_back({"leechseed", "Leech Seed", 16, false});
+        req.team.push_back(
+            makeSlot(dex, "Garchomp", 80, {"stealthrock", "leechseed"}, 100, true));
+
+        {  // Both no-ops (SR up, target seeded): nothing left -> default.
+            const battle::BattleState state = makeState(
+                base +
+                "|-sidestart|p2: Opponent|move: Stealth Rock\n"
+                "|-start|p2a: Foe|move: Leech Seed\n");
+            bot::SmartAgent agent(dex, 2);
+            CHECK(agent.choose(req, state) == "default");
+        }
+        {  // Fresh field: both are live options again.
+            const battle::BattleState state = makeState(base);
+            bot::SmartAgent agent(dex, 2);
+            CHECK(agent.choose(req, state) != "default");
+        }
     }
 
     if (failures == 0) {

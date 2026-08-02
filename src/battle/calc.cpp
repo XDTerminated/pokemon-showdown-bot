@@ -169,13 +169,33 @@ bool defenderImmune(const Combatant& defender, const std::string& moveType) {
 
 }  // namespace
 
+bool weatherNegated(const Combatant& a, const Combatant& b) {
+    const auto negates = [](const std::string& ab) {
+        return ab == "airlock" || ab == "cloudnine";
+    };
+    return negates(a.ability) || negates(b.ability);
+}
+
+double moveAccuracy(const data::MoveData& move, const std::string& weather) {
+    if (move.name == "Thunder" || move.name == "Hurricane") {
+        if (weather == "RainDance") return 1.0;
+        if (weather == "SunnyDay") return 0.5;
+    }
+    if (move.name == "Blizzard" && (weather == "Snow" || weather == "Hail")) return 1.0;
+    return move.accuracyFraction();
+}
+
 DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defender,
                               const data::MoveData& move, const data::Dex& dex,
                               const DamageContext& ctx) {
     DamageEstimate out;
     if (move.category == data::MoveCategory::Status) return out;
 
-    const std::string moveType = resolveMoveType(move, attacker, ctx.weather);
+    // Air Lock / Cloud Nine on either active nullifies every weather effect
+    // (a Rain-boosted Water gKO into a Golduck's Cloud Nine was 33% short).
+    const std::string weather = weatherNegated(attacker, defender) ? "" : ctx.weather;
+
+    const std::string moveType = resolveMoveType(move, attacker, weather);
     const int steps = typeModSteps(moveType, defender, dex);
     if (steps == kImmune) return out;
     if (defenderImmune(defender, moveType)) return out;
@@ -303,10 +323,10 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
                               : (physical ? defender.boosts.def : defender.boosts.spd);
     int defStat = boostedStat(rawDef, defStages);
     // Sand grants Rock-types 1.5x SpD; snow grants Ice-types 1.5x Def (gen 9).
-    if (!physical && ctx.weather == "Sandstorm" && hasType(defender.types, "Rock")) {
+    if (!physical && weather == "Sandstorm" && hasType(defender.types, "Rock")) {
         defStat = defStat * 3 / 2;
     }
-    if (physical && ctx.weather == "Snow" && hasType(defender.types, "Ice")) {
+    if (physical && weather == "Snow" && hasType(defender.types, "Ice")) {
         defStat = defStat * 3 / 2;
     }
     if (defStat < 1) defStat = 1;
@@ -341,9 +361,9 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
 
     // Weather is a modifier applied BEFORE the random roll.
     double weatherMod = 1.0;
-    if (ctx.weather == "RainDance") {
+    if (weather == "RainDance") {
         weatherMod = moveType == "Water" ? 1.5 : moveType == "Fire" ? 0.5 : 1.0;
-    } else if (ctx.weather == "SunnyDay") {
+    } else if (weather == "SunnyDay") {
         weatherMod = moveType == "Fire" ? 1.5 : moveType == "Water" ? 0.5 : 1.0;
     }
     if (weatherMod != 1.0) base = pokeRound(base * weatherMod);

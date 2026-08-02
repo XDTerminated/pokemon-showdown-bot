@@ -32,9 +32,12 @@ public:
 
     void onLoggedIn();  // called once per login: start searching or challenging
     void handleMessage(const protocol::Message& msg);
-    // Called from the main loop (~200ms): resends a /choose the server has
-    // neither answered with a |request|/|turn| nor rejected within 15s — the
-    // throttle can silently discard choices, which stalls the battle timer out.
+    // Called from the main loop (~200ms): last-resort resend of a /choose the
+    // server has neither answered nor rejected. Fires only when the whole
+    // room has been silent >= 25s AND the choice has been outstanding >= 45s,
+    // at most ONCE per rqid — the 15s version resent while the opponent was
+    // merely thinking (42 spurious resends; the "too late" errors they drew
+    // cascaded into defaults that REPLACED searched moves 5 times).
     void tick();
 
     // Finished the configured number of battles AND nothing is still live —
@@ -51,11 +54,17 @@ private:
         BattleState state;       // everything observed about this battle
 
         // Last "/choose ...|rqid" sent and still unanswered. Cleared by the
-        // next |request| or |turn|; resent by tick() after 15s and immediately
-        // on a |raw| message-throttle-notice (the server ate the original).
+        // next |request| or |turn|; resent by tick() after prolonged room
+        // silence (once per rqid) and immediately on a global |raw|
+        // message-throttle-notice (the server ate the original).
         std::string pendingChoice;
         int pendingChoiceRqid = -1;
         std::chrono::steady_clock::time_point pendingChoiceSent{};
+        // Watchdog inputs: when THIS room last produced any message, and the
+        // rqid we already resent once (a second resend never helps — if the
+        // first duplicate was rejected, the original is being processed).
+        std::chrono::steady_clock::time_point lastRoomMsg{};
+        int resentRqid = -1;
 
         // Turn-order observation for Choice Scarf inference.
         double ourEffSpeed = 0;      // our active's effective speed (from the request)

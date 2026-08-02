@@ -154,14 +154,18 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         if (attacker.fainted()) return false;
     }
 
+    // Contrary inverts every stat change applied to its owner: Leaf Storm /
+    // Superpower / Overheat users GAIN instead of dropping.
+    const int selfBoostDir = attacker.c.ability == "contrary" ? -1 : 1;
+
     if (move->category == data::MoveCategory::Status) {
         // Self boosts.
         auto& b = attacker.c.boosts;
-        b.atk = clampStage(b.atk + move->selfBoostAtk);
-        b.spa = clampStage(b.spa + move->selfBoostSpa);
-        b.def = clampStage(b.def + move->selfBoostDef);
-        b.spd = clampStage(b.spd + move->selfBoostSpd);
-        b.spe = clampStage(b.spe + move->selfBoostSpe);
+        b.atk = clampStage(b.atk + selfBoostDir * move->selfBoostAtk);
+        b.spa = clampStage(b.spa + selfBoostDir * move->selfBoostSpa);
+        b.def = clampStage(b.def + selfBoostDir * move->selfBoostDef);
+        b.spd = clampStage(b.spd + selfBoostDir * move->selfBoostSpd);
+        b.spe = clampStage(b.spe + selfBoostDir * move->selfBoostSpe);
         // Healing: per-move fraction (Rest is a full heal plus its 2-turn
         // sleep, priced by statusValue; Strength Sap approximated as 40).
         if (move->heals) {
@@ -219,7 +223,11 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     ctx.defenderSwitchedIn = defenderSwitchedIn;  // Stakeout doubling
     const DamageEstimate est =
         battle::calc::estimateDamage(attacker.c, defender.c, *move, dex, ctx);
-    double dealt = est.expected() * move->accuracyFraction();
+    // Weather-dependent accuracy (Thunder/Hurricane in rain, Blizzard in
+    // snow), suppressed when an Air Lock / Cloud Nine active negates weather.
+    const std::string effWeather =
+        battle::calc::weatherNegated(attacker.c, defender.c) ? std::string() : weather;
+    double dealt = est.expected() * battle::calc::moveAccuracy(*move, effWeather);
     if (attacker.confused) dealt *= 0.67;  // the self-hit chance above
     // Protect: a fresh Protect blanks the hit outright; a consecutive one only
     // succeeds 1/3 of the time, so EV-scale instead of skipping.
@@ -266,6 +274,39 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         defenderProtectChance < 0.5 && defender.c.status.empty() &&
         !statusImmune(defender, move->secondaryStatus)) {
         defender.c.status = move->secondaryStatus;
+    }
+    // Self stat changes of damaging moves (Leaf Storm -2 SpA, Superpower
+    // -1 Atk/-1 Def...), inverted into free setup by Contrary above.
+    if (!attacker.fainted() &&
+        (move->selfBoostAtk != 0 || move->selfBoostSpa != 0 || move->selfBoostDef != 0 ||
+         move->selfBoostSpd != 0 || move->selfBoostSpe != 0)) {
+        auto& b = attacker.c.boosts;
+        b.atk = clampStage(b.atk + selfBoostDir * move->selfBoostAtk);
+        b.spa = clampStage(b.spa + selfBoostDir * move->selfBoostSpa);
+        b.def = clampStage(b.def + selfBoostDir * move->selfBoostDef);
+        b.spd = clampStage(b.spd + selfBoostDir * move->selfBoostSpd);
+        b.spe = clampStage(b.spe + selfBoostDir * move->selfBoostSpe);
+    }
+    // KO-triggered snowball abilities: Moxie / Chilling Neigh +1 Atk, Grim
+    // Neigh +1 SpA, Beast Boost +1 to the best raw stat (4 of 10 audited
+    // losses were snowballs the sim priced at zero).
+    if (defender.fainted() && !attacker.fainted()) {
+        const std::string& ab = attacker.c.ability;
+        auto& b = attacker.c.boosts;
+        if (ab == "moxie" || ab == "chillingneigh" || ab == "asoneglastrier") {
+            b.atk = clampStage(b.atk + 1);
+        } else if (ab == "grimneigh" || ab == "asonespectrier") {
+            b.spa = clampStage(b.spa + 1);
+        } else if (ab == "beastboost") {
+            const auto& st = attacker.c.stats;
+            int* best = &b.atk;
+            int bestStat = st.atk;
+            if (st.def > bestStat) { bestStat = st.def; best = &b.def; }
+            if (st.spa > bestStat) { bestStat = st.spa; best = &b.spa; }
+            if (st.spd > bestStat) { bestStat = st.spd; best = &b.spd; }
+            if (st.spe > bestStat) { bestStat = st.spe; best = &b.spe; }
+            *best = clampStage(*best + 1);
+        }
     }
     return defender.fainted();
 }
@@ -337,6 +378,9 @@ void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data:
     out.substitute = out.leechSeed = out.confused = out.encored = false;  // volatiles end
     out.toxCounter = 0;  // the toxic ramp restarts after a switch
     out.lastMove.clear();
+    // Stat stages don't follow a mon to the bench: without this reset the
+    // bench sweep census read phantom +N stages off previously-active mons.
+    out.c.boosts.reset();
     if (out.c.ability == "regenerator" && !out.fainted()) {
         out.c.hpPercent = std::min(100, out.c.hpPercent + 33);
     }
@@ -418,9 +462,13 @@ double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex
     DamageContext ctx;
     ctx.weather = s.weather;
     ctx.terrain = s.terrain;
-    return battle::calc::estimateDamage(atk.mons[atk.active].c, def.mons[def.active].c, *m,
-                                        dex, ctx)
-        .expected();
+    double v = battle::calc::estimateDamage(atk.mons[atk.active].c, def.mons[def.active].c,
+                                            *m, dex, ctx)
+                   .expected();
+    // A Contrary mon's Leaf Storm-class drop is really setup: give the row
+    // the same pruning protection a Swords Dance gets.
+    if (atk.mons[atk.active].c.ability == "contrary" && m->selfBoostSum < 0) v += 45;
+    return v;
 }
 
 void pruneActions(std::vector<Action>& actions, const SimState& s, bool ours, size_t keep,
@@ -710,6 +758,9 @@ double evaluate(const SimState& s, const data::Dex& dex) {
                                            const std::vector<std::string>& moves,
                                            const battle::SideConditions* defSide) {
         double best = 0;
+        const std::string effWeather =
+            battle::calc::weatherNegated(attacker.c, defender.c) ? std::string()
+                                                                 : s.weather;
         for (const auto& mid : moves) {
             const data::MoveData* md = dex.move(mid);
             if (!md || md->category == data::MoveCategory::Status) continue;
@@ -720,21 +771,24 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             best = std::max(best, battle::calc::estimateDamage(attacker.c, defender.c, *md,
                                                                dex, ctx)
                                           .expected() *
-                                      md->accuracyFraction());
+                                      battle::calc::moveAccuracy(*md, effWeather));
         }
         return best;
     };
 
-    // Sweep census: an opposing mon is priced by what it DOES — how many of
-    // our living mons its best hit OHKOs or 2HKOs — instead of a flat stage
+    // Sweep census: a mon is priced by what it DOES — how many of the other
+    // side's living mons its best hit OHKOs or 2HKOs — instead of a flat stage
     // fee (the old -70/stage priced a +2/+2/+2 Shell Smasher at half a mon;
     // its 140-BP Stored Power swept five). The census is CONTINUOUS: it runs
     // even at zero boosts (an unboosted wallbreaker that deletes the whole
     // team is a sweep in progress), with boosts scaling the fee from 30% up
-    // to full and the total capped at 130 so it can't drown the rest of the
-    // eval. Body Press counts Def stages via the role-union threat flag; any
-    // positive Speed counts at least +1 (the old /2 rounded +1 Spe to zero).
-    const auto sweepPenalty = [&](const SimMon& threat) {
+    // to full. Instead of a hard 130 cap the total soft-saturates
+    // (200*raw/(raw+200)) so +2..+6 keep differentiating, and a survivability
+    // gate scales it by the threat's own HP — a 6-16%-HP "sweeper" that dies
+    // to any chip must score low. Body Press counts Def stages via the
+    // role-union threat flag; any positive Speed counts at least +1 (the old
+    // /2 rounded +1 Spe to zero).
+    const auto sweepPenalty = [&](const SimMon& threat, const SimSide& victims) {
         int offStages = std::max(threat.c.boosts.atk, threat.c.boosts.spa);
         bool bodyPress = threat.bodyPressThreat;
         for (const auto& mid : threat.moves) {
@@ -750,9 +804,9 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             moves.push_back("bodypress");  // union threat, not in the sampled set
         }
         double penalty = 0;
-        for (const auto& mon : s.us.mons) {
+        for (const auto& mon : victims.mons) {
             if (mon.fainted()) continue;
-            const double dmg = bestMoveDamage(threat, mon, moves, &s.us.cond);
+            const double dmg = bestMoveDamage(threat, mon, moves, &victims.cond);
             // Cap each victim's fear at its remaining stake (alive bonus +
             // HP): a 90-point OHKO fee on a 20%-HP mon would exceed what
             // the mon is worth, rewarding the search for SACKING it to
@@ -762,28 +816,35 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             else if (2 * dmg >= mon.c.hpPercent) penalty += std::min(40.0, stake);
         }
         const double scale = std::clamp(0.30 + 0.15 * offStages, 0.30, 1.0);
-        return std::min(130.0, penalty * scale);
+        const double survival = std::clamp(threat.c.hpPercent / 60.0, 0.15, 1.0);
+        const double raw = penalty * scale * survival;
+        return 200.0 * raw / (raw + 200.0);
     };
+    // MIRRORED: both actives and both benches are priced. The one-sided
+    // version charged only us and shifted the turn-1 median eval to -18,
+    // biasing every root decision toward panic (target ~0 on symmetric
+    // openings). Bench threats count at 0.15 weight, picking the bench mon
+    // by its computed fee — the old highest-HP pick priced the wrong mon.
     const auto& oppActive = s.them.mons[s.them.active];
-    if (!oppActive.fainted()) score -= sweepPenalty(oppActive);
-    // The census also covers their healthiest revealed BENCH mon at 40%
-    // weight: 9 audited losses sat at eval > +100 while the sweeper that won
-    // the game was still benched and priced at nothing.
-    const SimMon* benchThreat = nullptr;
-    for (size_t i = 0; i < s.them.mons.size(); ++i) {
-        if (i == s.them.active || s.them.mons[i].fainted()) continue;
-        if (!benchThreat || s.them.mons[i].c.hpPercent > benchThreat->c.hpPercent) {
-            benchThreat = &s.them.mons[i];
+    const auto& ourActive = s.us.mons[s.us.active];
+    if (!oppActive.fainted()) score -= sweepPenalty(oppActive, s.us);
+    if (!ourActive.fainted()) score += sweepPenalty(ourActive, s.them);
+    const auto benchFee = [&](const SimSide& threats, const SimSide& victims) {
+        double fee = 0;
+        for (size_t i = 0; i < threats.mons.size(); ++i) {
+            if (i == threats.active || threats.mons[i].fainted()) continue;
+            fee = std::max(fee, sweepPenalty(threats.mons[i], victims));
         }
-    }
-    if (benchThreat) score -= 0.4 * sweepPenalty(*benchThreat);
+        return fee;
+    };
+    score -= 0.15 * benchFee(s.them, s.us);
+    score += 0.15 * benchFee(s.us, s.them);
 
     // No-progress: our active can't out-damage the opposing active's per-turn
     // recovery and can't KO within 3 turns — the position is a stall loss in
     // disguise, so switch/Encore/phaze rows must win over shuffling in place
     // (audit: an Arboliva Sub/Protect/Leech loop and an Illumise Roost loop
     // took 10 mons across 2 games at positive eval).
-    const auto& ourActive = s.us.mons[s.us.active];
     if (!ourActive.fainted() && !oppActive.fainted()) {
         const double ourBest =
             bestMoveDamage(ourActive, oppActive, ourActive.moves, &s.them.cond);
@@ -793,17 +854,33 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             if (md && md->heals) oppHeals = true;
         }
         const double recovery = oppHeals ? 50.0 : 6.0;  // heal move, else Leftovers pace
-        if (ourBest < recovery && 3.0 * ourBest < oppActive.c.hpPercent) score -= 120;
+        // Attrition: residual damage on OUR active (poison, toxic ramp, Leech
+        // Seed) is part of the no-progress ledger — out-chipping their
+        // Leftovers while bleeding faster than that is still a stall loss.
+        double ourResidual = 0;
+        if (ourActive.c.status == "psn" || ourActive.c.status == "brn") ourResidual += 6;
+        else if (ourActive.c.status == "tox") ourResidual += 6.25 * (ourActive.toxCounter + 1);
+        if (ourActive.leechSeed) ourResidual += 12;
+        if (ourBest < recovery + ourResidual && 3.0 * ourBest < oppActive.c.hpPercent) {
+            score -= 120;
+        }
 
-        // Free-setup penalty, post-boost only: once their active has visibly
-        // boosted AND our best expected hit is under a quarter of its current
-        // HP, every turn we stall donates another boost — switching out must
-        // beat shuffling in place. (The pre-boost anticipatory version fired
-        // on every passive matchup and was reverted.)
+        // Free-setup penalty, post-boost only. Count only POSITIVE offensive
+        // stages (drops must not cancel: +2 Atk / -1 Spe is still a sweep in
+        // progress), and use a bar that scales with OUR damage — the old
+        // ourBest < 0.25*currentHP bar FELL as the sweeper got chipped, so
+        // the penalty vanished exactly when the chipped sweeper still had us
+        // helpless. If we can't remove half its current HP per turn, every
+        // stall turn donates another boost.
         const auto& ob = oppActive.c.boosts;
-        if (ob.atk + ob.def + ob.spa + ob.spd + ob.spe > 0 &&
-            ourBest < 0.25 * oppActive.c.hpPercent) {
-            score -= 60;
+        bool oppBodyPress = oppActive.bodyPressThreat;
+        for (const auto& mid : oppActive.moves) {
+            if (mid == "bodypress") oppBodyPress = true;
+        }
+        int offSum = std::max(0, ob.atk) + std::max(0, ob.spa) + std::max(0, ob.spe);
+        if (oppBodyPress) offSum += std::max(0, ob.def);
+        if (offSum > 0 && 2.0 * ourBest < oppActive.c.hpPercent) {
+            score -= 60 + 25.0 * offSum;
         }
     }
 

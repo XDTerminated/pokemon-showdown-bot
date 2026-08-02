@@ -78,8 +78,10 @@ private:
     int revengeBonus(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
                      const battle::BattleState& state) const;
     // Agent-side mirror of the evaluator's sweep census: OHKO/2HKO stakes over
-    // our living mons, boost-scaled and capped at 130. The single definition
-    // of "sweeper" for the all-doomed scored-sack branches (> 80 fires them).
+    // our living mons, boost-scaled, gated by the threat's own survivability
+    // (HP/60, floor 0.15) and soft-saturated at 200*raw/(raw+200). The single
+    // definition of "sweeper" for the all-doomed scored-sack branches (> 80
+    // fires them — which now requires a reasonably healthy threat).
     double sweepPenalty(const battle::ObservedPokemon& opp,
                         const std::vector<battle::TeamSlot>& team,
                         const battle::BattleState& state) const;

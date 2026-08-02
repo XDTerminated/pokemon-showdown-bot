@@ -146,16 +146,16 @@ int main(int argc, char** argv) {
         const double noFlag = evaluate(s, dex);
         s.them.mons[0].bodyPressThreat = true;
         const double withFlag = evaluate(s, dex);
-        CHECK(withFlag <= noFlag - 100);  // +4 Body Press: census near its 130 cap
+        CHECK(withFlag <= noFlag - 50);  // +4 Body Press census dwarfs the unboosted one
     }
 
     // --- Sweep census: continuous (fires at ZERO boosts on an unboosted
     // team-wide OHKO threat — the old offStages gate priced it at nothing),
-    // boost-scaled from 30% up to full, capped at 130, +1 Spe counts as
-    // boosted (the old /2 rounded it to zero), and the opponent's healthiest
-    // BENCH mon is priced at 40% weight (9 losses had eval > +100 with the
-    // sweeper still benched). The "harmless" twin (same state, threat's moves
-    // cleared) isolates the census from every other eval term. ---
+    // boost-scaled from 30% up to full, soft-saturated (200*raw/(raw+200))
+    // instead of hard-capped so +2..+6 keep differentiating, +1 Spe counts as
+    // boosted (the old /2 rounded it to zero), and BENCH mons are priced at
+    // 0.15 weight by their computed fee. The "harmless" twin (same state,
+    // threat's moves cleared) isolates the census from every other eval term. ---
     {
         SimState s;  // three OHKO victims of an unboosted Garchomp
         for (int i = 0; i < 3; ++i) {
@@ -165,10 +165,9 @@ int main(int argc, char** argv) {
         SimState harmless = s;
         harmless.them.mons[0].moves.clear();
         const double pen = evaluate(harmless, dex) - evaluate(s, dex);
-        CHECK(pen >= 60);   // fires unboosted: 3 OHKO stakes at the 0.30 floor
-        CHECK(pen <= 130);  // never past the cap
-
-        // +2 Atk: same victims, scaled up to the cap.
+        CHECK(pen >= 45);   // fires unboosted: 3 OHKO stakes at the 0.30 floor
+        CHECK(pen <= 130);
+        // +2 Atk: same victims, scaled up.
         SimState boosted = s;
         boosted.them.mons[0].c.boosts.atk = 2;
         SimState boostedHarmless = boosted;
@@ -176,7 +175,15 @@ int main(int argc, char** argv) {
         const double penBoosted =
             evaluate(boostedHarmless, dex) - evaluate(boosted, dex);
         CHECK(penBoosted > pen);
-        CHECK(penBoosted <= 130);
+        CHECK(penBoosted <= 200);  // soft saturation: asymptote, not a wall
+        // Soft saturation keeps differentiating where the old 130 cap clipped:
+        // +6 must still price above +2.
+        SimState maxed = s;
+        maxed.them.mons[0].c.boosts.atk = 6;
+        SimState maxedHarmless = maxed;
+        maxedHarmless.them.mons[0].moves.clear();
+        const double penMaxed = evaluate(maxedHarmless, dex) - evaluate(maxed, dex);
+        CHECK(penMaxed > penBoosted);
 
         // +1 Spe alone counts as at least one stage (integer-division regression).
         SimState fast = s;
@@ -184,9 +191,9 @@ int main(int argc, char** argv) {
         SimState fastHarmless = fast;
         fastHarmless.them.mons[0].moves.clear();
         const double penFast = evaluate(fastHarmless, dex) - evaluate(fast, dex);
-        CHECK(penFast >= pen * 1.4);
+        CHECK(penFast > pen + 10);
 
-        // Benched sweeper behind a passive active: 40% of its census applies.
+        // Benched sweeper behind a passive active: 0.15 of its census applies.
         SimState benched;
         for (int i = 0; i < 3; ++i) {
             benched.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
@@ -197,14 +204,48 @@ int main(int argc, char** argv) {
         benchedHarmless.them.mons[1].moves.clear();
         const double penBench =
             evaluate(benchedHarmless, dex) - evaluate(benched, dex);
-        CHECK(penBench >= 25);  // 0.4 * the unboosted census
-        CHECK(penBench <= 60);
+        CHECK(penBench >= 4);   // 0.15 * the unboosted census
+        CHECK(penBench <= 25);
     }
 
-    // --- Free-setup penalty is post-boost only: -60 once the opponent's
-    // active has boosted AND our best expected hit is under 25% of its
-    // current HP; no anticipatory fee at zero boosts (that version fired on
-    // every passive matchup and was reverted). ---
+    // --- Census mirror symmetry: on a turn-1-like state with identical
+    // teams the census must cancel out — the one-sided version priced only
+    // their threats and shifted the turn-1 median eval to -18. ---
+    {
+        SimState s;
+        for (SimSide* side : {&s.us, &s.them}) {
+            side->mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+            side->mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
+            side->mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        }
+        CHECK(std::abs(evaluate(s, dex)) < 1.0);
+    }
+
+    // --- Census survivability gate: a 12%-HP "sweeper" dies to any chip, so
+    // its census must shrink hard (6-16%-HP threats were outranking real
+    // material and driving panic switches). ---
+    {
+        SimState s;
+        for (int i = 0; i < 3; ++i) {
+            s.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
+        }
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimState harmless = s;
+        harmless.them.mons[0].moves.clear();
+        const double penFull = evaluate(harmless, dex) - evaluate(s, dex);
+        SimState chipped = s;
+        chipped.them.mons[0].c.hpPercent = 12;
+        SimState chippedHarmless = chipped;
+        chippedHarmless.them.mons[0].moves.clear();
+        const double penLow =
+            evaluate(chippedHarmless, dex) - evaluate(chipped, dex);
+        CHECK(penLow < 0.5 * penFull);
+    }
+
+    // --- Free-setup penalty is post-boost only: -(60 + 25*offSum) once the
+    // opponent's active has positive offensive stages AND our best expected
+    // hit is under HALF its current HP; no anticipatory fee at zero boosts
+    // (that version fired on every passive matchup and was reverted). ---
     {
         SimState s;
         s.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));  // can't scratch
@@ -216,16 +257,36 @@ int main(int argc, char** argv) {
         CHECK(std::abs(evaluate(s, dex) - evaluate(noSd, dex)) < 10);
 
         // Post-boost: the eval drop for us (vs the same boost with an active
-        // that CAN scratch them) must include the -60 fee.
+        // that CAN scratch them) must include the fee.
         SimState boosted = s;
         boosted.them.mons[0].c.boosts.atk = 1;
         const double helplessDelta = evaluate(s, dex) - evaluate(boosted, dex);
         SimState armed = s;
-        armed.us.mons[0] = makeMon(dex, "Greninja", 80, {"icebeam"});  // 4x: > 25%
+        armed.us.mons[0] = makeMon(dex, "Greninja", 80, {"icebeam"});  // 4x: 2HKOs
         SimState armedBoosted = armed;
         armedBoosted.them.mons[0].c.boosts.atk = 1;
         const double armedDelta = evaluate(armed, dex) - evaluate(armedBoosted, dex);
         CHECK(helplessDelta - armedDelta >= 50);  // the fee fired only when helpless
+    }
+
+    // --- Setup penalty fires on a CHIPPED +2 sweeper: the old bar
+    // (ourBest < 0.25*currentHP) FELL as the sweeper got chipped — at 55% HP
+    // a 26%-per-turn "answer" silenced the alarm while the sweeper kept us
+    // helpless. New bar: 2*ourBest < currentHP, positive stages only (a -3
+    // Spe drop must not cancel the +2 Atk). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));  // ~26% chip
+        SimMon sweeper = makeMon(dex, "Garchomp", 80, {"swordsdance", "earthquake"});
+        sweeper.c.hpPercent = 55;
+        sweeper.c.boosts.atk = 2;
+        sweeper.c.boosts.spe = -3;  // drops must not cancel the trigger
+        s.them.mons.push_back(sweeper);
+        // Twin: identical except our active actually threatens half its HP.
+        SimState armed = s;
+        armed.us.mons[0].moves = {"seismictoss", "icebeam"};  // 4x: ~69% expected
+        const double delta = evaluate(armed, dex) - evaluate(s, dex);
+        CHECK(delta >= 90);  // 60 + 25*2 fee fired only in the helpless twin
     }
 
     // --- Toxic ramp: 6.25% x turns served (turn 3 = 18.75%), reset by
@@ -507,6 +568,59 @@ int main(int argc, char** argv) {
         const SimState after = simulateTurn(s, {Action::Move, "earthquake", 0, false},
                                             {Action::Move, "", 0, false}, dex);
         CHECK(after.us.mons[0].c.hpPercent < 100);  // expected confusion chip landed
+    }
+
+    // --- KO-triggered snowball abilities: Moxie / Chilling Neigh +1 Atk,
+    // Grim Neigh +1 SpA, Beast Boost +1 best raw stat — capped at +6, and
+    // only on an actual KO (4 of 10 audited losses were unpriced snowballs). ---
+    {
+        SimState s;
+        SimMon chomp = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        chomp.c.ability = "moxie";
+        s.us.mons.push_back(chomp);
+        s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));  // dies to 4x EQ
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"haze"}));
+        const Action eq{Action::Move, "earthquake", 0, false};
+        const Action noop{Action::Move, "", 0, false};
+        SimState after = simulateTurn(s, eq, noop, dex);
+        CHECK(after.them.mons[0].fainted());
+        CHECK(after.us.mons[0].c.boosts.atk == 1);  // Moxie +1 on the KO
+
+        s.us.mons[0].c.ability = "grimneigh";
+        after = simulateTurn(s, eq, noop, dex);
+        CHECK(after.us.mons[0].c.boosts.spa == 1);
+
+        s.us.mons[0].c.ability = "beastboost";  // Garchomp: Atk is the best stat
+        after = simulateTurn(s, eq, noop, dex);
+        CHECK(after.us.mons[0].c.boosts.atk == 1 && after.us.mons[0].c.boosts.spa == 0);
+
+        s.us.mons[0].c.ability = "moxie";
+        s.us.mons[0].c.boosts.atk = 6;  // capped at +6
+        after = simulateTurn(s, eq, noop, dex);
+        CHECK(after.us.mons[0].c.boosts.atk == 6);
+
+        SimState noKo = s;  // no KO (immune target): no boost
+        noKo.us.mons[0].c.boosts.atk = 0;
+        noKo.them.mons[0] = makeMon(dex, "Corviknight", 80, {"roost"});
+        after = simulateTurn(noKo, eq, noop, dex);
+        CHECK(after.us.mons[0].c.boosts.atk == 0);
+    }
+
+    // --- Contrary: Leaf Storm's -2 SpA is INVERTED into +2 for its user
+    // (Serperior's whole gameplan; the sim modeled the drop as free). ---
+    {
+        SimState s;
+        SimMon serp = makeMon(dex, "Serperior", 80, {"leafstorm"});
+        serp.c.ability = "contrary";
+        s.us.mons.push_back(serp);
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"haze"}));
+        const Action storm{Action::Move, "leafstorm", 0, false};
+        const Action noop{Action::Move, "", 0, false};
+        const SimState boosted = simulateTurn(s, storm, noop, dex);
+        CHECK(boosted.us.mons[0].c.boosts.spa == 2);   // inverted: setup, not drop
+        s.us.mons[0].c.ability = "";
+        const SimState dropped = simulateTurn(s, storm, noop, dex);
+        CHECK(dropped.us.mons[0].c.boosts.spa == -2);  // normal user still drops
     }
 
     // --- Depth-3 search completes in sane time. ---
