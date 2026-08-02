@@ -70,6 +70,8 @@ public:
     // Turns our active has been on the field (1 = its first turn out;
     // Fake Out / First Impression only work then).
     int ourActiveTurnsOnField() const { return ourTurnsOnField_; }
+    // Our own last used move id (consecutive Protect/Wish fail otherwise).
+    const std::string& ourLastMove() const { return ourLastMove_; }
     bool ourSubstitute() const { return ourSubstitute_; }
     bool ourLeechSeed() const { return ourLeechSeed_; }
     bool ourConfused() const { return ourConfused_; }
@@ -98,6 +100,7 @@ private:
     std::string terrain_;
     bool ourSubstitute_ = false, ourLeechSeed_ = false, ourConfused_ = false;
     int ourTurnsOnField_ = 0;
+    std::string ourLastMove_;
 };
 
 }  // namespace battle

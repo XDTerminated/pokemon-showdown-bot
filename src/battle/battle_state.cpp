@@ -135,7 +135,11 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         }
     }
 
-    if (!isOpponent(args[0])) return;
+    if (!isOpponent(args[0])) {
+        if (msg.type == "move" && args.size() > 1) ourLastMove_ = util::toId(args[1]);
+        if (msg.type == "switch" || msg.type == "drag") ourLastMove_.clear();
+        return;
+    }
 
     if (msg.type == "switch" || msg.type == "drag" || msg.type == "replace") {
         // |switch|p2a: Nick|Great Tusk, L77|100/100

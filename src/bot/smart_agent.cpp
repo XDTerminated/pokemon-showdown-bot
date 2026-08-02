@@ -351,6 +351,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             state.ourActiveTurnsOnField() > 1) {
             continue;
         }
+        // Consecutive Protect very likely fails; a pending Wish makes a second
+        // Wish fail outright (observed -fail losing a mon).
+        if ((option.id == "protect" || option.id == "wish") &&
+            state.ourLastMove() == option.id) {
+            continue;
+        }
         const data::MoveData* m = dex_.move(option.id);
         if (!m) continue;
         MoveEval e;

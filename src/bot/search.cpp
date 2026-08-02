@@ -548,12 +548,21 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth) {
 
 double evaluate(const SimState& s, const data::Dex& dex) {
     double score = sideScore(s.us, dex) - sideScore(s.them, dex);
-    // Fear boosted opposing sweepers beyond the symmetric boost value: 62% of
-    // losses were one mon killing 3+ of ours after getting to +2 unopposed.
+    // Fear boosted opposing sweepers well beyond the symmetric boost value:
+    // 3/5 losses last session came from unpriced boost chains (incl. Iron
+    // Defense feeding Body Press, which the old atk/spa-only term missed).
     const auto& oppActive = s.them.mons[s.them.active];
-    const int offStages =
-        std::max(oppActive.c.boosts.atk, oppActive.c.boosts.spa);
-    if (!oppActive.fainted() && offStages >= 2) score -= 25.0 * (offStages - 1);
+    if (!oppActive.fainted()) {
+        int offStages = std::max(oppActive.c.boosts.atk, oppActive.c.boosts.spa);
+        for (const auto& mid : oppActive.moves) {
+            if (mid == "bodypress") {
+                offStages = std::max(offStages, oppActive.c.boosts.def);
+            }
+        }
+        // Speed boosts turn a breaker into a sweeper: count them halfway.
+        offStages += std::max(0, oppActive.c.boosts.spe) / 2;
+        if (offStages >= 2) score -= 40.0 * (offStages - 1);
+    }
     // High-ladder tera discipline: "the first one to tera often loses" — being
     // the only side to have spent tera is worth a bit extra beyond USED_TERA.
     if (s.us.teraUsed && !s.them.teraUsed) score -= 15;
