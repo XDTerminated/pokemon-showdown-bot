@@ -347,13 +347,40 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth);
 bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
                  const data::Dex& dex) {
     const data::MoveData* m = dex.move(moveId);
-    if (!m || m->category != data::MoveCategory::Status) return false;
+    if (!m) return false;
     const SimSide& atkSide = ours ? s.us : s.them;
     const SimSide& defSide = ours ? s.them : s.us;
     const SimMon& user = atkSide.mons[atkSide.active];
     const SimMon& target = defSide.mons[defSide.active];
 
-    if (m->heals) return user.c.hpPercent >= 100;
+    // Damaging move that provably does ZERO into the current target (type or
+    // revealed-ability immunity): hard-veto. Observed: EQ into a Levitate
+    // Weezing ten turns straight because all-lines-lost noise let it win UCB.
+    if (m->category != data::MoveCategory::Status) {
+        battle::calc::DamageContext ctx;
+        ctx.weather = s.weather;
+        ctx.terrain = s.terrain;
+        return battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx).maxDamage == 0;
+    }
+
+    // What incoming damage does the user face this turn? Setup and recovery
+    // while losing the race were clicked ~10 times across the audited games.
+    double incoming = 0;
+    for (const auto& mid : target.moves) {
+        if (const data::MoveData* tm = dex.move(mid)) {
+            battle::calc::DamageContext ctx;
+            ctx.weather = s.weather;
+            ctx.terrain = s.terrain;
+            incoming = std::max(
+                incoming,
+                battle::calc::estimateDamage(target.c, user.c, *tm, dex, ctx).maxPercent);
+        }
+    }
+
+    if (m->heals) {
+        return user.c.hpPercent >= 100 || incoming >= user.c.hpPercent + 45;
+    }
+    if (m->selfBoostSum > 0 && incoming >= user.c.hpPercent) return true;  // dies boosting
     if (!m->inflictsStatus.empty()) {
         return !target.c.status.empty() || statusImmune(target, m->inflictsStatus);
     }
