@@ -1,6 +1,7 @@
 #include "battle/opponent_model.h"
 
 #include <algorithm>
+#include <random>
 
 #include "util/ids.h"
 
@@ -45,6 +46,7 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
     if (set) {
         if (set->level > 0) predicted.level = set->level;
         bool firstRole = true;
+        bool anyNonFourPool = false;
         for (const auto& role : set->roles) {
             if (!roleCompatible(role, mon)) continue;
             for (const auto& m : role.moves) addUnique(predicted.possibleMoves, m);
@@ -53,8 +55,13 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
                 addUnique(predicted.possibleAbilities, util::toId(a));
             }
             for (const auto& t : role.teraTypes) addUnique(predicted.possibleTeraTypes, t);
-            // Guaranteed moves: the intersection across compatible roles — a
-            // move in EVERY remaining role is certainly in their set.
+            // Guaranteed moves: the intersection across compatible roles — but
+            // role.moves is the POOL the generator draws 4 from, so a role only
+            // pins its moves with certainty when the pool is exactly 4.
+            if (role.moves.size() != 4) {
+                anyNonFourPool = true;
+                continue;
+            }
             if (firstRole) {
                 predicted.guaranteedMoves = role.moves;
                 firstRole = false;
@@ -68,12 +75,15 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
                     predicted.guaranteedMoves.end());
             }
         }
+        // Any compatible role whose pool isn't exactly 4 means they might be
+        // running a draw we can't pin anything from: no certainty at all.
+        // (Revealed moves are seeded separately by the world sampler.)
+        if (anyNonFourPool) predicted.guaranteedMoves.clear();
     }
 
     // Every role got filtered out (stale data / unusual set) or species unknown:
     // trust what we've actually seen.
     if (predicted.possibleMoves.empty()) predicted.possibleMoves = mon.moves;
-    if (predicted.guaranteedMoves.empty()) predicted.guaranteedMoves = mon.moves;
     if (!mon.ability.empty()) predicted.possibleAbilities = {mon.ability};
     if (!mon.item.empty()) predicted.possibleItems = {mon.item};
     if (!mon.teraType.empty()) predicted.possibleTeraTypes = {mon.teraType};
@@ -103,6 +113,42 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
         predicted.guaranteedMoves = {mon.lastMove};
     }
     return predicted;
+}
+
+std::vector<std::string> sampleMoveset(const ObservedPokemon& mon, const data::Dex& dex,
+                                       std::mt19937& rng) {
+    std::vector<std::string> moves = mon.moves;
+
+    // Choice-locked: only the locked move matters until they switch out, and
+    // everything revealed is what we know — no speculative fill.
+    if (!mon.lastMove.empty() &&
+        (mon.item == "choiceband" || mon.item == "choicespecs" ||
+         mon.item == "choicescarf")) {
+        return moves;
+    }
+
+    const data::RandbatsSet* set = dex.randbats(mon.species);
+    std::vector<const data::RandbatsRole*> compatible;
+    if (set) {
+        for (const auto& role : set->roles) {
+            if (roleCompatible(role, mon)) compatible.push_back(&role);
+        }
+    }
+    // Species unknown or every role filtered out: revealed moves only.
+    if (compatible.empty()) return moves;
+
+    const data::RandbatsRole& role = *compatible[std::uniform_int_distribution<size_t>(
+        0, compatible.size() - 1)(rng)];
+    std::vector<std::string> pool;
+    for (const auto& m : role.moves) {
+        if (!contains(moves, m)) pool.push_back(m);
+    }
+    std::shuffle(pool.begin(), pool.end(), rng);
+    for (const auto& m : pool) {
+        if (moves.size() >= 4) break;
+        moves.push_back(m);
+    }
+    return moves;
 }
 
 }  // namespace battle

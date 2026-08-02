@@ -30,6 +30,7 @@ static Combatant makeMon(const data::Dex& dex, const std::string& species, int l
     if (s) {
         c.stats = estimateRandbatsStats(s->baseStats, level);
         c.types = s->types;
+        c.weightKg = s->weightkg;
     }
     return c;
 }
@@ -281,6 +282,53 @@ int main(int argc, char** argv) {
     teraNormalChomp.teraType = "Normal";
     CHECK(battle::calc::estimateDamage(teraNormalChomp, toxapex, *rapidspin, dex).maxDamage >
           battle::calc::estimateDamage(garchomp, toxapex, *rapidspin, dex).maxDamage * 3 / 2);
+
+    // --- Weight-based variable-power moves (regression: basePower 0 in the
+    // data made them price as zero; a Grass Knot Minun read as harmless) ---
+    const auto* grassknot = dex.move("Grass Knot");
+    CHECK(grassknot && grassknot->basePower == 0);  // data ships 0; we resolve it
+    CHECK(dex.species("Copperajah") && dex.species("Copperajah")->weightkg == 650);
+    Combatant copperajah = makeMon(dex, "Copperajah", 80);  // 650 kg -> 120 BP
+    Combatant flittle = makeMon(dex, "Flittle", 80);        // 1.5 kg -> 20 BP
+    // Resolved power must hit exactly like the same move at that basePower.
+    data::MoveData gkAt120 = *grassknot;
+    gkAt120.basePower = 120;
+    CHECK(battle::calc::estimateDamage(blissey, copperajah, *grassknot, dex).maxDamage ==
+          battle::calc::estimateDamage(blissey, copperajah, gkAt120, dex).maxDamage);
+    CHECK(battle::calc::estimateDamage(blissey, copperajah, *grassknot, dex).maxDamage > 0);
+    data::MoveData gkAt20 = *grassknot;
+    gkAt20.basePower = 20;
+    CHECK(battle::calc::estimateDamage(blissey, flittle, *grassknot, dex).maxDamage ==
+          battle::calc::estimateDamage(blissey, flittle, gkAt20, dex).maxDamage);
+
+    // Heavy Slam: attacker/defender weight ratio. Copperajah (650) into
+    // Garchomp (95): ratio 6.8 -> 120 BP; into Snorlax (460): 1.4 -> 40 BP.
+    const auto* heavyslam = dex.move("Heavy Slam");
+    CHECK(heavyslam && heavyslam->basePower == 0);
+    Combatant snorlax = makeMon(dex, "Snorlax", 80);
+    data::MoveData hsAt120 = *heavyslam;
+    hsAt120.basePower = 120;
+    CHECK(battle::calc::estimateDamage(copperajah, garchomp, *heavyslam, dex).maxDamage ==
+          battle::calc::estimateDamage(copperajah, garchomp, hsAt120, dex).maxDamage);
+    data::MoveData hsAt40 = *heavyslam;
+    hsAt40.basePower = 40;
+    CHECK(battle::calc::estimateDamage(copperajah, snorlax, *heavyslam, dex).maxDamage ==
+          battle::calc::estimateDamage(copperajah, snorlax, hsAt40, dex).maxDamage);
+
+    // Super Fang: half the target's CURRENT HP, immune into Ghost.
+    const auto* superfang = dex.move("Super Fang");
+    CHECK(superfang);
+    auto sf = battle::calc::estimateDamage(blissey, garchomp, *superfang, dex);
+    CHECK(sf.maxPercent == 50.0 && sf.minPercent == 50.0);
+    Combatant chippedChomp = garchomp;
+    chippedChomp.hpPercent = 60;
+    CHECK(battle::calc::estimateDamage(blissey, chippedChomp, *superfang, dex).maxPercent ==
+          30.0);
+    CHECK(battle::calc::estimateDamage(blissey, mismagius, *superfang, dex).maxDamage ==
+          0);  // Normal into Ghost: immune
+    const auto* ruination = dex.move("Ruination");
+    CHECK(ruination);  // Dark: no immunity, same half-current-HP math
+    CHECK(battle::calc::estimateDamage(blissey, mismagius, *ruination, dex).maxPercent == 50.0);
 
     // --- Stakeout doubles damage into a defender that switched in ---
     Combatant stakeoutChomp = garchomp;

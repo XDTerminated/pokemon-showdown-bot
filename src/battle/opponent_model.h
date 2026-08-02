@@ -1,5 +1,6 @@
 #pragma once
 
+#include <random>
 #include <string>
 #include <vector>
 
@@ -12,7 +13,10 @@ namespace battle {
 // randbats roles against everything it has revealed so far.
 struct PredictedSet {
     std::vector<std::string> possibleMoves;      // union of compatible roles' moves
-    std::vector<std::string> guaranteedMoves;    // intersection: in EVERY compatible role
+    // Intersection across compatible roles, counting only roles whose pool is
+    // exactly 4 (a bigger pool is drawn from, so nothing in it is certain);
+    // empty whenever ANY compatible role has a pool != 4.
+    std::vector<std::string> guaranteedMoves;
     std::vector<std::string> possibleItems;      // item ids
     std::vector<std::string> possibleAbilities;  // ability ids
     std::vector<std::string> possibleTeraTypes;
@@ -23,5 +27,13 @@ struct PredictedSet {
 // revealed moves/item/ability/tera, then unions what remains. Falls back to
 // "revealed info only" for species missing from the randbats data.
 PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex);
+
+// One concrete 4-move set for MCTS world sampling: picks a SINGLE compatible
+// role and fills from that role's pool only, seeded with the revealed moves.
+// Cross-role unions produce move combinations no real set runs, and pool-wide
+// pins collapsed every sampled world into the same one. Falls back to the
+// revealed moves alone when no role matches (or a Choice lock is known).
+std::vector<std::string> sampleMoveset(const ObservedPokemon& mon, const data::Dex& dex,
+                                       std::mt19937& rng);
 
 }  // namespace battle

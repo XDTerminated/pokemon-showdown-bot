@@ -25,14 +25,25 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
       concurrent_(std::max(1, cfg.concurrent_battles)),
       ladder_(cfg.ladder),
       agentName_(cfg.agent),
+      searchDepth_(cfg.search_depth),
+      searchTimeMs_(cfg.search_time_ms),
+      sampleWorlds_(cfg.sample_worlds),
       acceptFrom_([&cfg] {
           std::vector<std::string> ids;
           for (const auto& u : cfg.accept_from) ids.push_back(net::toUserId(u));
           return ids;
       }()),
-      effectiveAgent_(dex),
-      smartAgent_(dex, cfg.search_depth, cfg.agent == "mcts", cfg.search_time_ms,
-                  cfg.sample_worlds) {}
+      effectiveAgent_(dex) {}
+
+// Per-room agents: SmartAgent keeps per-battle state (turnsSinceSwitch_,
+// lastDecision_, rng_), and one shared instance across concurrent games made
+// a switch in game A block the next switch in game B ("switch churn").
+bot::SmartAgent& BattleManager::agentFor(const std::string& room) {
+    return smartAgents_
+        .try_emplace(room, dex_, searchDepth_, agentName_ == "mcts", searchTimeMs_,
+                     sampleWorlds_)
+        .first->second;
+}
 
 void BattleManager::onLoggedIn() {
     if (!challengeUser_.empty()) {
@@ -117,6 +128,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
             live_.fetch_sub(1);
             queueNext();
         }
+        smartAgents_.erase(msg.room);  // per-room agent is done either way
     } else if (msg.type == "win") {
         const bool won = !msg.args.empty() && net::toUserId(msg.args[0]) == userId_;
         if (won) ++wins_;
@@ -222,12 +234,12 @@ void BattleManager::handleRequest(const std::string& room, const std::string& js
                                    ? randomAgent_.choose(*parsed)
                                : agentName_ == "effective"
                                    ? effectiveAgent_.choose(*parsed, state.state)
-                                   : smartAgent_.choose(*parsed, state.state);
+                                   : agentFor(room).choose(*parsed, state.state);
     if (choice.empty()) return;  // wait request — opponent is acting
 
     if (agentName_ != "random" && agentName_ != "effective") {
         std::cout << "[decide] " << room << ": " << choice << " ("
-                  << smartAgent_.lastDecision() << ")\n";
+                  << agentFor(room).lastDecision() << ")\n";
     }
     client_.sendRoom(room, "/choose " + choice + "|" + std::to_string(parsed->rqid));
 }
@@ -267,6 +279,7 @@ void BattleManager::battleFinished(const std::string& room, const std::string& r
               << " won, target " << maxBattles_ << ")\n";
     client_.sendRoom(room, "/savereplay");  // permanent record for post-game review
     client_.sendRoom(room, "/leave");
+    smartAgents_.erase(room);
     queueNext();
 }
 

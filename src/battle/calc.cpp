@@ -200,7 +200,36 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
         out.minPercent = out.maxPercent = dmg * 100.0 / fixedMaxHp;
         return out;
     }
-    if (move.basePower <= 0) return out;
+
+    // Half-current-HP moves (Super Fang, Ruination): fixed-fraction, so they
+    // bypass the modifier chain like the fixed-damage moves above — but the
+    // type-immunity checks already ran (Super Fang is Normal: 0 into Ghost).
+    if (move.name == "Super Fang" || move.name == "Ruination") {
+        out.minPercent = out.maxPercent = defender.hpPercent / 2.0;
+        const int halfHp = std::max(1, defender.stats.hp) * defender.hpPercent / 200;
+        out.minDamage = out.maxDamage = halfHp;
+        return out;
+    }
+
+    // Variable-power moves ship basePower 0 in the data; resolve the real
+    // power here so they price like the moves they are (regression: a Grass
+    // Knot Minun read as harmless and killed two mons).
+    int variablePower = 0;
+    if (move.name == "Grass Knot" || move.name == "Low Kick") {
+        // Defender WEIGHT based.
+        const double w = defender.weightKg;
+        variablePower = w >= 200 ? 120
+                      : w >= 100 ? 100
+                      : w >= 50  ? 80
+                      : w >= 25  ? 60
+                      : w >= 10  ? 40
+                                 : 20;
+    } else if (move.name == "Heavy Slam" || move.name == "Heat Crash") {
+        // Weight RATIO attacker/defender.
+        const double r = defender.weightKg > 0 ? attacker.weightKg / defender.weightKg : 0;
+        variablePower = r >= 5 ? 120 : r >= 4 ? 100 : r >= 3 ? 80 : r >= 2 ? 60 : 40;
+    }
+    if (move.basePower <= 0 && variablePower <= 0) return out;
 
     const bool physical = move.category == data::MoveCategory::Physical;
 
@@ -261,7 +290,7 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     if (defStat < 1) defStat = 1;
 
     // Terastallized attackers get a minimum 60 BP on weak tera-type moves.
-    int basePower = move.basePower;
+    int basePower = variablePower > 0 ? variablePower : move.basePower;
     if (!attacker.teraType.empty() && attacker.teraType == moveType && basePower < 60 &&
         move.priority <= 0) {
         basePower = 60;

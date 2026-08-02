@@ -88,6 +88,7 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot,
     if (const data::Species* s = dex_.species(slot.speciesName())) {
         c.types = s->types;
         c.nfe = s->nfe;
+        c.weightKg = s->weightkg;
     }
     if (slot.terastallized) c.teraType = slot.teraType;
     if (active) c.boosts = state.ourBoosts();
@@ -108,6 +109,7 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
         c.types = s->types;
         c.stats = battle::calc::estimateRandbatsStats(s->baseStats, c.level);
         c.nfe = s->nfe;
+        c.weightKg = s->weightkg;
     }
     c.teraType = mon.teraType;
     if (mon.active) c.boosts = state.opponentBoosts();
@@ -523,9 +525,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
         }
         // A revealed teammate that's immune to the chosen move (by type, or by
-        // an ability that is its only possibility) turns the "free" KO turn
-        // into a free switch-in for them: let the search weigh that instead
-        // (audit: 4 gKO turns wasted into immune switch-ins in one session).
+        // an ability that is its only possibility) can turn the "free" KO turn
+        // into a free switch-in for them — but only abandon the shortcut when
+        // that would leave us HELPLESS: none of our other moves touches the
+        // immune mon either. If we do have an answer, take the free KO; if
+        // they switch the immune mon in instead, we just use the other move
+        // next turn (audit: the blanket version suppressed real KOs).
         bool immuneSwitchIn = false;
         if (bestKO) {
             DamageContext benchCtx;
@@ -536,7 +541,18 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 const battle::PredictedSet benchPredicted = battle::predictSet(mon, dex_);
                 const Combatant bench = opponentCombatant(mon, state, benchPredicted);
                 if (battle::calc::estimateDamage(us, bench, *bestKO->data, dex_, benchCtx)
-                        .maxDamage == 0) {
+                        .maxDamage != 0) {
+                    continue;  // the KO move itself threatens this bench mon
+                }
+                bool haveAnswer = false;
+                for (const auto& e : evals) {
+                    if (battle::calc::estimateDamage(us, bench, *e.data, dex_, benchCtx)
+                            .maxDamage > 0) {
+                        haveAnswer = true;
+                        break;
+                    }
+                }
+                if (!haveAnswer) {
                     immuneSwitchIn = true;
                     break;
                 }
@@ -698,28 +714,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                         p.possibleAbilities[std::uniform_int_distribution<size_t>(
                             0, p.possibleAbilities.size() - 1)(rng_)];
                 }
-                // Concrete 4-move set: revealed moves stay, then moves present
-                // in EVERY compatible role are pinned (they're certainly in the
-                // real set — three stay-in deaths came from worlds that lacked
-                // an all-roles move), random fill from the pool after that.
-                std::vector<std::string> moves = obs.moves;
-                for (const auto& m : p.guaranteedMoves) {
-                    if (moves.size() >= 4) break;
-                    if (std::find(moves.begin(), moves.end(), m) == moves.end()) {
-                        moves.push_back(m);
-                    }
-                }
-                std::vector<std::string> pool;
-                for (const auto& m : p.possibleMoves) {
-                    if (std::find(moves.begin(), moves.end(), m) == moves.end()) {
-                        pool.push_back(m);
-                    }
-                }
-                std::shuffle(pool.begin(), pool.end(), rng_);
-                for (const auto& m : pool) {
-                    if (moves.size() >= 4) break;
-                    moves.push_back(m);
-                }
+                // Concrete 4-move set drawn from ONE compatible role's pool,
+                // seeded with the revealed moves. Filling from the cross-role
+                // union built sets no real mon runs, and pinning the whole
+                // pool of >4-move roles made every sampled world identical.
+                const std::vector<std::string> moves =
+                    battle::sampleMoveset(obs, dex_, rng_);
                 if (!moves.empty()) mon.moves = moves;
 
                 // Opponent tera: model their un-spent tera in AT MOST one of

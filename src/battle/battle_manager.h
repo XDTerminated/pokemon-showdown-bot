@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <map>
 #include <string>
 #include <unordered_map>
 
@@ -52,6 +53,10 @@ private:
     };
 
     void handleBattleMessage(const protocol::Message& msg);
+    // The SmartAgent for `room`, created on first use. Agents hold per-battle
+    // state (switch-churn gate, last decision, rng), so sharing one across
+    // concurrent games cross-contaminated them.
+    bot::SmartAgent& agentFor(const std::string& room);
     void handleRequest(const std::string& room, const std::string& json);
     void observeTurnOrder(ActiveBattle& state, const protocol::Message& msg);
     void handleChallenges(const std::string& json);
@@ -67,10 +72,13 @@ private:
     int concurrent_;  // target number of simultaneous ladder games
     bool ladder_;
     std::string agentName_;  // "smart" (default), "effective", "random"
+    int searchDepth_;        // SmartAgent ctor args, kept for per-room creation
+    int searchTimeMs_;
+    int sampleWorlds_;
 
     bot::RandomAgent randomAgent_;
     bot::EffectiveAgent effectiveAgent_;
-    bot::SmartAgent smartAgent_;
+    std::map<std::string, bot::SmartAgent> smartAgents_;  // one per room
     std::unordered_map<std::string, ActiveBattle> battles_;
     std::atomic<int> finished_{0};
     std::atomic<int> live_{0};   // battles started but not yet over

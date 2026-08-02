@@ -31,6 +31,7 @@ struct Combatant {
     std::string ability;             // ability id, "" if unknown
     std::string item;                // item id, "" if none/unknown
     bool nfe = false;                // Eviolite eligibility
+    double weightKg = 0;             // species weight (Grass Knot / Heavy Slam classes)
 };
 
 struct DamageContext {

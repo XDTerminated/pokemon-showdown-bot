@@ -60,6 +60,7 @@ Dex Dex::load(const std::string& dataDir) {
         Species s;
         s.name = entry.value("name", id);
         s.types = stringList(entry.value("types", nlohmann::json::array()));
+        s.weightkg = entry.value("weightkg", 0.0);
         s.nfe = entry.contains("evos") && entry["evos"].is_array() && !entry["evos"].empty();
         if (entry.contains("baseStats")) {
             const auto& bs = entry["baseStats"];

@@ -15,7 +15,8 @@ struct Species {
     std::string name;  // display name, e.g. "Great Tusk"
     std::vector<std::string> types;
     BaseStats baseStats;
-    bool nfe = false;  // not fully evolved (Eviolite works)
+    double weightkg = 0;  // Grass Knot / Low Kick / Heavy Slam / Heat Crash power
+    bool nfe = false;     // not fully evolved (Eviolite works)
 };
 
 enum class MoveCategory { Physical, Special, Status };

@@ -2,6 +2,7 @@
 // guaranteed-KO immune-switch-in guard, and predictSet's guaranteed moves.
 #include <algorithm>
 #include <cstdio>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -116,7 +117,8 @@ int main(int argc, char** argv) {
             CHECK(agent.choose(req, state) == "move 1");
             CHECK(agent.lastDecision() == "guaranteed KO");
         }
-        {  // EQ-immune Corviknight on their bench -> fall through to search.
+        {  // EQ-immune Corviknight on their bench, EQ our only damaging move
+           // (we'd be left helpless) -> fall through to search.
             const battle::BattleState state = makeState(
                 base +
                 "|switch|p2a: Bird|Corviknight, L80|100/100\n"
@@ -125,27 +127,112 @@ int main(int argc, char** argv) {
             agent.choose(req, state);
             CHECK(agent.lastDecision() != "guaranteed KO");
         }
+        {  // Same immune bench mon, but Stone Edge answers Corviknight: take
+           // the free KO — if they switch the immune mon in, we hit it next
+           // turn (the blanket guard suppressed real KOs).
+            const battle::BattleState state = makeState(
+                base +
+                "|switch|p2a: Bird|Corviknight, L80|100/100\n"
+                "|switch|p2a: Foe|Magnezone, L80|100/100\n");
+            battle::Request reqWithAnswer = req;
+            reqWithAnswer.moves.push_back({"stoneedge", "Stone Edge", 8, false});
+            reqWithAnswer.team[0] = makeSlot(dex, "Garchomp", 80,
+                                             {"earthquake", "stoneedge"}, 100, true);
+            bot::SmartAgent agent(dex, 2);
+            CHECK(agent.choose(reqWithAnswer, state) == "move 1");
+            CHECK(agent.lastDecision() == "guaranteed KO");
+        }
     }
 
-    // --- predictSet: moves present in EVERY compatible role are guaranteed
-    // (they get pinned into all sampled MCTS worlds; three stay-in deaths came
-    // from worlds that lacked an all-roles move like Diamond Storm). ---
+    // --- predictSet: role.moves is the POOL the generator draws 4 from, so a
+    // role only pins moves when its pool is exactly 4; any compatible role
+    // with a bigger pool voids all certainty (regression: pool-wide pins made
+    // every sampled MCTS world identical for 52% of species). ---
     {
+        // Diancie: Bulky Setup pool is exactly 4, but Bulky Attacker's is 6 —
+        // with both compatible, nothing is guaranteed.
         battle::ObservedPokemon diancie;
         diancie.species = "Diancie";
         diancie.details = "Diancie, L82";
         const battle::PredictedSet p = battle::predictSet(diancie, dex);
-        CHECK(contains(p.guaranteedMoves, "diamondstorm"));
-        CHECK(contains(p.guaranteedMoves, "earthpower"));
-        CHECK(!contains(p.guaranteedMoves, "calmmind"));  // only in one of two roles
-        for (const auto& m : p.guaranteedMoves) {
-            CHECK(contains(p.possibleMoves, m));  // intersection within the union
+        CHECK(p.guaranteedMoves.empty());
+        CHECK(contains(p.possibleMoves, "diamondstorm"));  // union still full
+
+        // Revealed Calm Mind filters to the pool-4 Bulky Setup role alone:
+        // all four of its moves are certain.
+        battle::ObservedPokemon setupDiancie = diancie;
+        setupDiancie.moves = {"calmmind"};
+        const battle::PredictedSet ps = battle::predictSet(setupDiancie, dex);
+        CHECK(contains(ps.guaranteedMoves, "calmmind"));
+        CHECK(contains(ps.guaranteedMoves, "diamondstorm"));
+        CHECK(contains(ps.guaranteedMoves, "drainingkiss"));
+        CHECK(contains(ps.guaranteedMoves, "earthpower"));
+        for (const auto& m : ps.guaranteedMoves) {
+            CHECK(contains(ps.possibleMoves, m));  // intersection within the union
         }
 
+        // Avalugg-Hisui's only role has a 5-move pool: nothing is certain.
         battle::ObservedPokemon avalugg;
         avalugg.species = "Avalugg-Hisui";
         avalugg.details = "Avalugg-Hisui, L90";
-        CHECK(contains(battle::predictSet(avalugg, dex).guaranteedMoves, "avalanche"));
+        CHECK(battle::predictSet(avalugg, dex).guaranteedMoves.empty());
+
+        // Bastiodon's only role has a pool of exactly 4: all of it is certain.
+        battle::ObservedPokemon bastiodon;
+        bastiodon.species = "Bastiodon";
+        bastiodon.details = "Bastiodon, L92";
+        const battle::PredictedSet pb = battle::predictSet(bastiodon, dex);
+        CHECK(contains(pb.guaranteedMoves, "bodypress"));
+        CHECK(contains(pb.guaranteedMoves, "irondefense"));
+        CHECK(pb.guaranteedMoves.size() == 4);
+    }
+
+    // --- sampleMoveset: each sampled world draws its 4 moves from ONE
+    // compatible role's pool (cross-role unions built sets no real mon runs,
+    // and pinned pools collapsed world diversity). ---
+    {
+        // Diancie's two role pools, as ids.
+        const std::vector<std::string> bulkySetup = {"calmmind", "diamondstorm",
+                                                     "drainingkiss", "earthpower"};
+        const std::vector<std::string> bulkyAttacker = {"bodypress",  "diamondstorm",
+                                                        "earthpower", "moonblast",
+                                                        "rockpolish", "stealthrock"};
+        const auto subsetOf = [](const std::vector<std::string>& moves,
+                                 const std::vector<std::string>& pool) {
+            for (const auto& m : moves) {
+                if (!contains(pool, m)) return false;
+            }
+            return true;
+        };
+
+        battle::ObservedPokemon diancie;
+        diancie.species = "Diancie";
+        diancie.details = "Diancie, L82";
+        std::mt19937 rng(12345);
+        std::vector<std::vector<std::string>> distinct;
+        for (int i = 0; i < 30; ++i) {
+            std::vector<std::string> moves = battle::sampleMoveset(diancie, dex, rng);
+            CHECK(moves.size() == 4);
+            CHECK(subsetOf(moves, bulkySetup) || subsetOf(moves, bulkyAttacker));
+            std::sort(moves.begin(), moves.end());
+            if (std::find(distinct.begin(), distinct.end(), moves) == distinct.end()) {
+                distinct.push_back(moves);
+            }
+        }
+        CHECK(distinct.size() > 1);  // worlds must actually vary again
+
+        // A revealed Bulky Attacker-only move constrains every sample to that
+        // role: no Bulky Setup exclusives can ever appear alongside it.
+        battle::ObservedPokemon attackerDiancie = diancie;
+        attackerDiancie.moves = {"moonblast"};
+        for (int i = 0; i < 30; ++i) {
+            const std::vector<std::string> moves =
+                battle::sampleMoveset(attackerDiancie, dex, rng);
+            CHECK(moves.size() == 4);
+            CHECK(contains(moves, "moonblast"));  // revealed moves are seeded
+            CHECK(subsetOf(moves, bulkyAttacker));
+            CHECK(!contains(moves, "calmmind") && !contains(moves, "drainingkiss"));
+        }
     }
 
     if (failures == 0) {
