@@ -30,7 +30,8 @@ param(
     [int]$SampleWorlds = 8,
     [int]$SearchTimeMsB = 0,      # 0 = same as A
     [int]$SampleWorldsB = 0,      # 0 = same as A
-    [int]$TimeoutMinutes = 0      # 0 = auto: 3 min + Games * (turns~40 * 2*budget)
+    [int]$Concurrent = 3,         # simultaneous battles per bot (concurrent_battles)
+    [int]$TimeoutMinutes = 0      # 0 = auto: Games/Concurrent batches * per-game time + margin
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,9 +46,14 @@ if (-not (Test-Path (Join-Path $serverDir "pokemon-showdown"))) {
 }
 if ($SearchTimeMsB -le 0) { $SearchTimeMsB = $SearchTimeMs }
 if ($SampleWorldsB -le 0) { $SampleWorldsB = $SampleWorlds }
+if ($Concurrent -lt 1) { $Concurrent = 1 }
 if ($TimeoutMinutes -le 0) {
-    # ~40 decision pairs per game, both sides thinking, plus slack.
-    $TimeoutMinutes = [Math]::Ceiling(3 + $Games * (80.0 * [Math]::Max($SearchTimeMs, $SearchTimeMsB) / 1000.0 + 60) / 60.0)
+    # ~40 decision pairs per game, both sides thinking. Games run $Concurrent
+    # at a time, so wall time ~= (Games/Concurrent) batches x per-game time;
+    # x1.5 covers straggler batches and CPU contention between the searches.
+    $perGameSec = 80.0 * [Math]::Max($SearchTimeMs, $SearchTimeMsB) / 1000.0 + 60
+    $batches = [Math]::Ceiling($Games / [double]$Concurrent)
+    $TimeoutMinutes = [Math]::Ceiling(10 + 1.5 * $batches * $perGameSec / 60.0)
 }
 
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
@@ -58,6 +64,7 @@ New-Item -ItemType Directory -Force $dirA, $dirB | Out-Null
 Write-Host "[ab] run dir: $runDir"
 Write-Host "[ab] A: $BinaryA (agent=$AgentA t=$SearchTimeMs w=$SampleWorlds)"
 Write-Host "[ab] B: $BinaryB (agent=$AgentB t=$SearchTimeMsB w=$SampleWorldsB)"
+Write-Host "[ab] concurrent battles per bot: $Concurrent"
 
 $nameA = "ABBotAlpha"
 $nameB = "ABBotBeta"
@@ -69,6 +76,7 @@ $wsUrl = "ws://127.0.0.1:$Port/showdown/websocket"
     format = $FormatId; agent = $AgentA
     search_time_ms = $SearchTimeMs; sample_worlds = $SampleWorlds
     challenge_user = $nameB; ladder = $false; max_battles = $Games
+    concurrent_battles = $Concurrent
     data_dir = $dataDir; log_protocol = $false
 } | ConvertTo-Json | Out-File (Join-Path $dirA "config.json") -Encoding utf8
 
@@ -77,6 +85,7 @@ $wsUrl = "ws://127.0.0.1:$Port/showdown/websocket"
     format = $FormatId; agent = $AgentB
     search_time_ms = $SearchTimeMsB; sample_worlds = $SampleWorldsB
     accept_from = @($nameA); ladder = $false; max_battles = $Games
+    concurrent_battles = $Concurrent
     data_dir = $dataDir; log_protocol = $false
 } | ConvertTo-Json | Out-File (Join-Path $dirB "config.json") -Encoding utf8
 
@@ -165,7 +174,7 @@ $summary = @"
 A/B result ($stamp)
   A = $BinaryA (agent=$AgentA, search_time_ms=$SearchTimeMs, sample_worlds=$SampleWorlds)
   B = $BinaryB (agent=$AgentB, search_time_ms=$SearchTimeMsB, sample_worlds=$SampleWorldsB)
-  A vs B: $wins-$losses-$ties (W-L-T) over $($wins + $losses + $ties) completed of $Games requested
+  A vs B: $wins-$losses-$ties (W-L-T) over $($wins + $losses + $ties) completed of $Games requested (concurrent=$Concurrent)
   two-sided exact binomial p (ties dropped): $([Math]::Round($pValue, 4))
   logs: $runDir
 "@

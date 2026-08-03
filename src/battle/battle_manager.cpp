@@ -73,6 +73,7 @@ void BattleManager::onLoggedIn() {
     if (!challengeUser_.empty()) {
         std::cout << "[battle] Challenging " << challengeUser_ << " to " << format_ << "\n";
         client_.sendGlobal("/challenge " + challengeUser_ + ", " + format_);
+        pendingChallenge_ = true;
     } else if (ladder_) {
         std::cout << "[battle] Searching for a " << format_ << " battle...\n";
         client_.sendGlobal("/search " + format_);
@@ -112,6 +113,18 @@ void BattleManager::handleMessage(const protocol::Message& msg) {
         }
     } else if (msg.type == "updatechallenges") {
         handleChallenges(protocol::joinArgs(msg.args));
+    } else if (msg.type == "pm" && msg.args.size() >= 3 && msg.args[2] == "/challenge" &&
+               !challengeUser_.empty() && pendingChallenge_ &&
+               net::toUserId(msg.args[0]) == net::toUserId(challengeUser_)) {
+        // Bare "/challenge" pm FROM the user we are challenging: our outgoing
+        // challenge was resolved. The local server sends NO updatechallenges,
+        // so this pm is the only rejection signal (on accept, |init| lands
+        // right after and re-fills immediately; the delayed retry below is
+        // then gated off by pendingChallenge_). Retry via tick() instead of
+        // inline: an acceptor that rejects while busy would otherwise trade
+        // instant reject/re-challenge messages with us in a tight loop.
+        pendingChallenge_ = false;
+        challengeRetryAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     } else if (msg.type == "pm" && msg.args.size() > 3 &&
                msg.args[2].rfind("/challenge ", 0) == 0) {
         // Modern challenge delivery: |pm| CHALLENGER|us|/challenge FORMAT|FORMAT|||
@@ -119,11 +132,14 @@ void BattleManager::handleMessage(const protocol::Message& msg) {
         if (challenger == userId_) return;  // echo of our own outgoing challenge
         const std::string format = msg.args[3];
         const bool acceptMode = challengeUser_.empty() && !ladder_;
-        const bool idle = live_.load() == 0 && !pendingAccept_ && finished_.load() < maxBattles_;
+        // Accept up to the concurrency target. pendingAccept_ serializes the
+        // accepts themselves (one /accept in flight until its |init| lands).
+        const bool canAccept = live_.load() < concurrent_ && !pendingAccept_ &&
+                               finished_.load() + live_.load() < maxBattles_;
         const bool allowed =
             acceptFrom_.empty() ||
             std::find(acceptFrom_.begin(), acceptFrom_.end(), challenger) != acceptFrom_.end();
-        if (acceptMode && allowed && format == format_ && idle) {
+        if (acceptMode && allowed && format == format_ && canAccept) {
             std::cout << "[battle] Accepting challenge from " << challenger << "\n";
             pendingAccept_ = true;
             client_.sendGlobal("/accept " + challenger);
@@ -149,8 +165,9 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
             state.started = true;
             live_.fetch_add(1);
             pendingAccept_ = false;
-            pendingSearch_ = false;  // the ladder search was consumed by this game
-            queueNext();             // top back up to the concurrency target
+            pendingSearch_ = false;     // the ladder search was consumed by this game
+            pendingChallenge_ = false;  // ...or the outgoing challenge was
+            queueNext();                // top back up to the concurrency target
         }
         std::cout << "[battle] Started: " << msg.room << "\n";
         client_.sendRoom(msg.room, "/timer on");  // don't let a stalling opponent hang us
@@ -223,6 +240,13 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
 void BattleManager::tick() {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto now = std::chrono::steady_clock::now();
+    // Delayed re-challenge after a rejection (see handleChallenges): fires at
+    // most once per rejection, and queueNext() re-applies all the gates.
+    if (challengeRetryAt_ != std::chrono::steady_clock::time_point{} &&
+        now >= challengeRetryAt_) {
+        challengeRetryAt_ = {};
+        queueNext();
+    }
     for (auto& [room, state] : battles_) {
         if (state.over || state.pendingChoice.empty()) continue;
         if (now - state.lastRoomMsg < std::chrono::seconds(25)) continue;
@@ -414,17 +438,32 @@ void BattleManager::workerLoop() {
 
 void BattleManager::handleChallenges(const std::string& json) {
     auto j = nlohmann::json::parse(json, nullptr, /*allow_exceptions=*/false);
-    if (j.is_discarded() || !j.contains("challengesFrom")) return;
+    if (j.is_discarded()) return;
 
-    // Only accept-only mode takes incoming challenges, and only one at a time —
-    // otherwise a random challenger drags us into a second concurrent battle
-    // (and done() would then let us disconnect mid-game from one of them).
+    // Outgoing-challenge sync (challenge_user mode), the analogue of the
+    // updatesearch handling: a rejected/cancelled challenge reports
+    // challengeTo:null, which would otherwise strand pendingChallenge_ and
+    // deadlock the refill loop. The re-challenge is DELAYED via tick() rather
+    // than sent inline — an opponent that rejects while busy would otherwise
+    // trade instant reject/re-challenge messages with us in a tight loop.
+    if (!challengeUser_.empty() && pendingChallenge_ && j.contains("challengeTo") &&
+        j["challengeTo"].is_null()) {
+        pendingChallenge_ = false;
+        challengeRetryAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    }
+
+    if (!j.contains("challengesFrom")) return;
+
+    // Only accept-only mode takes incoming challenges, up to the concurrency
+    // target — beyond that a random challenger would drag us over the budget
+    // the worker pool and maxBattles_ were sized for.
     const bool acceptMode = challengeUser_.empty() && !ladder_;
 
     for (const auto& [user, format] : j["challengesFrom"].items()) {
         const bool rightFormat = format.is_string() && format.get<std::string>() == format_;
-        const bool idle = live_.load() == 0 && !pendingAccept_ && finished_.load() < maxBattles_;
-        if (acceptMode && rightFormat && idle) {
+        const bool canAccept = live_.load() < concurrent_ && !pendingAccept_ &&
+                               finished_.load() + live_.load() < maxBattles_;
+        if (acceptMode && rightFormat && canAccept) {
             std::cout << "[battle] Accepting challenge from " << user << "\n";
             pendingAccept_ = true;
             client_.sendGlobal("/accept " + user);
@@ -465,8 +504,17 @@ void BattleManager::queueNext() {
         return;
     }
     if (!challengeUser_.empty()) {
-        std::cout << "[battle] Challenging " << challengeUser_ << " again...\n";
+        // Keep `concurrent_` games in flight. Showdown allows only ONE
+        // outstanding challenge (any number of live battles), so wait until
+        // |init| consumes it — the challenge twin of pendingSearch_.
+        if (pendingChallenge_ || live_.load() >= concurrent_ ||
+            finished_.load() + live_.load() >= maxBattles_) {
+            return;
+        }
+        std::cout << "[battle] Challenging " << challengeUser_ << " again... ("
+                  << live_.load() << " live)\n";
         client_.sendGlobal("/challenge " + challengeUser_ + ", " + format_);
+        pendingChallenge_ = true;
     } else if (ladder_) {
         // Keep `concurrent_` games in flight. Showdown allows only one
         // outstanding ladder search, so wait until |init| consumes it.

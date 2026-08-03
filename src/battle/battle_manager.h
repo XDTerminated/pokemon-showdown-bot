@@ -145,6 +145,15 @@ private:
     std::atomic<int> live_{0};   // battles started but not yet over
     bool pendingAccept_ = false;  // accepted a challenge whose room hasn't opened yet
     bool pendingSearch_ = false;  // /search sent, no |init| yet (server allows one)
+    // /challenge sent, no |init| yet. Showdown allows ONE outstanding challenge
+    // (but any number of live battles), so this mirrors pendingSearch_: cleared
+    // by |init| (challenge consumed) or by updatechallenges reporting
+    // challengeTo:null (rejected/cancelled — see challengeRetryAt_).
+    bool pendingChallenge_ = false;
+    // When a challenge is rejected, re-challenge only after this instant (via
+    // tick()). An immediate re-challenge against an acceptor that rejects
+    // while busy would spin a tight reject/re-challenge message loop.
+    std::chrono::steady_clock::time_point challengeRetryAt_{};
     int wins_ = 0;
 };
 
