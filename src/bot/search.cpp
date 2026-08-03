@@ -219,6 +219,8 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         // TODO(drainFraction): flags.heal also covers drain moves (Drain
         // Punch, Giga Drain, ...), which this branch heals a flat 50% for —
         // they should heal move->drainFraction of the DAMAGE DEALT instead.
+        // TODO(wishDelay): flags.heal also covers Wish, healed a flat 50%
+        // on the click turn here — the real heal lands the turn AFTER.
         if (move->heals) {
             int heal = 50;
             if (moveId == "rest") {
@@ -624,6 +626,9 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
         }
     }
 
+    // TODO(drainFraction/wishDelay): twin of the applyMove heal TODOs —
+    // flags.heal also covers drain moves (heal is a fraction of DAMAGE DEALT,
+    // not a flat 50) and Wish (its heal lands the turn AFTER the click).
     if (m->heals) {
         if (user.c.hpPercent >= 100 || incoming >= user.c.hpPercent + 45) return true;
         // Attrition arithmetic: healing that can't outpace the per-turn chip
@@ -983,7 +988,10 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         for (const auto& mid : oppActive.moves) {
             // Allowlist, not md->heals: drain moves are damage, not recovery.
             // SUSTAINED list: Wish lands a turn late but is Roost-pace for
-            // the attrition math here.
+            // the attrition math here. 50/turn is correct for Wish: all 11
+            // randbats Wish carriers also run Protect, and a Wish+Protect
+            // cycle is +50 per 2 turns with chip landing once per 2 turns —
+            // the same 50%/turn break-even as Roost.
             if (isSustainedRecoveryId(mid) && mid != "painsplit") oppHeals = true;
         }
         const double recovery = oppHeals ? 50.0 : 6.0;  // heal move, else Leftovers pace
@@ -999,8 +1007,8 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         }
 
         // Positive OFFENSIVE stages already on their active (Body Press adds
-        // Def via the role-union flag) — hoisted: the race term's headroom
-        // clamp and the free-setup penalty below share it.
+        // Def via the role-union flag) — hoisted: the free-setup penalty
+        // below and the race term's union-fallback clamp share it.
         const auto& ob = oppActive.c.boosts;
         bool oppBodyPress = oppActive.bodyPressThreat;
         for (const auto& mid : oppActive.moves) {
@@ -1032,30 +1040,48 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             }
             bool oppSetsUp = oppActive.setupThreat;
             int stagesPerTurn = 0;
+            // Headroom clamp (per-stat, per move): stages cap at +6 per stat,
+            // and only the stats a setup move ACTUALLY raises have headroom —
+            // a +6 Atk/+6 Def Coil user has zero Coil headroom even though
+            // SpA/Spe sit at 0 (the old shared offensive-basket clamp still
+            // charged it the full -240 for stages Coil can never reach; same
+            // for Swords Dance, whose basket trip needed offSum > 12 — an
+            // impossible state for a one-stat move). Each move's 3-turn
+            // projection is clamped by ITS OWN remaining headroom; landed
+            // stages belong to the free-setup penalty below (without a clamp
+            // the two terms plus no-progress stacked -570 on maxed sweepers).
+            int projectedStages = 0;
             for (const auto& mid : oppActive.moves) {
                 const data::MoveData* md = dex.move(mid);
                 if (md && md->selfBoostSum > 0) {
                     oppSetsUp = true;
                     stagesPerTurn = std::max(stagesPerTurn, md->selfBoostSum);
+                    int headroom = 0;
+                    if (md->selfBoostAtk > 0) headroom += std::max(0, 6 - ob.atk);
+                    if (md->selfBoostSpa > 0) headroom += std::max(0, 6 - ob.spa);
+                    if (md->selfBoostDef > 0) headroom += std::max(0, 6 - ob.def);
+                    if (md->selfBoostSpd > 0) headroom += std::max(0, 6 - ob.spd);
+                    if (md->selfBoostSpe > 0) headroom += std::max(0, 6 - ob.spe);
+                    projectedStages =
+                        std::max(projectedStages,
+                                 std::min({9, 3 * md->selfBoostSum, headroom}));
                 }
             }
-            // Union setup sampled out of this world's set: assume a 2-stage move.
-            if (oppSetsUp && stagesPerTurn == 0) stagesPerTurn = 2;
+            // Union setup sampled out of this world's set: assume a 2-stage
+            // move. Its boosted stats are unknown, so clamp with the shared
+            // offensive basket (Def counts only via Body Press) instead of
+            // per-stat headroom.
+            if (oppSetsUp && stagesPerTurn == 0) {
+                stagesPerTurn = 2;
+                const int numBoostable = oppBodyPress ? 4 : 3;
+                projectedStages = std::min(std::min(9, 3 * stagesPerTurn),
+                                           std::max(0, 6 * numBoostable - offSum));
+            }
             // perTurnRecovery > 0: the term is about the setup-vs-RECOVERY
             // race specifically. A recovery-less setup mon we can't scratch
             // is the (reverted) anticipatory-fee case — the post-boost
             // penalty BELOW handles it once stages actually land.
             if (perTurnRecovery > 0 && oppSetsUp && ourBest <= perTurnRecovery) {
-                // Headroom clamp: stages cap at +6 per boostable stat, so the
-                // 3-turn projection can never exceed what the cap still
-                // allows — a mon already at +6 across its offensive stats
-                // pays nothing more HERE (landed stages belong to the
-                // free-setup penalty below; without the clamp the two terms
-                // plus no-progress stacked -570 on maxed sweepers).
-                const int numBoostable = oppBodyPress ? 4 : 3;
-                const int headroom = std::max(0, 6 * numBoostable - offSum);
-                const int projectedStages =
-                    std::min(std::min(9, 3 * stagesPerTurn), headroom);
                 score -= 40.0 * projectedStages;
             }
         }

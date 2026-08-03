@@ -897,16 +897,16 @@ int main(int argc, char** argv) {
         const double coilWish = evaluate(wishState, dex);
         CHECK(coilWish <= wishOnly - 200);
 
-        // Headroom clamp: boosts cap at +6 per stat. A Coil+Roost mon already
-        // maxed across its offensive stats (atk/spa/spe all +6, no Body Press
-        // so Def doesn't count) has ZERO projection headroom — the race term
-        // must charge nothing extra for the setup move (the free-setup
-        // penalty below it owns the landed stages; both states here carry the
-        // same +6s, so any gap is the race term double-counting).
+        // Headroom clamp is PER-STAT, over the stats the setup move actually
+        // raises: a Coil+Roost mon at +6 Atk/+6 Def (the state Coil actually
+        // reaches) has ZERO Coil headroom left — SpA/Spe sitting at 0 is
+        // irrelevant, Coil can never touch them — so the race term must
+        // charge nothing extra for the setup move (the free-setup penalty
+        // below it owns the landed stages; both states here carry the same
+        // +6s, so any gap is the race term double-counting).
         SimState maxed = s;  // Blissey vs {bodyslam, roost, coil} Dunsparce
         maxed.them.mons[0].c.boosts.atk = 6;
-        maxed.them.mons[0].c.boosts.spa = 6;
-        maxed.them.mons[0].c.boosts.spe = 6;
+        maxed.them.mons[0].c.boosts.def = 6;
         SimState maxedRoostOnly = maxed;
         maxedRoostOnly.them.mons[0].moves = {"bodyslam", "roost"};
         CHECK(std::abs(evaluate(maxed, dex) - evaluate(maxedRoostOnly, dex)) < 100);
@@ -926,8 +926,8 @@ int main(int argc, char** argv) {
         // red if census inflates past 80 for calm positions); the band-GATE
         // itself is exercised by the determinism loop below, not by this line.
         // TWO victims so the bound is a real claim: the all-OHKO ceiling is
-        // 2 x (50 alive + 100 HP) x 0.45 unboosted scale = 135 > 80 (with one
-        // victim it was 67.5 — the check could never fail).
+        // 2 x (30 alive + 100 HP) x 0.45 unboosted scale = 117 > 80 (with one
+        // victim it was 58.5 — the check could never fail).
         SimState even;
         even.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
         even.us.mons.push_back(makeMon(dex, "Slowbro", 80, {"surf"}));

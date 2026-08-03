@@ -43,7 +43,7 @@ inline bool isImmediateRecoveryId(const std::string& id) {
 // the click — too slow to beat a KO this turn (the gKO guard must use the
 // immediate list), but exactly Roost-pace per turn for everything that
 // prices attrition: unbreakableWall, the race term, the no-progress/stall
-// recovery bars, and the healThreat union flags (12 randbats species carry
+// recovery bars, and the healThreat union flags (11 randbats species carry
 // Wish — Alomomola/Umbreon/Jirachi/Sylveon-class walls priced at Leftovers
 // pace when only the immediate list was consulted).
 inline bool isSustainedRecoveryId(const std::string& id) {

@@ -1704,6 +1704,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // Fragile position (sweep census on their active > 80): an off-best
         // sample is a donated turn to a sweeper — collapse the band to the
         // top-weight row, no randomization.
+        // TODO(pickGuard): pick is dereferenced unguarded below — an empty
+        // band (agg empty, e.g. zero completed sims) would leave it nullptr.
         const Agg* pick = nullptr;
         if (search::activeSweepCensus(sim, dex_) > 80.0) {
             for (const Agg* a : band) {
