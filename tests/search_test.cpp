@@ -883,6 +883,33 @@ int main(int argc, char** argv) {
         painSplit.them.mons[0].painSplitThreat = true;  // union carries Pain Split
         const double withPainSplit = evaluate(painSplit, dex);
         CHECK(withPainSplit <= noHeal - 200);
+
+        // Wish is SUSTAINED recovery (it lands the turn AFTER the click, but
+        // is Roost-pace for attrition): the race term must price a Wish+setup
+        // wall exactly like a Roost one — the old immediate-only allowlist
+        // priced 12 Wish species at Leftovers pace and never fired here.
+        SimState wishState;
+        wishState.us.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        wishState.them.mons.push_back(
+            makeMon(dex, "Alomomola", 84, {"bodyslam", "wish"}));
+        const double wishOnly = evaluate(wishState, dex);
+        wishState.them.mons[0].moves = {"bodyslam", "wish", "coil"};
+        const double coilWish = evaluate(wishState, dex);
+        CHECK(coilWish <= wishOnly - 200);
+
+        // Headroom clamp: boosts cap at +6 per stat. A Coil+Roost mon already
+        // maxed across its offensive stats (atk/spa/spe all +6, no Body Press
+        // so Def doesn't count) has ZERO projection headroom — the race term
+        // must charge nothing extra for the setup move (the free-setup
+        // penalty below it owns the landed stages; both states here carry the
+        // same +6s, so any gap is the race term double-counting).
+        SimState maxed = s;  // Blissey vs {bodyslam, roost, coil} Dunsparce
+        maxed.them.mons[0].c.boosts.atk = 6;
+        maxed.them.mons[0].c.boosts.spa = 6;
+        maxed.them.mons[0].c.boosts.spe = 6;
+        SimState maxedRoostOnly = maxed;
+        maxedRoostOnly.them.mons[0].moves = {"bodyslam", "roost"};
+        CHECK(std::abs(evaluate(maxed, dex) - evaluate(maxedRoostOnly, dex)) < 100);
     }
 
     // --- activeSweepCensus + root-band tightening: census > 80 on their
@@ -898,8 +925,12 @@ int main(int argc, char** argv) {
         // threshold. NOTE this only pins the census FUNCTION's scale (it goes
         // red if census inflates past 80 for calm positions); the band-GATE
         // itself is exercised by the determinism loop below, not by this line.
+        // TWO victims so the bound is a real claim: the all-OHKO ceiling is
+        // 2 x (50 alive + 100 HP) x 0.45 unboosted scale = 135 > 80 (with one
+        // victim it was 67.5 — the check could never fail).
         SimState even;
         even.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        even.us.mons.push_back(makeMon(dex, "Slowbro", 80, {"surf"}));
         even.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));
         CHECK(activeSweepCensus(even, dex) < 80);
 

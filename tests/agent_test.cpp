@@ -981,6 +981,27 @@ int main(int argc, char** argv) {
             agent.choose(req, state);
             CHECK(agent.lastDecision() != "guaranteed KO");
         }
+        {  // Wish is NOT immediate recovery: it lands the turn AFTER the
+           // click, so it can never beat this turn's KO — a slow gKO into a
+           // wish-only union (Alomomola: Flip Turn/Protect/Scald/Wish, no
+           // same-turn heal) must still fire. Seismic Toss again: fixed 80
+           // covers 10% of an L87 Alomomola but not 10+50, so putting Wish
+           // into the immediate list is the only thing that can turn this
+           // shortcut off (mutation target).
+            battle::Request req;
+            req.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
+            req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
+            req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
+            const battle::BattleState state = makeState(
+                ">battle-gen9randombattle-37\n"
+                "|player|p1|OurBot|169|\n"
+                "|switch|p1a: Us|Blissey, L80|100/100\n"
+                "|switch|p2a: Foe|Alomomola, L87|100/100\n"
+                "|-damage|p2a: Foe|10/100\n");
+            bot::SmartAgent agent(dex, 2);
+            CHECK(agent.choose(req, state) == "move 1");
+            CHECK(agent.lastDecision() == "guaranteed KO");
+        }
     }
 
     // --- gKO Ditto hardening: a Ditto is a transformed copy of one of OUR

@@ -216,6 +216,9 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         b.spe = clampStage(b.spe + selfBoostDir * move->selfBoostSpe);
         // Healing: per-move fraction (Rest is a full heal plus its 2-turn
         // sleep, priced by statusValue; Strength Sap approximated as 40).
+        // TODO(drainFraction): flags.heal also covers drain moves (Drain
+        // Punch, Giga Drain, ...), which this branch heals a flat 50% for —
+        // they should heal move->drainFraction of the DAMAGE DEALT instead.
         if (move->heals) {
             int heal = 50;
             if (moveId == "rest") {
@@ -979,7 +982,9 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         bool oppHeals = oppActive.healThreat;
         for (const auto& mid : oppActive.moves) {
             // Allowlist, not md->heals: drain moves are damage, not recovery.
-            if (isRecoveryMoveId(mid) && mid != "painsplit") oppHeals = true;
+            // SUSTAINED list: Wish lands a turn late but is Roost-pace for
+            // the attrition math here.
+            if (isSustainedRecoveryId(mid) && mid != "painsplit") oppHeals = true;
         }
         const double recovery = oppHeals ? 50.0 : 6.0;  // heal move, else Leftovers pace
         // Attrition: residual damage on OUR active (poison, toxic ramp, Leech
@@ -992,6 +997,17 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         if (ourBest < recovery + ourResidual && 3.0 * ourBest < oppActive.c.hpPercent) {
             score -= 120;
         }
+
+        // Positive OFFENSIVE stages already on their active (Body Press adds
+        // Def via the role-union flag) — hoisted: the race term's headroom
+        // clamp and the free-setup penalty below share it.
+        const auto& ob = oppActive.c.boosts;
+        bool oppBodyPress = oppActive.bodyPressThreat;
+        for (const auto& mid : oppActive.moves) {
+            if (mid == "bodypress") oppBodyPress = true;
+        }
+        int offSum = std::max(0, ob.atk) + std::max(0, ob.spa) + std::max(0, ob.spe);
+        if (oppBodyPress) offSum += std::max(0, ob.def);
 
         // Multi-turn race term: their per-turn recovery — 50 for a union/set
         // heal move, +6 Leftovers-class item, +25 Pain Split proxy — against
@@ -1028,9 +1044,18 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             // perTurnRecovery > 0: the term is about the setup-vs-RECOVERY
             // race specifically. A recovery-less setup mon we can't scratch
             // is the (reverted) anticipatory-fee case — the post-boost
-            // penalty above handles it once stages actually land.
+            // penalty BELOW handles it once stages actually land.
             if (perTurnRecovery > 0 && oppSetsUp && ourBest <= perTurnRecovery) {
-                const int projectedStages = std::min(9, 3 * stagesPerTurn);
+                // Headroom clamp: stages cap at +6 per boostable stat, so the
+                // 3-turn projection can never exceed what the cap still
+                // allows — a mon already at +6 across its offensive stats
+                // pays nothing more HERE (landed stages belong to the
+                // free-setup penalty below; without the clamp the two terms
+                // plus no-progress stacked -570 on maxed sweepers).
+                const int numBoostable = oppBodyPress ? 4 : 3;
+                const int headroom = std::max(0, 6 * numBoostable - offSum);
+                const int projectedStages =
+                    std::min(std::min(9, 3 * stagesPerTurn), headroom);
                 score -= 40.0 * projectedStages;
             }
         }
@@ -1041,14 +1066,8 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         // ourBest < 0.25*currentHP bar FELL as the sweeper got chipped, so
         // the penalty vanished exactly when the chipped sweeper still had us
         // helpless. If we can't remove half its current HP per turn, every
-        // stall turn donates another boost.
-        const auto& ob = oppActive.c.boosts;
-        bool oppBodyPress = oppActive.bodyPressThreat;
-        for (const auto& mid : oppActive.moves) {
-            if (mid == "bodypress") oppBodyPress = true;
-        }
-        int offSum = std::max(0, ob.atk) + std::max(0, ob.spa) + std::max(0, ob.spe);
-        if (oppBodyPress) offSum += std::max(0, ob.def);
+        // stall turn donates another boost. (offSum/oppBodyPress hoisted
+        // above the race term, which shares them for its headroom clamp.)
         if (offSum > 0 && 2.0 * ourBest < oppActive.c.hpPercent) {
             score -= 60 + 25.0 * offSum;
         }

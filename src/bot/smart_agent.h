@@ -167,10 +167,13 @@ private:
                         const battle::BattleState& state, double v) const;
     // Breakability gate for the sack branches: best expected chip per turn
     // from ANY living mon vs `opp` minus its per-turn recovery (50 for a
-    // union recovery move, +25 Pain Split proxy, +6 Leftovers-class item)
-    // is <= 0 — the threat is an unbreakable wall and every sack into it is
-    // pure donation (a 3v1 0.92-pwin game fed 4 mons into a 0%/6%/19% Pain
-    // Split wall). Both sack branches hold instead of feeding it.
+    // union SUSTAINED recovery move incl. Wish, +25 Pain Split proxy, +6
+    // Leftovers-class item) is <= 0 — the threat is an unbreakable wall and
+    // every sack into it is pure donation (a 3v1 0.92-pwin game fed 4 mons
+    // into a 0%/6%/19% Pain Split wall). pickSwitch() holds outright with
+    // the best survival-margin candidate; choose()'s all-doomed branch skips
+    // the scored sack, vetoes all but the best-surviving row(s), and keeps
+    // those vetoes through the no-progress veto-clear.
     bool unbreakableWall(const battle::ObservedPokemon& opp, const battle::Request& req,
                          const battle::BattleState& state) const;
 

@@ -24,18 +24,30 @@ inline bool isOncePerStayMove(const std::string& id) {
            id == "clangoroussoul";
 }
 
-// True self-recovery moves, for OPPONENT recovery modeling (the gKO guard's
-// allowlist, hoisted). NOTE: md->heals (flags.heal) also covers drain moves
-// (Drain Punch, Giga Drain, ...) and sacrifice heals, which are NOT per-turn
+// True self-recovery moves whose heal lands the SAME turn as the click, for
+// OPPONENT recovery modeling (the gKO heal-through guard's allowlist,
+// hoisted). NOTE: md->heals (flags.heal) also covers drain moves (Drain
+// Punch, Giga Drain, ...) and sacrifice heals, which are NOT per-turn
 // recovery — never infer opponent recovery from md->heals. Pain Split is in
 // the list; callers price it at a 25-point proxy and the true heals at 50.
-inline bool isRecoveryMoveId(const std::string& id) {
+inline bool isImmediateRecoveryId(const std::string& id) {
     return id == "recover" || id == "roost" || id == "moonlight" ||
            id == "morningsun" || id == "slackoff" || id == "softboiled" ||
            id == "synthesis" || id == "shoreup" || id == "milkdrink" ||
            id == "healorder" || id == "lifedew" || id == "junglehealing" ||
            id == "lunarblessing" || id == "rest" || id == "painsplit" ||
            id == "strengthsap";
+}
+
+// Sustained recovery: immediate plus Wish, whose heal lands the turn AFTER
+// the click — too slow to beat a KO this turn (the gKO guard must use the
+// immediate list), but exactly Roost-pace per turn for everything that
+// prices attrition: unbreakableWall, the race term, the no-progress/stall
+// recovery bars, and the healThreat union flags (12 randbats species carry
+// Wish — Alomomola/Umbreon/Jirachi/Sylveon-class walls priced at Leftovers
+// pace when only the immediate list was consulted).
+inline bool isSustainedRecoveryId(const std::string& id) {
+    return id == "wish" || isImmediateRecoveryId(id);
 }
 
 // One Pokémon inside the simulated battle.

@@ -360,7 +360,8 @@ double SmartAgent::sweepPenalty(const battle::ObservedPokemon& opp,
     bool oppHeals = false, oppPainSplit = false;
     for (const auto& mid : predicted.possibleMoves) {
         // Allowlist, not md->heals: drain moves are damage, not recovery.
-        if (!search::isRecoveryMoveId(mid)) continue;
+        // SUSTAINED list: Wish is Roost-pace for attrition win-cons.
+        if (!search::isSustainedRecoveryId(mid)) continue;
         if (mid == "painsplit") oppPainSplit = true;
         else oppHeals = true;
     }
@@ -456,10 +457,12 @@ bool SmartAgent::unbreakableWall(const battle::ObservedPokemon& opp,
     if (bestChip >= opp.hpPercent()) return false;
     const battle::PredictedSet p = battle::predictSet(opp, dex_);
     // True recovery only (allowlist): md->heals also flags drain moves and
-    // sacrifice heals, which misclassified 45 species as walls.
+    // sacrifice heals, which misclassified 45 species as walls. SUSTAINED
+    // list: a Wish wall out-heals chip exactly like a Roost wall, one turn
+    // offset (Alomomola/Umbreon-class walls were priced at Leftovers pace).
     bool heal = false, painSplit = false;
     for (const auto& mid : p.possibleMoves) {
-        if (!search::isRecoveryMoveId(mid)) continue;
+        if (!search::isSustainedRecoveryId(mid)) continue;
         if (mid == "painsplit") painSplit = true;
         else heal = true;
     }
@@ -831,8 +834,9 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
                 if (mid == "bodypress") m.bodyPressThreat = true;
                 if (search::isPhazeMove(mid)) m.phazeThreat = true;
                 if (mid == "painsplit") m.painSplitThreat = true;
-                // Allowlist, not md->heals: drain moves aren't recovery.
-                if (search::isRecoveryMoveId(mid) && mid != "painsplit") {
+                // Allowlist (sustained: Wish counts), not md->heals: drain
+                // moves aren't recovery.
+                if (search::isSustainedRecoveryId(mid) && mid != "painsplit") {
                     m.healThreat = true;
                 }
                 const data::MoveData* md = dex_.move(mid);
@@ -1222,9 +1226,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // clearly outspeed, and the "guaranteed" KO evaporates mid-heal —
         // require the KO to hold THROUGH the heal (oppHp + healFrac). Pain
         // Split is priced at a 25-point proxy, the true heals at 50.
+        // IMMEDIATE list only: Wish heals the turn AFTER the click, so it
+        // can never beat this turn's KO and must not disarm the shortcut.
         int unionHealPct = 0;
         for (const auto& mid : predicted.possibleMoves) {
-            if (search::isRecoveryMoveId(mid)) {
+            if (search::isImmediateRecoveryId(mid)) {
                 unionHealPct = std::max(unionHealPct, mid == "painsplit" ? 25 : 50);
             }
         }
@@ -1463,7 +1469,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // (The unbreakable-wall case — no living mon out-chips the
             // threat's per-turn recovery — skips this scored-sack branch
             // entirely and takes the survival-margin else below: feeding the
-            // wall is pure donation, so hold with the sturdiest option.)
+            // wall is pure donation, so hold with the sturdiest option. The
+            // no-progress veto-clear further down exempts the wall case, so
+            // this hold survives a detected stall loop.)
             // All-doomed vs a census-confirmed sweeper — census-implied
             // P(win) cost > 0.08, the calibrated form of the old raw
             // sweepPenalty > 80 (mirrors pickSwitch's
@@ -1592,8 +1600,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
 
     // No-progress: churning in place — every switch row reopens this turn
     // (the die-on-arrival and finish-discipline vetoes were exactly what kept
-    // forcing the repeated move).
-    if (noProgress) {
+    // forcing the repeated move). EXCEPT vs an unbreakable wall: there the
+    // vetoes ARE the hold that stops feeding mons into it — clearing them
+    // would re-open the exact donation the wall contract just closed (the
+    // stuck-move loop vs a wall is a stall, not a churn to escape by sacking).
+    if (noProgress && !unbreakableWall(*opp, req, state)) {
         for (auto& m : sim.us.mons) m.rootSwitchVeto = false;
     }
 
@@ -1621,9 +1632,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         for (const auto& mid : p.possibleMoves) {
             if (search::isPhazeMove(mid)) m.phazeThreat = true;  // boost stacking stays vetoed
             if (mid == "painsplit") m.painSplitThreat = true;  // race term's 25-pt proxy
-            // No-progress term sees union recovery — allowlist, not md->heals
-            // (drain moves are damage, not recovery).
-            if (search::isRecoveryMoveId(mid) && mid != "painsplit") {
+            // No-progress term sees union recovery — allowlist (sustained:
+            // Wish counts), not md->heals (drain moves are damage, not
+            // recovery).
+            if (search::isSustainedRecoveryId(mid) && mid != "painsplit") {
                 m.healThreat = true;
             }
             const data::MoveData* md = dex_.move(mid);
