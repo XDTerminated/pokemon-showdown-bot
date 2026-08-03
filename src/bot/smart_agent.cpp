@@ -1074,7 +1074,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // us still blocks — they act first regardless of speed — and the
         // guards above (immunity, tera-blank, Triage heal, Outrage lock,
         // accuracy, recoil) are unchanged.
-        if (bestKO.e && !immuneSwitchIn && (!theyCanPriorityKOUs || !theyCanKOUs)) {
+        // Slower + KO-able back is a 0-for-1 donation, not a trade: our move
+        // never executes. Only shortcut when we plausibly move first or they
+        // can't kill us.
+        if (bestKO.e && !immuneSwitchIn &&
+            ((outspeedMaybe && !theyCanPriorityKOUs) || !theyCanKOUs)) {
             lastDecision_ = "guaranteed KO";
             return withTera(*bestKO.e);
         }
@@ -1224,7 +1228,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     sim.us.mons[d.index].rootSwitchVeto = true;
                 }
             }
-            if (pick && !pick->isActive) ++sacksAgainst_[oppId];
+            // Do not bump sacksAgainst_ here: this path only sets veto flags;
+            // the search may not actually pick the sack. pickSwitch() counts
+            // real sacks at emission.
         } else {
             double bestMargin = -1e9;
             for (const auto& d : doomed) bestMargin = std::max(bestMargin, d.margin);
