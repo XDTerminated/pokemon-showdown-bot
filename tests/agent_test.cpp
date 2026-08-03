@@ -653,11 +653,11 @@ int main(int argc, char** argv) {
         }
     }
 
-    // --- Relaxed gKO gate: slower than a possibly-lethal opponent, the KO is
-    // still taken — a 1-for-1 trade beats dying for free (the old
-    // outspeedSafe requirement sent this through the search and often died
-    // without the kill). Torkoal is far slower than Garchomp and Garchomp's
-    // EQ can KO it from 30%, but Lava Plume guarantees the 4% KO. ---
+    // --- gKO gate: slower + KO-able back is a 0-for-1 donation (our move
+    // never executes), so the shortcut must NOT fire; the search decides.
+    // With Lava Plume as the only move it is still chosen — but via the
+    // search, not the "guaranteed KO" fast path (s17 audit: 97% of slower
+    // gKO turns never executed; 21% winrate in affected games). ---
     {
         const battle::BattleState state = makeState(
             ">battle-gen9randombattle-15\n"
@@ -670,7 +670,7 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 30, true));
         bot::SmartAgent agent(dex, 2);
         CHECK(agent.choose(req, state) == "move 1");
-        CHECK(agent.lastDecision() == "guaranteed KO");
+        CHECK(agent.lastDecision() != "guaranteed KO");
     }
 
     // --- Sack memory: after ONE sack against the same enemy mon, the next
