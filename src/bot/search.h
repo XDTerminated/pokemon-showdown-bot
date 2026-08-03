@@ -24,6 +24,20 @@ inline bool isOncePerStayMove(const std::string& id) {
            id == "clangoroussoul";
 }
 
+// True self-recovery moves, for OPPONENT recovery modeling (the gKO guard's
+// allowlist, hoisted). NOTE: md->heals (flags.heal) also covers drain moves
+// (Drain Punch, Giga Drain, ...) and sacrifice heals, which are NOT per-turn
+// recovery — never infer opponent recovery from md->heals. Pain Split is in
+// the list; callers price it at a 25-point proxy and the true heals at 50.
+inline bool isRecoveryMoveId(const std::string& id) {
+    return id == "recover" || id == "roost" || id == "moonlight" ||
+           id == "morningsun" || id == "slackoff" || id == "softboiled" ||
+           id == "synthesis" || id == "shoreup" || id == "milkdrink" ||
+           id == "healorder" || id == "lifedew" || id == "junglehealing" ||
+           id == "lunarblessing" || id == "rest" || id == "painsplit" ||
+           id == "strengthsap";
+}
+
 // One Pokémon inside the simulated battle.
 struct SimMon {
     battle::calc::Combatant c;       // stats/types/tera/status/hp/boosts/ability/item
@@ -45,6 +59,9 @@ struct SimMon {
     // A recovery move in the possible-move UNION: the no-progress evaluator
     // term prices this mon's healing even in worlds that sampled it out.
     bool healThreat = false;
+    // Pain Split in the possible-move UNION (no flags.heal, so healThreat
+    // misses it): the race term prices it at a 25%/turn recovery proxy.
+    bool painSplitThreat = false;
     // A phaze move (Roar class) in the possible-move UNION: boost stacking
     // stays vetoed even in sampled worlds that lack the phaze itself.
     bool phazeThreat = false;
@@ -83,6 +100,12 @@ struct Action {
 // Static position evaluation, our-side minus their-side, using the
 // poke-engine weights from the strategy research (docs/strategy.md).
 double evaluate(const SimState& s, const data::Dex& dex);
+
+// Sweep census of THEIR active vs OUR side (the same fee evaluate() charges).
+// > ~80 marks a fragile position: the root randomization bands (maximin ±8,
+// MCTS 0.75*bestWeight) collapse to best-only there — variance in fragile
+// positions handed setup sweepers free turns.
+double activeSweepCensus(const SimState& s, const data::Dex& dex);
 
 // Simultaneous-turn resolution: switches first, then moves by priority/speed.
 // Damage uses expected rolls; faints trigger a greedy replacement.

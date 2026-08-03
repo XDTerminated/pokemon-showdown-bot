@@ -846,6 +846,85 @@ int main(int argc, char** argv) {
         CHECK(teraStatusRows == 1);  // including the status move
     }
 
+    // --- Multi-turn race term: when our active can't out-damage the wall's
+    // per-turn recovery AND it carries setup, the stay position is priced as
+    // a lost race BEFORE the boosts land (-40 per projected stage over 3
+    // turns) — Coil+Roost Dunsparce reached +6 during a 13-turn flat-HP loop
+    // at positive eval. Adding Coil to a Roost set must cost a big chunk. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        s.them.mons.push_back(
+            makeMon(dex, "Dunsparce", 84, {"bodyslam", "roost"}));
+        const double roostOnly = evaluate(s, dex);
+        s.them.mons[0].moves = {"bodyslam", "roost", "coil"};
+        const double coilRoost = evaluate(s, dex);
+        // Coil (selfBoostSum 2) projects 6 stages over 3 turns: -240 on top
+        // of whatever the setup/census terms already move.
+        CHECK(coilRoost <= roostOnly - 200);
+
+        // A strong attacker that out-damages the recovery escapes the term:
+        // the same Coil+Roost threat vs an Iron Valiant active must NOT
+        // carry the -240 (Close Combat far exceeds 50/turn recovery).
+        SimState strong = s;
+        strong.us.mons[0] = makeMon(dex, "Iron Valiant", 80, {"closecombat"});
+        SimState strongRoostOnly = strong;
+        strongRoostOnly.them.mons[0].moves = {"bodyslam", "roost"};
+        CHECK(std::abs(evaluate(strong, dex) - evaluate(strongRoostOnly, dex)) < 100);
+
+        // Pain Split proxy (25/turn): a weak chipper (< 25%/turn) loses the
+        // race to a Pain Split + setup wall even in worlds that sampled the
+        // move out (the union flag carries it).
+        SimState painSplit;
+        painSplit.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"quickattack"}));
+        painSplit.them.mons.push_back(
+            makeMon(dex, "Dunsparce", 84, {"bodyslam", "coil"}));
+        const double noHeal = evaluate(painSplit, dex);
+        painSplit.them.mons[0].painSplitThreat = true;  // union carries Pain Split
+        const double withPainSplit = evaluate(painSplit, dex);
+        CHECK(withPainSplit <= noHeal - 200);
+    }
+
+    // --- activeSweepCensus + root-band tightening: census > 80 on their
+    // active collapses the maximin root band to best-only (no randomization
+    // in fragile positions). Engineered 2-row band: the active's only move
+    // (Shadow Ball into a Normal-type) is useless-filtered, leaving exactly
+    // the two TIED switch rows into twin identical Garchomps — both inside
+    // the ±8 band with equal weights, so without the census gate the sampled
+    // pick flips between switchTo 1 and 2 across 20 runs. Under the +6
+    // sweeper the pick must never flip. ---
+    {
+        // Control: an unboosted neutral matchup must sit under the fragile
+        // threshold. NOTE this only pins the census FUNCTION's scale (it goes
+        // red if census inflates past 80 for calm positions); the band-GATE
+        // itself is exercised by the determinism loop below, not by this line.
+        SimState even;
+        even.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        even.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));
+        CHECK(activeSweepCensus(even, dex) < 80);
+
+        SimState fragile;
+        fragile.us.mons.push_back(makeMon(dex, "Blissey", 80, {"shadowball"}));
+        fragile.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        fragile.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimMon sweeper = makeMon(dex, "Ursaring", 84, {"doubleedge", "closecombat"});
+        sweeper.c.boosts.atk = 6;
+        fragile.them.mons.push_back(sweeper);
+        CHECK(activeSweepCensus(fragile, dex) > 80);
+
+        const SearchResult first = bestAction(fragile, dex, 2);
+        // Premise guard: the move row must be useless-filtered so the band is
+        // the two tied switch rows — otherwise the loop below is vacuous.
+        CHECK(first.action.kind == Action::Switch);
+        for (int i = 0; i < 20; ++i) {
+            const SearchResult r = bestAction(fragile, dex, 2);
+            CHECK(r.action.kind == first.action.kind &&
+                  r.action.moveId == first.action.moveId &&
+                  r.action.switchTo == first.action.switchTo &&
+                  r.action.tera == first.action.tera);
+        }
+    }
+
     // --- Depth-3 search completes in sane time. ---
     {
         SimState s;

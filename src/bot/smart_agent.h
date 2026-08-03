@@ -165,6 +165,14 @@ private:
     // old raw sweepPenalty > 80 trigger for the sack/withdraw branches.
     bool sweepCostsPWin(const battle::ObservedPokemon& opp, const battle::Request& req,
                         const battle::BattleState& state, double v) const;
+    // Breakability gate for the sack branches: best expected chip per turn
+    // from ANY living mon vs `opp` minus its per-turn recovery (50 for a
+    // union recovery move, +25 Pain Split proxy, +6 Leftovers-class item)
+    // is <= 0 — the threat is an unbreakable wall and every sack into it is
+    // pure donation (a 3v1 0.92-pwin game fed 4 mons into a 0%/6%/19% Pain
+    // Split wall). Both sack branches hold instead of feeding it.
+    bool unbreakableWall(const battle::ObservedPokemon& opp, const battle::Request& req,
+                         const battle::BattleState& state) const;
 
     const data::Dex& dex_;
     std::mt19937 rng_;
@@ -182,13 +190,19 @@ private:
     double lastThreatMax_ = -1;
     double lastPWin_ = -1;
     // No-progress detector: the last few decisions' {our last move, opp HP,
-    // our HP}. When the last 3+ turns repeated the same move while opp HP
-    // didn't fall and ours did, that move row is dropped and the switch
-    // vetoes (anti-churn, sub-15% finish discipline) are skipped for a turn.
+    // our HP, opp positive boost stages, opp species}. When the last 3+ turns
+    // repeated the same move while opp HP didn't fall and EITHER ours did OR
+    // (same opp mon) their boosts rose / their HP rose — a "we chip, they
+    // Roost it all back" loop is invisible to the ourHp-only test (Magnezone
+    // clicked the same move 13 turns while a Dunsparce Coiled to +6) — that
+    // move row is dropped and the switch vetoes (anti-churn, sub-15% finish
+    // discipline) are skipped for a turn.
     struct TurnRecord {
         std::string move;
         int oppHp = 0;
         int ourHp = 0;
+        int oppBoosts = 0;       // sum of their active's POSITIVE stat stages
+        std::string oppSpecies;  // their active's species id at decision time
     };
     std::deque<TurnRecord> recentTurns_;
     // Once-per-stay moves (No Retreat class) our active has already used this

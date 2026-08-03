@@ -724,6 +724,70 @@ void dropUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours
     if (!kept.empty()) actions = std::move(kept);
 }
 
+// Best expected damage (accuracy-weighted %) attacker's moves can do to
+// defender. Extracted from evaluate() so the sweep census is computable
+// outside it (root-band tightening, tests).
+double bestMoveDamagePct(const SimState& s, const SimMon& attacker,
+                         const SimMon& defender,
+                         const std::vector<std::string>& moves,
+                         const battle::SideConditions* defSide,
+                         const data::Dex& dex) {
+    double best = 0;
+    const std::string effWeather =
+        battle::calc::weatherNegated(attacker.c, defender.c) ? std::string()
+                                                             : s.weather;
+    for (const auto& mid : moves) {
+        const data::MoveData* md = dex.move(mid);
+        if (!md || md->category == data::MoveCategory::Status) continue;
+        DamageContext ctx;
+        ctx.weather = s.weather;
+        ctx.terrain = s.terrain;
+        ctx.defenderSide = defSide;
+        best = std::max(best, battle::calc::estimateDamage(attacker.c, defender.c, *md,
+                                                           dex, ctx)
+                                      .expected() *
+                                  battle::calc::moveAccuracy(*md, effWeather));
+    }
+    return best;
+}
+
+// Sweep census (see the long rationale comment at evaluate()'s call site):
+// a threat is priced by what it DOES — how many of the victims' living mons
+// its best hit OHKOs (full stake) or 2HKOs (45%), scaled by its boosts and
+// its own survivability. Extracted from evaluate() so maximin's root band
+// and the agent's MCTS band can consult the same number.
+double sweepCensusOf(const SimState& s, const SimMon& threat, const SimSide& victims,
+                     const data::Dex& dex) {
+    int offStages = std::max(threat.c.boosts.atk, threat.c.boosts.spa);
+    bool bodyPress = threat.bodyPressThreat;
+    for (const auto& mid : threat.moves) {
+        if (mid == "bodypress") bodyPress = true;
+    }
+    if (bodyPress) offStages = std::max(offStages, threat.c.boosts.def);
+    if (threat.c.boosts.spe > 0) {
+        offStages += std::max(1, threat.c.boosts.spe / 2);
+    }
+    std::vector<std::string> moves = threat.moves;
+    if (bodyPress &&
+        std::find(moves.begin(), moves.end(), "bodypress") == moves.end()) {
+        moves.push_back("bodypress");  // union threat, not in the sampled set
+    }
+    double penalty = 0;
+    for (const auto& mon : victims.mons) {
+        if (mon.fainted()) continue;
+        const double dmg = bestMoveDamagePct(s, threat, mon, moves, &victims.cond, dex);
+        // Each victim's fear equals its stake (alive bonus + HP): an OHKO
+        // is a whole mon on the ledger, a 2HKO nearly half of one. Bounded
+        // by the stake, so the fee can never reward sacking the victim.
+        const double stake = kAlive + std::max(0, mon.c.hpPercent);
+        if (dmg >= mon.c.hpPercent) penalty += stake;
+        else if (2 * dmg >= mon.c.hpPercent) penalty += 0.45 * stake;
+    }
+    const double scale = std::clamp(0.45 + 0.15 * offStages, 0.45, 1.0);
+    const double survival = std::clamp(threat.c.hpPercent / 60.0, 0.15, 1.0);
+    return penalty * scale * survival;
+}
+
 // Maximin over the action matrix at this depth. At the root, instead of a
 // deterministic argmax, sample among near-best rows (foul-play's band) so the
 // policy can't be read and exploited by repeat opponents.
@@ -812,7 +876,12 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
     }
 
     // Narrow anti-exploitation band: near-ties only (8 points), sharply weighted.
+    // FRAGILE positions opt out entirely: when the sweep census on their
+    // active exceeds 80, an off-best sample is a donated turn to a sweeper —
+    // best-only there (the anti-exploitation value of variance is nil in a
+    // position we might not survive).
     static thread_local std::mt19937 rng{std::random_device{}()};
+    const double census = activeSweepCensus(s, dex);
     std::vector<size_t> band;
     std::vector<double> weights;
     for (size_t i = 0; i < ours.size(); ++i) {
@@ -822,7 +891,7 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
             weights.push_back(1.0 / (1.0 + d));  // best ~5x more likely than -8
         }
     }
-    if (band.size() > 1) {
+    if (band.size() > 1 && census <= 80.0) {
         std::discrete_distribution<size_t> dist(weights.begin(), weights.end());
         const size_t pick = band[dist(rng)];
         result.action = ours[pick];
@@ -859,23 +928,7 @@ double evaluate(const SimState& s, const data::Dex& dex) {
     const auto bestMoveDamage = [&s, &dex](const SimMon& attacker, const SimMon& defender,
                                            const std::vector<std::string>& moves,
                                            const battle::SideConditions* defSide) {
-        double best = 0;
-        const std::string effWeather =
-            battle::calc::weatherNegated(attacker.c, defender.c) ? std::string()
-                                                                 : s.weather;
-        for (const auto& mid : moves) {
-            const data::MoveData* md = dex.move(mid);
-            if (!md || md->category == data::MoveCategory::Status) continue;
-            DamageContext ctx;
-            ctx.weather = s.weather;
-            ctx.terrain = s.terrain;
-            ctx.defenderSide = defSide;
-            best = std::max(best, battle::calc::estimateDamage(attacker.c, defender.c, *md,
-                                                               dex, ctx)
-                                          .expected() *
-                                      battle::calc::moveAccuracy(*md, effWeather));
-        }
-        return best;
+        return bestMoveDamagePct(s, attacker, defender, moves, defSide, dex);
     };
 
     // Sweep census: a mon is priced by what it DOES — how many of the other
@@ -893,34 +946,7 @@ double evaluate(const SimState& s, const data::Dex& dex) {
     // flag; any positive Speed counts at least +1 (the old /2 rounded +1 Spe
     // to zero).
     const auto sweepPenalty = [&](const SimMon& threat, const SimSide& victims) {
-        int offStages = std::max(threat.c.boosts.atk, threat.c.boosts.spa);
-        bool bodyPress = threat.bodyPressThreat;
-        for (const auto& mid : threat.moves) {
-            if (mid == "bodypress") bodyPress = true;
-        }
-        if (bodyPress) offStages = std::max(offStages, threat.c.boosts.def);
-        if (threat.c.boosts.spe > 0) {
-            offStages += std::max(1, threat.c.boosts.spe / 2);
-        }
-        std::vector<std::string> moves = threat.moves;
-        if (bodyPress &&
-            std::find(moves.begin(), moves.end(), "bodypress") == moves.end()) {
-            moves.push_back("bodypress");  // union threat, not in the sampled set
-        }
-        double penalty = 0;
-        for (const auto& mon : victims.mons) {
-            if (mon.fainted()) continue;
-            const double dmg = bestMoveDamage(threat, mon, moves, &victims.cond);
-            // Each victim's fear equals its stake (alive bonus + HP): an OHKO
-            // is a whole mon on the ledger, a 2HKO nearly half of one. Bounded
-            // by the stake, so the fee can never reward sacking the victim.
-            const double stake = kAlive + std::max(0, mon.c.hpPercent);
-            if (dmg >= mon.c.hpPercent) penalty += stake;
-            else if (2 * dmg >= mon.c.hpPercent) penalty += 0.45 * stake;
-        }
-        const double scale = std::clamp(0.45 + 0.15 * offStages, 0.45, 1.0);
-        const double survival = std::clamp(threat.c.hpPercent / 60.0, 0.15, 1.0);
-        return penalty * scale * survival;
+        return sweepCensusOf(s, threat, victims, dex);
     };
     // MIRRORED: both actives and both benches are priced. The one-sided
     // version charged only us and shifted the turn-1 median eval to -18,
@@ -952,8 +978,8 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             bestMoveDamage(ourActive, oppActive, ourActive.moves, &s.them.cond);
         bool oppHeals = oppActive.healThreat;
         for (const auto& mid : oppActive.moves) {
-            const data::MoveData* md = dex.move(mid);
-            if (md && md->heals) oppHeals = true;
+            // Allowlist, not md->heals: drain moves are damage, not recovery.
+            if (isRecoveryMoveId(mid) && mid != "painsplit") oppHeals = true;
         }
         const double recovery = oppHeals ? 50.0 : 6.0;  // heal move, else Leftovers pace
         // Attrition: residual damage on OUR active (poison, toxic ramp, Leech
@@ -965,6 +991,48 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         if (ourActive.leechSeed) ourResidual += 12;
         if (ourBest < recovery + ourResidual && 3.0 * ourBest < oppActive.c.hpPercent) {
             score -= 120;
+        }
+
+        // Multi-turn race term: their per-turn recovery — 50 for a union/set
+        // heal move, +6 Leftovers-class item, +25 Pain Split proxy — against
+        // our active's best per-turn damage. When the net is <= 0 AND they
+        // carry setup in the union, every stay-turn donates a boost while our
+        // chip evaporates: the race is lost BEFORE the boosts land (audit:
+        // Coil+Roost Dunsparce reached +6 during a 13-turn flat-HP loop;
+        // Bulk Up vs Moonlight and Pain Split stall lost the same way). The
+        // penalty scales with how fast the boosts accrue over a 3-turn
+        // horizon and depends on OUR active, so switch rows to a mon that
+        // out-damages the recovery escape it.
+        {
+            double perTurnRecovery = 0;
+            if (oppHeals) perTurnRecovery += 50.0;
+            bool oppPainSplit = oppActive.painSplitThreat;
+            for (const auto& mid : oppActive.moves) {
+                if (mid == "painsplit") oppPainSplit = true;
+            }
+            if (oppPainSplit) perTurnRecovery += 25.0;
+            if (oppActive.c.item == "leftovers" || oppActive.c.item == "blacksludge") {
+                perTurnRecovery += 6.0;
+            }
+            bool oppSetsUp = oppActive.setupThreat;
+            int stagesPerTurn = 0;
+            for (const auto& mid : oppActive.moves) {
+                const data::MoveData* md = dex.move(mid);
+                if (md && md->selfBoostSum > 0) {
+                    oppSetsUp = true;
+                    stagesPerTurn = std::max(stagesPerTurn, md->selfBoostSum);
+                }
+            }
+            // Union setup sampled out of this world's set: assume a 2-stage move.
+            if (oppSetsUp && stagesPerTurn == 0) stagesPerTurn = 2;
+            // perTurnRecovery > 0: the term is about the setup-vs-RECOVERY
+            // race specifically. A recovery-less setup mon we can't scratch
+            // is the (reverted) anticipatory-fee case — the post-boost
+            // penalty above handles it once stages actually land.
+            if (perTurnRecovery > 0 && oppSetsUp && ourBest <= perTurnRecovery) {
+                const int projectedStages = std::min(9, 3 * stagesPerTurn);
+                score -= 40.0 * projectedStages;
+            }
         }
 
         // Free-setup penalty, post-boost only. Count only POSITIVE offensive
@@ -1048,6 +1116,13 @@ double evaluate(const SimState& s, const data::Dex& dex) {
     // hold-tera bonus only applies while the game is still close.
     if (s.them.teraUsed && !s.us.teraUsed && score >= -100) score += 15;
     return score;
+}
+
+double activeSweepCensus(const SimState& s, const data::Dex& dex) {
+    if (s.them.mons.empty()) return 0;
+    const SimMon& oppActive = s.them.mons[s.them.active];
+    if (oppActive.fainted()) return 0;
+    return sweepCensusOf(s, oppActive, s.us, dex);
 }
 
 SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,

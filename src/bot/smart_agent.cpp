@@ -357,12 +357,15 @@ double SmartAgent::sweepPenalty(const battle::ObservedPokemon& opp,
     // attack from ANY living mon, it deletes us by attrition even at zero
     // census — charge 0.45x the living team stake (a Cosmic Power Deoxys
     // registered zero census in a 6-0).
-    bool oppHeals = false;
+    bool oppHeals = false, oppPainSplit = false;
     for (const auto& mid : predicted.possibleMoves) {
-        const data::MoveData* md = dex_.move(mid);
-        if (md && md->heals) oppHeals = true;
+        // Allowlist, not md->heals: drain moves are damage, not recovery.
+        if (!search::isRecoveryMoveId(mid)) continue;
+        if (mid == "painsplit") oppPainSplit = true;
+        else oppHeals = true;
     }
-    const double recovery = oppHeals ? 50.0 : 6.0;  // heal move, else Leftovers pace
+    // True heal move, else Pain Split proxy, else Leftovers pace.
+    const double recovery = oppHeals ? 50.0 : oppPainSplit ? 25.0 : 6.0;
     if (recovery >= ourBest) fee += 0.45 * teamStake * survival;
     return fee;
 }
@@ -438,6 +441,33 @@ bool SmartAgent::sweepCostsPWin(const battle::ObservedPokemon& opp,
     if (pen <= 0) return false;
     const double deltaP = contextPWin(req, state, v) - contextPWin(req, state, v - pen);
     return deltaP > 0.08;
+}
+
+bool SmartAgent::unbreakableWall(const battle::ObservedPokemon& opp,
+                                 const battle::Request& req,
+                                 const battle::BattleState& state) const {
+    double bestChip = 0;
+    for (const auto& slot : req.team) {
+        if (slot.fainted()) continue;
+        bestChip = std::max(bestChip, bestAttackFrom(slot, opp, state));
+    }
+    // A wall must actually survive the hit: a 30%-HP Roost-carrier that dies
+    // to one attack is not a wall, whatever its recovery says.
+    if (bestChip >= opp.hpPercent()) return false;
+    const battle::PredictedSet p = battle::predictSet(opp, dex_);
+    // True recovery only (allowlist): md->heals also flags drain moves and
+    // sacrifice heals, which misclassified 45 species as walls.
+    bool heal = false, painSplit = false;
+    for (const auto& mid : p.possibleMoves) {
+        if (!search::isRecoveryMoveId(mid)) continue;
+        if (mid == "painsplit") painSplit = true;
+        else heal = true;
+    }
+    double recovery = 0;
+    if (heal) recovery += 50.0;
+    if (painSplit) recovery += 25.0;
+    if (opp.item == "leftovers" || opp.item == "blacksludge") recovery += 6.0;
+    return bestChip - recovery <= 0;
 }
 
 std::string SmartAgent::pickSwitch(const battle::Request& req,
@@ -583,6 +613,21 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
     // only option, and never feeding a full-HP mon while a chipped
     // non-revenge candidate exists.
     if (!anySafe && opp && sweepCostsPWin(*opp, req, state, 0.0)) {
+        // Breakability gate: when no living mon's best chip per turn beats the
+        // threat's per-turn recovery, every sack is pure donation into an
+        // unbreakable wall — hold the line with the best survival-margin
+        // candidate instead of feeding the sack ordering.
+        if (unbreakableWall(*opp, req, state)) {
+            const Candidate* hold = nullptr;
+            for (const auto& c : cands) {
+                if (!hold || c.survivalMargin > hold->survivalMargin) hold = &c;
+            }
+            turnsSinceSwitch_ = 0;
+            lastDecision_ = "hold vs unbreakable";
+            lastThreatTypical_ = hold->thrTypical;
+            lastThreatMax_ = hold->thrMax;
+            return "switch " + std::to_string(hold->index + 1);
+        }
         // Sack policy: the LOWEST-HP mon that still chips goes; a chipper must
         // SURVIVE TO MOVE (outspeed or live the arrival hit) — a slow mon that
         // dies before acting chips nothing; never a >=90%-HP mon while any
@@ -785,10 +830,14 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             for (const auto& mid : m.moves) {
                 if (mid == "bodypress") m.bodyPressThreat = true;
                 if (search::isPhazeMove(mid)) m.phazeThreat = true;
+                if (mid == "painsplit") m.painSplitThreat = true;
+                // Allowlist, not md->heals: drain moves aren't recovery.
+                if (search::isRecoveryMoveId(mid) && mid != "painsplit") {
+                    m.healThreat = true;
+                }
                 const data::MoveData* md = dex_.move(mid);
                 if (!md) continue;
                 if (md->selfBoostSum > 0) m.setupThreat = true;
-                if (md->heals) m.healThreat = true;
             }
             world.them.mons.push_back(std::move(m));
         }
@@ -884,14 +933,23 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         usedOnceThisStay_.insert(state.ourLastMove());
     }
 
-    // No-progress detector: record {our last move, opp HP, our HP} each
-    // decision. Three-plus turns of the same move while opp HP didn't fall
-    // and ours did = churning in place — drop that row and re-open the
-    // switch rows this turn. Also note when their active out-healed our
-    // damage last turn (a 9-HP Moltres Roosted to 236 while switches stayed
-    // vetoed).
+    // No-progress detector: record {our last move, opp HP, our HP, opp
+    // positive boost stages, opp species} each decision. Three-plus turns of
+    // the same move while opp HP didn't fall = churning in place when EITHER
+    // our HP fell (the original bleed loop) OR — same opp mon on the field —
+    // their boosts rose or their HP rose: a "we chip, they Roost it all back,
+    // we take zero damage" loop is invisible to the ourHp-only test (a
+    // Magnezone clicked the same move 13 flat-HP turns while a Dunsparce
+    // Coiled to +6). Drop that row and re-open the switch rows this turn.
+    // Also note when their active out-healed our damage last turn (a 9-HP
+    // Moltres Roosted to 236 while switches stayed vetoed).
     const bool oppOutHealedUs = !recentTurns_.empty() && oppHp > recentTurns_.back().oppHp;
-    recentTurns_.push_back({state.ourLastMove(), oppHp, static_cast<int>(ourHp)});
+    const battle::Boosts& oppBoostsNow = state.opponentBoosts();
+    const int oppBoostSum = std::max(0, oppBoostsNow.atk) + std::max(0, oppBoostsNow.def) +
+                            std::max(0, oppBoostsNow.spa) + std::max(0, oppBoostsNow.spd) +
+                            std::max(0, oppBoostsNow.spe);
+    recentTurns_.push_back({state.ourLastMove(), oppHp, static_cast<int>(ourHp),
+                            oppBoostSum, util::toId(opp->species)});
     while (recentTurns_.size() > 4) recentTurns_.pop_front();
     bool noProgress = false;
     std::string stuckMove;
@@ -900,10 +958,16 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         const TurnRecord& middle = recentTurns_[recentTurns_.size() - 2];
         const TurnRecord& newest = recentTurns_.back();
         if (!newest.move.empty() && newest.move == middle.move &&
-            middle.move == oldest.move && newest.oppHp >= oldest.oppHp &&
-            newest.ourHp < oldest.ourHp) {
-            noProgress = true;
-            stuckMove = newest.move;
+            middle.move == oldest.move && newest.oppHp >= oldest.oppHp) {
+            const bool weBleed = newest.ourHp < oldest.ourHp;
+            const bool sameOppMon = newest.oppSpecies == oldest.oppSpecies &&
+                                    newest.oppSpecies == middle.oppSpecies;
+            const bool theyGain = sameOppMon && (newest.oppBoosts > oldest.oppBoosts ||
+                                                 newest.oppHp > oldest.oppHp);
+            if (weBleed || theyGain) {
+                noProgress = true;
+                stuckMove = newest.move;
+            }
         }
     }
 
@@ -989,7 +1053,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     }
 
     // No-progress: drop the churned row — three turns of it moved nothing
-    // while we bled — as long as any other option remains.
+    // while we bled (or they healed/boosted through it) — as long as any
+    // other option remains.
     if (noProgress && evals.size() > 1) {
         std::vector<MoveEval> kept;
         for (const auto& e : evals) {
@@ -1132,8 +1197,15 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // reached +4 during our "guaranteed KO" sleep turns).
     const bool mayNotAct = us.status == "slp" || us.status == "frz";
 
+    // A Ditto is a transformed copy of one of OUR mons by the time we can hit
+    // it: its predicted stats/moves are the pre-transform blob and every
+    // "guaranteed" number about it is fiction — never shortcut into it, let
+    // the search price the mirror (11% of audited gKO firings were wrong;
+    // Ditto whiffs were a recurring class).
+    const bool dittoTarget = util::toId(opp->species) == "ditto";
+
     // (a) Guaranteed KO while safe -> take it (highest accuracy among them).
-    if (!mayNotAct) {
+    if (!mayNotAct && !dittoTarget) {
         // Possible Triage gives their drain moves priority: they can heal back
         // above our KO range before we act, so only a KO with a wide margin
         // still counts as guaranteed (audit: healed through a "guaranteed" KO).
@@ -1144,6 +1216,18 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             triagePossible && (contains(predicted.possibleMoves, "drainingkiss") ||
                                contains(predicted.possibleMoves, "drainpunch") ||
                                contains(predicted.possibleMoves, "gigadrain"));
+
+        // All-recovery extension of the Triage guard: ANY recovery move in
+        // the possible-move union can land before our hit when we don't
+        // clearly outspeed, and the "guaranteed" KO evaporates mid-heal —
+        // require the KO to hold THROUGH the heal (oppHp + healFrac). Pain
+        // Split is priced at a 25-point proxy, the true heals at 50.
+        int unionHealPct = 0;
+        for (const auto& mid : predicted.possibleMoves) {
+            if (search::isRecoveryMoveId(mid)) {
+                unionHealPct = std::max(unionHealPct, mid == "painsplit" ? 25 : 50);
+            }
+        }
 
         // Defensive-tera realism: only an un-tera'd opponent side can still
         // flip the target's typing out from under our KO move.
@@ -1192,7 +1276,19 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 !e.damage.guaranteedKO(std::min(100, oppHp + 40))) {
                 continue;  // they heal first; the "KO" evaporates
             }
+            // Union recovery + they plausibly move first (we don't clearly
+            // outspeed, and this isn't a priority move): the KO must hold
+            // through the heal (b15-class whiffs: Roost turned a "guaranteed"
+            // KO into a free turn for them).
+            if (unionHealPct > 0 && !outspeedMaybe && e.data->priority <= 0 &&
+                !e.damage.guaranteedKO(std::min(100, oppHp + unionHealPct))) {
+                continue;
+            }
             if (e.data->accuracyFraction() < 0.95) continue;  // a miss = a dead mon
+            // When they can KO us back, a whiff IS the game: only a true
+            // 100%-accuracy move counts as guaranteed (audit: 90%-acc
+            // "guaranteed" KOs missed and died on the counter-hit).
+            if (theyCanKOUs && e.data->accuracyFraction() < 1.0) continue;
             if (e.data->recoilFraction > 0 && ourHp < 40) continue;  // recoil suicide
             // Life Orb recoil (10% max HP) self-KOs on the "free" turn too.
             if (us.item == "lifeorb" && ourHp <= 10) continue;
@@ -1285,7 +1381,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     }
 
     // (b) Slower and about to be KO'd: a priority move that finishes them wins.
-    if (!outspeedMaybe && theyCanKOUs) {
+    // Same Ditto exclusion as (a): its Transformed stats/moves make any
+    // "guaranteed" number about it fiction — let the search price the mirror.
+    if (!outspeedMaybe && theyCanKOUs && !dittoTarget) {
         for (const auto& e : evals) {
             if (e.data->priority > 0 && e.damage.guaranteedKO(oppHp)) {
                 lastDecision_ = "priority finisher";
@@ -1360,7 +1458,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
         if (anySafe) {
             for (const auto& d : doomed) sim.us.mons[d.index].rootSwitchVeto = true;
-        } else if (!doomed.empty() && sweepCostsPWin(*opp, req, state, 0.0)) {
+        } else if (!doomed.empty() && sweepCostsPWin(*opp, req, state, 0.0) &&
+                   !unbreakableWall(*opp, req, state)) {
+            // (The unbreakable-wall case — no living mon out-chips the
+            // threat's per-turn recovery — skips this scored-sack branch
+            // entirely and takes the survival-margin else below: feeding the
+            // wall is pure donation, so hold with the sturdiest option.)
             // All-doomed vs a census-confirmed sweeper — census-implied
             // P(win) cost > 0.08, the calibrated form of the old raw
             // sweepPenalty > 80 (mirrors pickSwitch's
@@ -1517,10 +1620,15 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         m.bodyPressThreat = contains(p.possibleMoves, "bodypress");
         for (const auto& mid : p.possibleMoves) {
             if (search::isPhazeMove(mid)) m.phazeThreat = true;  // boost stacking stays vetoed
+            if (mid == "painsplit") m.painSplitThreat = true;  // race term's 25-pt proxy
+            // No-progress term sees union recovery — allowlist, not md->heals
+            // (drain moves are damage, not recovery).
+            if (search::isRecoveryMoveId(mid) && mid != "painsplit") {
+                m.healThreat = true;
+            }
             const data::MoveData* md = dex_.move(mid);
             if (!md) continue;
             if (md->selfBoostSum > 0) m.setupThreat = true;  // Rest stays vetoed everywhere
-            if (md->heals) m.healThreat = true;  // no-progress term sees union recovery
         }
         m.substitute = mon.substitute;
         m.leechSeed = mon.leechSeed;
@@ -1581,8 +1689,18 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 ws.push_back(v.weight);
             }
         }
-        std::discrete_distribution<size_t> dist(ws.begin(), ws.end());
-        const Agg* pick = band[dist(rng_)];
+        // Fragile position (sweep census on their active > 80): an off-best
+        // sample is a donated turn to a sweeper — collapse the band to the
+        // top-weight row, no randomization.
+        const Agg* pick = nullptr;
+        if (search::activeSweepCensus(sim, dex_) > 80.0) {
+            for (const Agg* a : band) {
+                if (!pick || a->weight > pick->weight) pick = a;
+            }
+        } else {
+            std::discrete_distribution<size_t> dist(ws.begin(), ws.end());
+            pick = band[dist(rng_)];
+        }
         best.action = pick->action;
         // Map [0,1] win-prob back onto the eval scale (200 pts ~ certain).
         const double avg = pick->weight > 0 ? pick->scoreSum / pick->weight : 0.5;

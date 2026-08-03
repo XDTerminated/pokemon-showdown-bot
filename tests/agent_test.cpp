@@ -889,6 +889,193 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- No-progress detector, flat-ourHp loops: the same move 3+ turns while
+    // the opponent's HP never net-fell and (same mon) its BOOSTS rose must
+    // trigger even though our HP never moved — a Magnezone clicked the same
+    // move 13 turns while a Dunsparce Coiled to +6 behind full Roosts. ---
+    {
+        const auto frameAt = [](int turn, int boosts) {
+            std::string f =
+                ">battle-gen9randombattle-30\n"
+                "|player|p1|OurBot|169|\n"
+                "|switch|p1a: Us|Magnezone, L80|100/100\n"
+                "|switch|p2a: Foe|Dunsparce, L84|100/100\n";
+            for (int i = 0; i < boosts; ++i) f += "|-boost|p2a: Foe|atk|1\n";
+            f += "|move|p1a: Us|Flash Cannon|p2a: Foe\n";
+            f += "|turn|" + std::to_string(turn) + "\n";
+            return f;
+        };
+        battle::Request req;
+        req.moves.push_back({"flashcannon", "Flash Cannon", 16, false});
+        req.moves.push_back({"thunderbolt", "Thunderbolt", 16, false});
+        req.team.push_back(makeSlot(dex, "Magnezone", 80,
+                                    {"flashcannon", "thunderbolt"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, makeState(frameAt(3, 1)));  // record 1: +1
+        agent.choose(req, makeState(frameAt(4, 2)));  // record 2: +2
+        // Record 3: same move 3x, opp HP flat, OUR HP flat, their boosts
+        // rising — the flashcannon row must be gone from this decision.
+        CHECK(agent.choose(req, makeState(frameAt(5, 3))) != "move 1");
+
+        // Same shape with their HP RISING (they Roost back our chip) and no
+        // boosts: also a loop, also triggers. The churned move must be the
+        // NATURALLY-BEST row or the check is vacuous — Thunderbolt is the 2x
+        // pick vs Corviknight (Flash Cannon is resisted and never chosen), so
+        // only the detector dropping the row can move the choice off "move 2".
+        const auto frameHp = [](int turn, int hp) {
+            return ">battle-gen9randombattle-31\n"
+                   "|player|p1|OurBot|169|\n"
+                   "|switch|p1a: Us|Magnezone, L80|100/100\n"
+                   "|switch|p2a: Foe|Corviknight, L80|100/100\n"
+                   "|-damage|p2a: Foe|" + std::to_string(hp) + "/100\n"
+                   "|move|p1a: Us|Thunderbolt|p2a: Foe\n"
+                   "|turn|" + std::to_string(turn) + "\n";
+        };
+        bot::SmartAgent agent2(dex, 2);
+        agent2.choose(req, makeState(frameHp(3, 60)));
+        agent2.choose(req, makeState(frameHp(4, 80)));
+        CHECK(agent2.choose(req, makeState(frameHp(5, 95))) != "move 2");
+    }
+
+    // --- gKO recovery hardening: a target whose possible-move UNION carries a
+    // recovery move and that plausibly moves first heals BEFORE our slower
+    // hit — the shortcut must require the KO to hold through the heal. The KO
+    // move must be one NO plausible tera can blank, or the tera-blank veto
+    // rejects it independently and the recovery gate goes untested (mutation-
+    // verified: Fire into Corviknight's tera-Dragon possibility was already
+    // vetoed). Seismic Toss qualifies: fixed 80 damage (~28% of an L80
+    // Corviknight), typing-independent, so tera Dragon can't blank the KO at
+    // 20% HP — only the +50 Roost gate can turn the shortcut off. ---
+    {
+        {  // Control: slow gKO vs a recovery-free union still fires.
+            battle::Request req;
+            req.moves.push_back({"lavaplume", "Lava Plume", 16, false});
+            req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, true));
+            req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
+            const battle::BattleState state = makeState(
+                ">battle-gen9randombattle-32\n"
+                "|player|p1|OurBot|169|\n"
+                "|switch|p1a: Us|Torkoal, L80|100/100\n"
+                "|switch|p2a: Foe|Weavile, L80|100/100\n"
+                "|-damage|p2a: Foe|20/100\n");
+            bot::SmartAgent agent(dex, 2);
+            CHECK(agent.choose(req, state) == "move 1");
+            CHECK(agent.lastDecision() == "guaranteed KO");
+        }
+        {  // Roost in the union + they move first: Seismic Toss covers 20%
+           // but not 20+50 — no shortcut, the search prices it. (Slower
+           // Blissey; Corviknight can't KO it back, so only the recovery
+           // gate stands between this position and the shortcut.)
+            battle::Request req;
+            req.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
+            req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
+            req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
+            const battle::BattleState state = makeState(
+                ">battle-gen9randombattle-33\n"
+                "|player|p1|OurBot|169|\n"
+                "|switch|p1a: Us|Blissey, L80|100/100\n"
+                "|switch|p2a: Foe|Corviknight, L80|100/100\n"
+                "|-damage|p2a: Foe|20/100\n");
+            bot::SmartAgent agent(dex, 2);
+            agent.choose(req, state);
+            CHECK(agent.lastDecision() != "guaranteed KO");
+        }
+    }
+
+    // --- gKO Ditto hardening: a Ditto is a transformed copy of one of OUR
+    // mons by the time we can act on it — every "guaranteed" number about it
+    // is computed from the pre-transform blob. Never shortcut into it. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-34\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Ditto, L85|100/100\n"
+            "|-damage|p2a: Foe|40/100\n");
+        battle::Request req;
+        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, state);
+        CHECK(agent.lastDecision() != "guaranteed KO");
+    }
+
+    // --- gKO accuracy hardening: when they can KO us back, a sub-100
+    // accuracy "guaranteed" KO is a coin flip for the game (b15-class
+    // whiffs) — 95-acc Air Slash must not shortcut, 100-acc Shadow Ball
+    // still does. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-35\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Dragapult, L80|10/100\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100\n"
+            "|-damage|p2a: Foe|5/100\n");
+        battle::Request reqAir;
+        reqAir.moves.push_back({"airslash", "Air Slash", 16, false});
+        reqAir.team.push_back(makeSlot(dex, "Dragapult", 80, {"airslash"}, 10, true));
+        reqAir.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(reqAir, state);
+        CHECK(agent.lastDecision() != "guaranteed KO");
+
+        battle::Request reqSB;
+        reqSB.moves.push_back({"shadowball", "Shadow Ball", 16, false});
+        reqSB.team.push_back(makeSlot(dex, "Dragapult", 80, {"shadowball"}, 10, true));
+        reqSB.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
+        bot::SmartAgent agent2(dex, 2);
+        CHECK(agent2.choose(reqSB, state) == "move 1");
+        CHECK(agent2.lastDecision() == "guaranteed KO");
+    }
+
+    // --- Sack breakability gate: when NO living mon's best chip per turn
+    // beats the threat's per-turn recovery, sacking is pure donation into an
+    // unbreakable wall (a 3v1 0.92-pwin game fed 4 mons into a Pain Split
+    // wall) — hold with the best survival-margin candidate instead. A +6
+    // Dunsparce (union Roost, 50/turn) dooms Blissey and Torkoal, whose best
+    // chips are ~26%/~21%: hold. Add a Mienshao whose Close Combat chips
+    // ~85% and the wall is breakable again: the normal sack policy runs. ---
+    {
+        const std::string frame =
+            ">battle-gen9randombattle-36\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Down1|Sylveon, L84|100/100\n"
+            "|faint|p2a: Down1\n"
+            "|switch|p2a: Down2|Skarmory, L84|100/100\n"
+            "|faint|p2a: Down2\n"
+            "|switch|p2a: Down3|Corviknight, L84|100/100\n"
+            "|faint|p2a: Down3\n"
+            "|switch|p2a: Bench|Weavile, L80|100/100\n"
+            "|switch|p2a: Foe|Dunsparce, L84|100/100\n"
+            "|-boost|p2a: Foe|atk|6\n"
+            "|move|p2a: Foe|Body Slam|p1a: Us\n"
+            "|faint|p1a: Us\n"
+            "|turn|10\n";
+        const battle::BattleState state = makeState(frame);
+        battle::Request req;
+        req.forceSwitch = true;
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, true));
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 60, false));
+        req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 40, false));
+        for (int i = 0; i < 3; ++i) {
+            bot::SmartAgent fresh(dex, 2);
+            CHECK(fresh.choose(req, state).rfind("switch", 0) == 0);
+            CHECK(fresh.lastDecision() == "hold vs unbreakable");
+        }
+
+        battle::Request breakable = req;
+        breakable.team.push_back(
+            makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
+        for (int i = 0; i < 3; ++i) {
+            bot::SmartAgent fresh(dex, 2);
+            fresh.choose(breakable, state);
+            CHECK(fresh.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
+        }
+    }
+
     // --- Decision logger writes valid JSONL: one decision line per choose()
     // with the position snapshot, one result line per battle. ---
     {
