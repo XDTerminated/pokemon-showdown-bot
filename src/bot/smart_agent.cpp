@@ -1704,7 +1704,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // Fragile position (sweep census on their active > 80): an off-best
         // sample is a donated turn to a sweeper — collapse the band to the
         // top-weight row, no randomization.
-        // TODO(pickGuard): pick is dereferenced unguarded below — an empty
+        // TODO(pickGuard): BOTH branches are unsafe on an empty agg: pick is
+        // dereferenced unguarded below (census>80 path), and the else branch's
+        // discrete_distribution over an empty range returns 0 -> band[0] is an
+        // out-of-bounds read. Guard the empty-agg precondition once, up front.
+        // Original note: pick is dereferenced unguarded below — an empty
         // band (agg empty, e.g. zero completed sims) would leave it nullptr.
         const Agg* pick = nullptr;
         if (search::activeSweepCensus(sim, dex_) > 80.0) {

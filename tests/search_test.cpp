@@ -887,7 +887,7 @@ int main(int argc, char** argv) {
         // Wish is SUSTAINED recovery (it lands the turn AFTER the click, but
         // is Roost-pace for attrition): the race term must price a Wish+setup
         // wall exactly like a Roost one — the old immediate-only allowlist
-        // priced 12 Wish species at Leftovers pace and never fired here.
+        // priced 11 Wish species at Leftovers pace and never fired here.
         SimState wishState;
         wishState.us.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
         wishState.them.mons.push_back(
