@@ -52,6 +52,10 @@ public:
     // switch.
     double lastThreatTypical() const { return lastThreatTypical_; }
     double lastThreatMax() const { return lastThreatMax_; }
+    // Calibrated P(win) at the most recent decision's context (win_prob.h,
+    // v = the search's best value, or 0 when a shortcut answered before the
+    // search ran); -1 when no battle context was available (wait/preview).
+    double lastPWin() const { return lastPWin_; }
 
     // One sampled opponent world from the root sim (public for tests):
     // concrete item/ability/moveset draws for revealed mons, their pending
@@ -63,12 +67,13 @@ public:
                                  const battle::BattleState& state, int worldIndex);
 
     // Tera spend gate on a search-chosen tera (public for tests): block only
-    // while the search DELTA says this turn is clearly losing (< -60), or
-    // before ANY opponent mon has been revealed; never for our last mon. The
-    // old absolute-value gate (v < -150 || revealed < 2) blocked tera in 2/3
-    // of audited games (median tera turn 17 vs the opponents' 11).
-    static bool teraGateBlocks(double delta, size_t opponentsRevealed, bool lastMon) {
-        return !lastMon && (delta < -60.0 || opponentsRevealed < 1);
+    // when the calibrated P(win) at the current context (win_prob.h, v = the
+    // search's best value) says the game is nearly lost (< 0.10), or before
+    // ANY opponent mon has been revealed; never for our last mon. Replaces
+    // the raw-delta gate (delta < -60), which was an uncalibrated proxy for
+    // the same "don't burn the resource in a lost game" intent.
+    static bool teraGateBlocks(double pwin, size_t opponentsRevealed, bool lastMon) {
+        return !lastMon && (pwin < 0.10 || opponentsRevealed < 1);
     }
 
     // Revenge-kill capability of `slot` vs the opponent's active: +60 when it
@@ -116,8 +121,10 @@ private:
     struct Threat {
         double maxPercent = 0;       // worst case over possible sets/items/abilities
         double expectedPercent = 0;  // expected roll of that worst-case config
-        // Blend for the die-on-arrival vetoes: 0.5*typical + 0.5*max. The pure
-        // unrevealed-move discount priced OHKOs-on-arrival at ~25% weight.
+        // Blend for the die-on-arrival vetoes: 0.35*typical + 0.65*max. The
+        // pure unrevealed-move discount priced OHKOs-on-arrival at ~25%
+        // weight; the max-leaning blend prices the tail risk closer to its
+        // real cost.
         double vetoPercent = 0;
         // Probability-weighted expected damage over the possible-move union:
         // revealed moves count in full, unrevealed union moves are discounted
@@ -148,6 +155,16 @@ private:
     double hazardEntryCost(const battle::TeamSlot& slot,
                            const battle::BattleState& state) const;
     std::string pickSwitch(const battle::Request& req, const battle::BattleState& state);
+    // Calibrated P(win) (win_prob.h) at the CURRENT decision context — alive
+    // counts (opponent side includes hidden slots), both actives' HP %, turn,
+    // hidden count, hazard scores — with search value v.
+    double contextPWin(const battle::Request& req, const battle::BattleState& state,
+                       double v) const;
+    // Census-implied P(win) cost of the opponent's active sweeping:
+    // P(v) - P(v - sweepPenalty) at the current context. > 0.08 replaces the
+    // old raw sweepPenalty > 80 trigger for the sack/withdraw branches.
+    bool sweepCostsPWin(const battle::ObservedPokemon& opp, const battle::Request& req,
+                        const battle::BattleState& state, double v) const;
 
     const data::Dex& dex_;
     std::mt19937 rng_;
@@ -163,6 +180,7 @@ private:
     std::string lastTeraClause_;
     double lastThreatTypical_ = -1;
     double lastThreatMax_ = -1;
+    double lastPWin_ = -1;
     // No-progress detector: the last few decisions' {our last move, opp HP,
     // our HP}. When the last 3+ turns repeated the same move while opp HP
     // didn't fall and ours did, that move row is dropped and the switch

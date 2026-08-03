@@ -19,6 +19,7 @@
 #include "bot/decision_log.h"
 #include "bot/search.h"
 #include "bot/smart_agent.h"
+#include "bot/win_prob.h"
 #include "data/dex.h"
 #include "protocol/message.h"
 
@@ -200,23 +201,35 @@ int main(int argc, char** argv) {
         }
     }
 
-    // --- Scored sack: when EVERY candidate is doomed AND the opponent trips
-    // the sweep census (> 80 — its survivability gate means the threat must
-    // be reasonably healthy), sack the lowest stake (HP + revenge + chip)
-    // instead of the best survival margin, and hard-preserve revenge killers.
-    // A +6 Ursaring at 60% HP kills all three on arrival; Mienshao (20%,
-    // outspeeds and CC covers 60%) revenges, so despite being the lowest-HP
-    // mon it must be preserved and Torkoal (lower stake than Slowbro) fed. ---
+    // --- Scored sack: when EVERY candidate is doomed AND the census-implied
+    // P(win) cost of the sweep exceeds 0.08 (win_prob.h; the calibrated form
+    // of the old raw sweepPenalty > 80 — the census's survivability gate
+    // still means the threat must be reasonably healthy), sack the lowest
+    // stake (HP + revenge + chip) instead of the best survival margin, and
+    // hard-preserve revenge killers. Mid-game, roughly even material: 4 more
+    // opponent mons revealed (3 down), turn 10 — at even material a full
+    // sweep census is well over the 0.08 P(win) bar. A +6 Ursaring at 60% HP
+    // kills all three on arrival; Mienshao (20%, outspeeds and CC covers 60%)
+    // revenges, so despite being the lowest-HP mon it must be preserved and
+    // Torkoal (lower stake than Slowbro) fed. ---
     {
         const std::string frame =
             ">battle-gen9randombattle-5\n"
             "|player|p1|OurBot|169|\n"
             "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Down1|Sylveon, L84|100/100\n"
+            "|faint|p2a: Down1\n"
+            "|switch|p2a: Down2|Skarmory, L84|100/100\n"
+            "|faint|p2a: Down2\n"
+            "|switch|p2a: Down3|Corviknight, L84|100/100\n"
+            "|faint|p2a: Down3\n"
+            "|switch|p2a: Bench|Dunsparce, L84|100/100\n"
             "|switch|p2a: Foe|Ursaring, L84|100/100\n"
             "|-boost|p2a: Foe|atk|6\n"
             "|-damage|p2a: Foe|60/100\n"
             "|move|p2a: Foe|Facade|p1a: Us\n"
-            "|faint|p1a: Us\n";
+            "|faint|p1a: Us\n"
+            "|turn|10\n";
         const battle::BattleState state = makeState(frame);
         battle::Request req;
         req.forceSwitch = true;
@@ -560,19 +573,44 @@ int main(int argc, char** argv) {
         }
     }
 
-    // --- Tera gate uses the search DELTA (calibrated), not the absolute
-    // maximin value: block only a clearly-losing turn (delta < -60) or a
-    // board with NO opponent revealed; the last mon is never blocked. The old
-    // v < -150 || revealed < 2 gate blocked tera in 2/3 of games. ---
+    // --- Tera gate uses the calibrated P(win) (win_prob.h): block only a
+    // nearly-lost game (P < 0.10) or a board with NO opponent revealed; the
+    // last mon is never blocked. Replaces the raw delta < -60 proxy. ---
     {
-        CHECK(!bot::SmartAgent::teraGateBlocks(0, 1, false));
-        CHECK(!bot::SmartAgent::teraGateBlocks(-60, 1, false));  // edge: allowed
-        CHECK(bot::SmartAgent::teraGateBlocks(-61, 1, false));   // clearly losing
-        CHECK(bot::SmartAgent::teraGateBlocks(0, 0, false));     // nothing revealed
-        CHECK(!bot::SmartAgent::teraGateBlocks(-500, 0, true));  // last mon: never
-        // One revealed mon is enough now (the old size<2 clause blocked every
-        // early tera), and a mildly bad absolute value doesn't block.
-        CHECK(!bot::SmartAgent::teraGateBlocks(-30, 1, false));
+        CHECK(!bot::SmartAgent::teraGateBlocks(0.50, 1, false));
+        CHECK(!bot::SmartAgent::teraGateBlocks(0.10, 1, false));  // edge: allowed
+        CHECK(bot::SmartAgent::teraGateBlocks(0.09, 1, false));   // nearly lost
+        CHECK(bot::SmartAgent::teraGateBlocks(0.50, 0, false));   // nothing revealed
+        CHECK(!bot::SmartAgent::teraGateBlocks(0.01, 0, true));   // last mon: never
+        // One revealed mon is enough, and a mildly losing P doesn't block.
+        CHECK(!bot::SmartAgent::teraGateBlocks(0.30, 1, false));
+    }
+
+    // --- Fitted win-prob calibration (win_prob.h == ml/calibration.json):
+    // sanity anchors on the exact coefficients. ---
+    {
+        // Even opening (turn 1, 6v6 with 5 hidden, full HP, no hazards) sits
+        // near — slightly below, per the hidden-count coefficient — 50%.
+        const double open = bot::winProbability(0, 6, 6, 100, 100, 1, 5, 0, 0);
+        CHECK(open > 0.35 && open < 0.55);
+        // Monotone in v, with the ±400 clip active.
+        CHECK(bot::winProbability(200, 6, 6, 100, 100, 1, 5, 0, 0) > open);
+        CHECK(std::abs(bot::winProbability(400, 6, 6, 100, 100, 1, 5, 0, 0) -
+                       bot::winProbability(1000, 6, 6, 100, 100, 1, 5, 0, 0)) <
+              1e-12);
+        // Material dominates late: up 2 mons is winning, down 2 is losing.
+        CHECK(bot::winProbability(0, 4, 2, 80, 80, 20, 0, 0, 0) > 0.6);
+        CHECK(bot::winProbability(0, 2, 4, 80, 80, 20, 0, 0, 0) < 0.3);
+        // Hazards on our side hurt; the same stack on theirs helps.
+        CHECK(bot::winProbability(0, 4, 4, 80, 80, 10, 0, 4, 0) <
+              bot::winProbability(0, 4, 4, 80, 80, 10, 0, 0, 4));
+        // hazardScore = 2*SR + spikes + tspikes + web.
+        battle::SideConditions sc;
+        sc.stealthRock = true;
+        sc.spikes = 2;
+        sc.toxicSpikes = 1;
+        sc.stickyWeb = true;
+        CHECK(std::abs(bot::hazardScore(sc) - 6.0) < 1e-12);
     }
 
     // --- Sampled worlds contain no kHidden term: every hidden slot is
@@ -678,17 +716,26 @@ int main(int argc, char** argv) {
     // revenge candidate goes even if doomed (audit: 4 consecutive sacks fed 4
     // mons to one Salazzle). Gengar's only move is blanked by Ursaring's
     // Normal typing (chip 0), so after Torkoal is fed, Mienshao (revenge) must
-    // go instead of Gengar. ---
+    // go instead of Gengar. Mid-game near-even material (see the scored-sack
+    // test above): the census must clear the 0.08 P(win) bar. ---
     {
         const std::string frame =
             ">battle-gen9randombattle-17\n"
             "|player|p1|OurBot|169|\n"
             "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Down1|Sylveon, L84|100/100\n"
+            "|faint|p2a: Down1\n"
+            "|switch|p2a: Down2|Skarmory, L84|100/100\n"
+            "|faint|p2a: Down2\n"
+            "|switch|p2a: Down3|Corviknight, L84|100/100\n"
+            "|faint|p2a: Down3\n"
+            "|switch|p2a: Bench|Dunsparce, L84|100/100\n"
             "|switch|p2a: Foe|Ursaring, L84|100/100\n"
             "|-boost|p2a: Foe|atk|6\n"
             "|-damage|p2a: Foe|60/100\n"
             "|move|p2a: Foe|Facade|p1a: Us\n"
-            "|faint|p1a: Us\n";
+            "|faint|p1a: Us\n"
+            "|turn|10\n";
         const battle::BattleState state = makeState(frame);
         bot::SmartAgent agent(dex, 2);
 
@@ -771,10 +818,18 @@ int main(int argc, char** argv) {
             ">battle-gen9randombattle-21\n"
             "|player|p1|OurBot|169|\n"
             "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Down1|Sylveon, L84|100/100\n"
+            "|faint|p2a: Down1\n"
+            "|switch|p2a: Down2|Skarmory, L84|100/100\n"
+            "|faint|p2a: Down2\n"
+            "|switch|p2a: Down3|Blissey, L84|100/100\n"
+            "|faint|p2a: Down3\n"
+            "|switch|p2a: Bench|Dunsparce, L84|100/100\n"
             "|switch|p2a: Foe|Weavile, L80|100/100\n"
             "|-boost|p2a: Foe|atk|6\n"
             "|move|p2a: Foe|Icicle Crash|p1a: Us\n"
-            "|faint|p1a: Us\n";
+            "|faint|p1a: Us\n"
+            "|turn|10\n";
         const battle::BattleState state = makeState(frame);
         battle::Request req;
         req.forceSwitch = true;

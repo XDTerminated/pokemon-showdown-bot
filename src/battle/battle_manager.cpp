@@ -398,7 +398,7 @@ void BattleManager::workerLoop() {
                                      agent->lastDecision(), agent->lastSearchValue(),
                                      agent->lastSearchDelta(), agent->lastTeraProposed(),
                                      agent->lastTeraClause(), agent->lastThreatTypical(),
-                                     agent->lastThreatMax());
+                                     agent->lastThreatMax(), agent->lastPWin());
             sendChoiceLocked(st, room, choice, req.rqid);
         }
         if (st.queuedRequest && !st.over) {

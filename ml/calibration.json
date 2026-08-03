@@ -1,0 +1,38 @@
+{
+  "fitted_on": {
+    "decisions": 15150,
+    "battles": 632,
+    "data": "decisions.jsonl"
+  },
+  "test_metrics": {
+    "auc": 0.769,
+    "logloss": 0.5606,
+    "baseline_v_auc": 0.7307,
+    "baseline_v_logloss": 0.5909
+  },
+  "v_clip": 400.0,
+  "features": [
+    "vc",
+    "matDiff",
+    "ourHp",
+    "oppHp",
+    "turn",
+    "vXturn",
+    "hidden",
+    "hazOur",
+    "hazOpp"
+  ],
+  "intercept": 0.4133605165239005,
+  "coefficients": {
+    "vc": 0.0023096232316169927,
+    "matDiff": 0.5708263204066273,
+    "ourHp": 0.0027375173885494596,
+    "oppHp": -0.004691739746185291,
+    "turn": -0.033200519272874415,
+    "vXturn": 0.013618669122094165,
+    "hidden": -0.09809436331459835,
+    "hazOur": -0.11850214050437725,
+    "hazOpp": 0.09590951912819767
+  },
+  "notes": "vc=clip(v,-400,400); matDiff=ourAlive-oppAlive; hp in 0-100; vXturn=vc*turn/100; haz=2*sr+spikes+tspikes+web"
+}

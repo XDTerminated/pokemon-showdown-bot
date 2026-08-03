@@ -7,6 +7,7 @@
 
 #include "bot/mcts.h"
 #include "bot/search.h"
+#include "bot/win_prob.h"
 #include "util/ids.h"
 
 // Heuristic thresholds and weights come from the strategy research (see
@@ -217,8 +218,9 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
     }
     // Veto blend: the pure unrevealed-move discount priced OHKOs-on-arrival at
     // ~25% weight, so mons kept being fed to hits that were "unlikely" only
-    // because they hadn't been revealed yet.
-    threat.vetoPercent = 0.5 * threat.typicalPercent + 0.5 * threat.maxPercent;
+    // because they hadn't been revealed yet. Max-leaning (0.35/0.65): the
+    // tail risk of the hidden-set worst case is what actually kills mons.
+    threat.vetoPercent = 0.35 * threat.typicalPercent + 0.65 * threat.maxPercent;
     return threat;
 }
 
@@ -407,9 +409,41 @@ double SmartAgent::hazardEntryCost(const battle::TeamSlot& slot,
     return cost;
 }
 
+double SmartAgent::contextPWin(const battle::Request& req,
+                               const battle::BattleState& state, double v) const {
+    int ourAlive = 0;
+    double ourHp = 0;
+    for (const auto& slot : req.team) {
+        if (!slot.fainted()) ++ourAlive;
+        if (slot.active && !slot.fainted()) ourHp = slotHpPercent(slot);
+    }
+    // Mirrors the decision log's convention (the calibration's training data):
+    // unrevealed opponent slots are alive by definition.
+    const int hidden = std::max(0, 6 - static_cast<int>(state.opponentTeam().size()));
+    int oppAlive = hidden;
+    for (const auto& mon : state.opponentTeam()) {
+        if (!mon.fainted) ++oppAlive;
+    }
+    const battle::ObservedPokemon* opp = state.opponentActive();
+    const double oppHp = opp ? opp->hpPercent() : 100.0;
+    return winProbability(v, ourAlive, oppAlive, ourHp, oppHp, state.turn(), hidden,
+                          hazardScore(state.ourConditions()),
+                          hazardScore(state.opponentConditions()));
+}
+
+bool SmartAgent::sweepCostsPWin(const battle::ObservedPokemon& opp,
+                                const battle::Request& req,
+                                const battle::BattleState& state, double v) const {
+    const double pen = sweepPenalty(opp, req.team, state);
+    if (pen <= 0) return false;
+    const double deltaP = contextPWin(req, state, v) - contextPWin(req, state, v - pen);
+    return deltaP > 0.08;
+}
+
 std::string SmartAgent::pickSwitch(const battle::Request& req,
                                    const battle::BattleState& state) {
     const battle::ObservedPokemon* opp = state.opponentActive();
+    lastPWin_ = contextPWin(req, state, 0.0);
 
     struct Candidate {
         size_t index;
@@ -540,14 +574,15 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
     // one(s) — feeding the sturdiest mon beats feeding a full-HP sweeper.
     bool anySafe = false;
     for (const auto& c : cands) anySafe = anySafe || !c.doomed;
-    // ...unless their active trips the sweep census (> 80: it deletes most of
+    // ...unless their active's census-implied P(win) cost exceeds 0.08 (the
+    // calibrated form of the old raw sweepPenalty > 80: it deletes most of
     // the team regardless — the census's survivability gate means a nearly
     // dead "sweeper" no longer qualifies): survival margin is noise then —
     // SACK the lowest stake (HP + revenge + chip) instead, hard-preserving
     // any revenge killer for the free turn after the sack unless it's the
     // only option, and never feeding a full-HP mon while a chipped
     // non-revenge candidate exists.
-    if (!anySafe && opp && sweepPenalty(*opp, req.team, state) > 80.0) {
+    if (!anySafe && opp && sweepCostsPWin(*opp, req, state, 0.0)) {
         // Sack policy: the LOWEST-HP mon that still chips goes; a chipper must
         // SURVIVE TO MOVE (outspeed or live the arrival hit) — a slow mon that
         // dies before acting chips nothing; never a >=90%-HP mon while any
@@ -769,6 +804,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     lastTeraClause_.clear();
     lastThreatTypical_ = -1;
     lastThreatMax_ = -1;
+    lastPWin_ = -1;
     if (req.wait) {
         lastDecision_ = "bailout: wait";
         return "";
@@ -800,6 +836,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         if (slot.active) activeSlot = &slot;
     }
     const battle::ObservedPokemon* opp = state.opponentActive();
+    // Provisional P(win) at v=0 so shortcut decisions (guaranteed KO, priority
+    // finisher, opening) log a calibrated pwin too; the search path overwrites
+    // it with P at the chosen action's value.
+    lastPWin_ = contextPWin(req, state, 0.0);
 
     // Opponent unknown (first request of the game): strongest STAB by power.
     if (!activeSlot || !opp) {
@@ -1308,7 +1348,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             const auto& slot = req.team[i];
             if (slot.active || slot.fainted()) continue;
             const Threat t = opponentThreat(*opp, slot, state, /*targetSwitchingIn=*/true);
-            // Blended veto bar (0.5*typical + 0.5*max): the pure typical
+            // Blended veto bar (0.35*typical + 0.65*max): the pure typical
             // discount priced OHKOs-on-arrival at ~25% weight.
             const double margin =
                 slotHpPercent(slot) - t.vetoPercent - hazardEntryCost(slot, state);
@@ -1320,8 +1360,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
         if (anySafe) {
             for (const auto& d : doomed) sim.us.mons[d.index].rootSwitchVeto = true;
-        } else if (!doomed.empty() && sweepPenalty(*opp, req.team, state) > 80.0) {
-            // All-doomed vs a census-confirmed sweeper (mirrors pickSwitch's
+        } else if (!doomed.empty() && sweepCostsPWin(*opp, req, state, 0.0)) {
+            // All-doomed vs a census-confirmed sweeper — census-implied
+            // P(win) cost > 0.08, the calibrated form of the old raw
+            // sweepPenalty > 80 (mirrors pickSwitch's
             // sack policy): the LOWEST-HP mon that still chips goes; never a
             // >=90%-HP mon while any alternative exists; revenge killers are
             // preserved for the free turn after the sack. The CURRENT ACTIVE
@@ -1562,22 +1604,28 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     }
     lastSearchValue_ = best.value;
     lastSearchDelta_ = best.value - rootEval;
+    lastPWin_ = contextPWin(req, state, best.value);
     std::string fallbackReason = "search empty";
     if (best.action.kind == search::Action::Switch) {
         // Anti-churn tiebreak: a repeat switch (turnsSinceSwitch_ <= 1) is
         // still allowed when the search rates it clearly above the best move
-        // row, or when staying in is lethal — the old blanket veto blocked
-        // 18% of chosen switches and fed mons in 2 audited losses. A detected
-        // no-progress loop also unblocks it: the loop IS the churn.
+        // row — a calibrated P(win) improvement of more than 0.04 (the old
+        // raw-value margin was > 40 points) — or when staying in is lethal;
+        // the old blanket veto blocked 18% of chosen switches and fed mons in
+        // 2 audited losses. A detected no-progress loop also unblocks it: the
+        // loop IS the churn.
         const bool clearEdge =
-            best.hasBestMove && best.value - best.bestMoveValue > 40.0;
+            best.hasBestMove &&
+            contextPWin(req, state, best.value) -
+                    contextPWin(req, state, best.bestMoveValue) >
+                0.04;
         const bool stayingLethal = threat.maxPercent >= ourHp;
         // Never voluntarily withdraw the ONLY mon whose best attack covers
         // >=90% of a live enemy win-condition's HP — unless staying is lethal
         // (losing the answer to a KO helps nobody).
         bool withdrawBlocked = false;
         if (!stayingLethal && bestAttackFrom(*activeSlot, *opp, state) >= 0.9 * oppHp &&
-            sweepPenalty(*opp, req.team, state) > 80.0) {
+            sweepCostsPWin(*opp, req, state, rootEval)) {
             bool otherAnswer = false;
             for (const auto& slot : req.team) {
                 if (slot.active || slot.fainted()) continue;
@@ -1606,6 +1654,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         if (best.hasBestMove) {
             best.action = best.bestMove;
             best.value = best.bestMoveValue;
+            lastPWin_ = contextPWin(req, state, best.value);
         } else {
             best.action = search::Action{};
         }
@@ -1616,14 +1665,13 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         for (const auto& e : evals) {
             if (e.option->id == best.action.moveId) {
                 // The search decides tera, but with discipline gates on top:
-                // never burn it while the search DELTA says the turn is
-                // clearly losing (the calibrated quantity — the old absolute
-                // v < -150 || size < 2 gate blocked tera in 2/3 of games),
-                // and not before any opponent mon has been revealed — unless
-                // we're the last mon.
+                // never burn it when the calibrated P(win) at this decision
+                // says the game is nearly lost (< 0.10 — the fitted win_prob
+                // replaces the raw delta < -60 proxy), and not before any
+                // opponent mon has been revealed — unless we're the last mon.
                 bool tera = best.action.tera && teraAvailable;
                 if (tera) lastTeraProposed_ = true;
-                if (tera && teraGateBlocks(best.value - rootEval,
+                if (tera && teraGateBlocks(contextPWin(req, state, best.value),
                                            state.opponentTeam().size(), lastMon)) {
                     tera = false;
                     lastTeraClause_ = "gate";

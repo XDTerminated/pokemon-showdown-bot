@@ -27,11 +27,14 @@ public:
     // spend/suppression: gate/status/alreadyKO/convertsKO/flipsDefense/
     // breaks2HKO/noBenefit). Switch decisions also carry the incoming threat
     // numbers (typical/max %) into the chosen switch-in; -1 when not a switch.
+    // pwin: the agent's calibrated P(win) at this decision (win_prob.h); -1
+    // when no battle context was available.
     void logDecision(const std::string& battleId, const battle::Request& req,
                      const battle::BattleState& state, const std::string& choice,
                      const std::string& reason, double searchValue, double searchDelta,
                      bool teraProposed = false, const std::string& teraClause = "",
-                     double threatTypical = -1, double threatMax = -1);
+                     double threatTypical = -1, double threatMax = -1,
+                     double pwin = -1);
 
     // One line per finished battle: {"type":"result","battle":...,"result":"W"|"L"|"T"}.
     void logResult(const std::string& battleId, const std::string& result);

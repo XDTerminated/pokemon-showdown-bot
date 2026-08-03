@@ -41,7 +41,7 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
                               const std::string& reason, double searchValue,
                               double searchDelta, bool teraProposed,
                               const std::string& teraClause, double threatTypical,
-                              double threatMax) {
+                              double threatMax, double pwin) {
     nlohmann::json j;
     j["type"] = "decision";
     j["battle"] = battleId;
@@ -93,6 +93,8 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
     j["teraClause"] = teraClause;
     j["threatTypical"] = threatTypical;
     j["threatMax"] = threatMax;
+    // Calibrated win probability at the decision (win_prob.h); -1 = no context.
+    j["pwin"] = pwin;
     write(j.dump(), /*flush=*/false);
 }
 
