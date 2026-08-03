@@ -588,22 +588,45 @@ int main(int argc, char** argv) {
         CHECK(simulateTurn(s, sd, noop, dex).us.mons[0].c.boosts.atk == 2);
     }
 
-    // --- Setup denial: holding a live Taunt/Encore/phaze/status answer vs a
-    // setup-threat opponent is worth +25 in the eval; no bonus without the
-    // setup threat. ---
+    // --- Setup denial, SCALED: the answer's worth is the AVERTED census —
+    // clamp(sweepPenalty(enemy one boost stage up) − sweepPenalty(enemy now),
+    // 0, 150) — instead of the flat ±25 that never moved a decision (2 denial
+    // clicks in 109 games vs the opponents' 26). ---
     {
-        SimState s;
-        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        SimState s;  // three frail OHKO victims: the next boost is worth a lot
+        for (int i = 0; i < 3; ++i) {
+            s.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
+        }
         s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"swordsdance", "earthquake"}));
         SimState armed = s;
-        armed.us.mons[0].moves = {"seismictoss", "willowisp"};
+        armed.us.mons[0].moves = {"thunderbolt", "willowisp"};
         const double delta = evaluate(armed, dex) - evaluate(s, dex);
-        CHECK(delta >= 20 && delta <= 30);
+        // Three full stakes of 130 stepping from the 0.45 floor to 0.60: ~58.5.
+        CHECK(delta >= 40 && delta <= 100);
+
+        // No setup threat anywhere -> no bonus at all.
         SimState passive = s;
-        passive.them.mons[0].moves = {"earthquake"};  // no setup threat
+        passive.them.mons[0].moves = {"earthquake"};
         SimState passiveArmed = passive;
-        passiveArmed.us.mons[0].moves = {"seismictoss", "willowisp"};
+        passiveArmed.us.mons[0].moves = {"thunderbolt", "willowisp"};
         CHECK(std::abs(evaluate(passiveArmed, dex) - evaluate(passive, dex)) < 1.0);
+
+        // Already at +6: one more projected stage changes nothing -> ~0.
+        SimState maxed = s;
+        maxed.them.mons[0].c.boosts.atk = 6;
+        SimState maxedArmed = maxed;
+        maxedArmed.us.mons[0].moves = {"thunderbolt", "willowisp"};
+        CHECK(std::abs(evaluate(maxedArmed, dex) - evaluate(maxed, dex)) < 1.0);
+
+        // Scales with the projection: fewer victims -> smaller averted census.
+        SimState small;
+        small.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"thunderbolt"}));
+        small.them.mons.push_back(
+            makeMon(dex, "Garchomp", 80, {"swordsdance", "earthquake"}));
+        SimState smallArmed = small;
+        smallArmed.us.mons[0].moves = {"thunderbolt", "willowisp"};
+        const double smallDelta = evaluate(smallArmed, dex) - evaluate(small, dex);
+        CHECK(smallDelta > 1.0 && smallDelta < delta);
     }
 
     // --- Regression: confused attackers pay the expected self-hit in the sim

@@ -1,16 +1,23 @@
 // Agent-level regressions: the die-on-arrival switch veto ranking, the
 // guaranteed-KO immune-switch-in guard, and predictSet's guaranteed moves.
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <random>
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "battle/battle_state.h"
 #include "battle/calc.h"
 #include "battle/opponent_model.h"
 #include "battle/request.h"
+#include "bot/decision_log.h"
+#include "bot/search.h"
 #include "bot/smart_agent.h"
 #include "data/dex.h"
 #include "protocol/message.h"
@@ -551,6 +558,221 @@ int main(int argc, char** argv) {
             CHECK(teraBlastUsers <= 1);
             CHECK(webSetters <= 1);
         }
+    }
+
+    // --- Tera gate uses the search DELTA (calibrated), not the absolute
+    // maximin value: block only a clearly-losing turn (delta < -60) or a
+    // board with NO opponent revealed; the last mon is never blocked. The old
+    // v < -150 || revealed < 2 gate blocked tera in 2/3 of games. ---
+    {
+        CHECK(!bot::SmartAgent::teraGateBlocks(0, 1, false));
+        CHECK(!bot::SmartAgent::teraGateBlocks(-60, 1, false));  // edge: allowed
+        CHECK(bot::SmartAgent::teraGateBlocks(-61, 1, false));   // clearly losing
+        CHECK(bot::SmartAgent::teraGateBlocks(0, 0, false));     // nothing revealed
+        CHECK(!bot::SmartAgent::teraGateBlocks(-500, 0, true));  // last mon: never
+        // One revealed mon is enough now (the old size<2 clause blocked every
+        // early tera), and a mildly bad absolute value doesn't block.
+        CHECK(!bot::SmartAgent::teraGateBlocks(-30, 1, false));
+    }
+
+    // --- Sampled worlds contain no kHidden term: every hidden slot is
+    // phantom-populated (hiddenCount 0, 6 real mons), and the per-world root
+    // eval on an even 6v6 opening is unbiased — the unsampled root's flat
+    // 140/hidden placeholders skewed the turn-1 median to −111. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-19\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100\n");
+        bot::search::SimState sim;
+        // Full 4-move sets and an item each, like real randbats mons — a bare
+        // team would read as materially poorer than the sampled benches and
+        // fake a bias that isn't the root's.
+        const auto add = [&](bot::search::SimSide& side, const std::string& species,
+                             std::vector<std::string> moves) {
+            bot::search::SimMon m;
+            m.c.level = 80;
+            m.c.species = species;
+            m.c.item = "leftovers";
+            if (const data::Species* sp = dex.species(species)) {
+                m.c.types = sp->types;
+                m.c.stats = battle::calc::estimateRandbatsStats(sp->baseStats, 80);
+                m.c.nfe = sp->nfe;
+            }
+            m.moves = std::move(moves);
+            side.mons.push_back(std::move(m));
+        };
+        add(sim.us, "Garchomp", {"earthquake", "stoneedge", "dragonclaw", "swordsdance"});
+        add(sim.us, "Corviknight", {"bravebird", "bodypress", "roost", "defog"});
+        add(sim.us, "Blissey", {"seismictoss", "softboiled", "thunderwave", "stealthrock"});
+        add(sim.us, "Heatran", {"magmastorm", "earthpower", "flashcannon", "stealthrock"});
+        add(sim.us, "Toxapex", {"surf", "sludgebomb", "recover", "haze"});
+        add(sim.us, "Azumarill", {"playrough", "aquajet", "liquidation", "bellydrum"});
+        add(sim.them, "Garchomp", {"earthquake", "stoneedge"});
+        sim.them.hiddenCount = 5;
+
+        bot::SmartAgent agent(dex, 2);
+        double sum = 0;
+        const int kWorlds = 12;
+        for (int w = 0; w < kWorlds; ++w) {
+            const bot::search::SimState world = agent.sampleWorld(sim, state, w);
+            CHECK(world.them.hiddenCount == 0);  // kHidden never consulted
+            CHECK(world.them.mons.size() == 6);  // phantom bench fills every slot
+            sum += bot::search::evaluate(world, dex);
+        }
+        std::printf("sampled-world root eval mean: %.1f\n", sum / kWorlds);
+        CHECK(std::abs(sum / kWorlds) < 130);  // ~0, not the old −111/−168 bias
+    }
+
+    // --- Finish rule for MOVES: opponent under 15% and a damaging move's
+    // expected*accuracy covers its HP -> every zero-damage click is vetoed,
+    // regardless of theyCanKOUs (audit: Toxic Spikes into a 12.9% Drifblim
+    // that then swept 6-0). Our mon is ASLEEP so the guaranteed-KO shortcut
+    // stays out of the way and the decision flows through the search, whose
+    // move list must contain ONLY the damaging row. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-16\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Blissey, L80|100/100\n"
+            "|-damage|p2a: Foe|12/100\n");
+        battle::Request req;
+        req.moves.push_back({"stealthrock", "Stealth Rock", 16, false});
+        req.moves.push_back({"toxic", "Toxic", 16, false});
+        req.moves.push_back({"dragonclaw", "Dragon Claw", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80,
+                                    {"stealthrock", "toxic", "dragonclaw"}, 100, true));
+        req.team[0].condition += " slp";  // dodge the gKO shortcut
+        req.team.push_back(
+            makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
+        bot::SmartAgent agent(dex, 2);
+        for (int i = 0; i < 5; ++i) {
+            CHECK(agent.choose(req, state) == "move 3");
+        }
+    }
+
+    // --- Relaxed gKO gate: slower than a possibly-lethal opponent, the KO is
+    // still taken — a 1-for-1 trade beats dying for free (the old
+    // outspeedSafe requirement sent this through the search and often died
+    // without the kill). Torkoal is far slower than Garchomp and Garchomp's
+    // EQ can KO it from 30%, but Lava Plume guarantees the 4% KO. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-15\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Torkoal, L80|30/100\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100\n"
+            "|-damage|p2a: Foe|4/100\n");
+        battle::Request req;
+        req.moves.push_back({"lavaplume", "Lava Plume", 16, false});
+        req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 30, true));
+        bot::SmartAgent agent(dex, 2);
+        CHECK(agent.choose(req, state) == "move 1");
+        CHECK(agent.lastDecision() == "guaranteed KO");
+    }
+
+    // --- Sack memory: after ONE sack against the same enemy mon, the next
+    // candidate must chip >= 15% or outspeed-and-threaten; otherwise the best
+    // revenge candidate goes even if doomed (audit: 4 consecutive sacks fed 4
+    // mons to one Salazzle). Gengar's only move is blanked by Ursaring's
+    // Normal typing (chip 0), so after Torkoal is fed, Mienshao (revenge) must
+    // go instead of Gengar. ---
+    {
+        const std::string frame =
+            ">battle-gen9randombattle-17\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Ursaring, L84|100/100\n"
+            "|-boost|p2a: Foe|atk|6\n"
+            "|-damage|p2a: Foe|60/100\n"
+            "|move|p2a: Foe|Facade|p1a: Us\n"
+            "|faint|p1a: Us\n";
+        const battle::BattleState state = makeState(frame);
+        bot::SmartAgent agent(dex, 2);
+
+        battle::Request first;
+        first.forceSwitch = true;
+        first.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, true));
+        first.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 40, false));
+        first.team.push_back(makeSlot(dex, "Gengar", 81, {"shadowball"}, 70, false));
+        first.team.push_back(makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
+        CHECK(agent.choose(first, state) == "switch 2");  // Torkoal: lowest-HP chipper
+        CHECK(agent.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
+
+        battle::Request second;
+        second.forceSwitch = true;
+        second.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 0, true));
+        second.team.push_back(makeSlot(dex, "Gengar", 81, {"shadowball"}, 70, false));
+        second.team.push_back(makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
+        CHECK(agent.choose(second, state) == "switch 3");  // revenge, not another feed
+        CHECK(agent.lastDecision() == "switch-revenge after sack cap");
+
+        // A FRESH agent (no sack memory) would have fed Gengar instead.
+        bot::SmartAgent fresh(dex, 2);
+        CHECK(fresh.choose(second, state) == "switch 2");
+    }
+
+    // --- Decision logger writes valid JSONL: one decision line per choose()
+    // with the position snapshot, one result line per battle. ---
+    {
+        namespace fs = std::filesystem;
+        const fs::path logPath =
+            fs::temp_directory_path() / "showdown-decision-log-test.jsonl";
+        std::error_code ec;
+        fs::remove(logPath, ec);
+        {
+            bot::DecisionLog log(logPath.string());
+            const battle::BattleState state = makeState(
+                ">battle-gen9randombattle-18\n"
+                "|player|p1|OurBot|169|\n"
+                "|switch|p1a: Us|Garchomp, L80|100/100\n"
+                "|switch|p2a: Foe|Blissey, L80|100/100\n"
+                "|turn|3\n");
+            battle::Request req;
+            req.moves.push_back({"earthquake", "Earthquake", 16, false});
+            req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
+            req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 55, false));
+            log.logDecision("battle-gen9randombattle-18", req, state, "move 1",
+                            "guaranteed KO", 42.5, -3.5);
+            log.logResult("battle-gen9randombattle-18", "W");
+        }
+        std::ifstream in(logPath);
+        std::string line;
+        std::vector<nlohmann::json> lines;
+        while (std::getline(in, line)) {
+            if (line.empty()) continue;
+            nlohmann::json j = nlohmann::json::parse(line, nullptr, false);
+            CHECK(!j.is_discarded());  // every line is valid JSON
+            lines.push_back(std::move(j));
+        }
+        CHECK(lines.size() == 2);
+        if (lines.size() == 2) {
+            const auto& d = lines[0];
+            CHECK(d["type"] == "decision");
+            CHECK(d["battle"] == "battle-gen9randombattle-18");
+            CHECK(d["turn"] == 3);
+            CHECK(d["our"]["species"] == "Garchomp");
+            CHECK(d["our"]["hp"] == 100);
+            CHECK(d["opp"]["species"] == "Blissey");
+            CHECK(d["opp"]["hp"] == 100);
+            CHECK(d["ourAlive"] == 2);
+            CHECK(d["oppAlive"] == 6);  // 1 revealed alive + 5 hidden
+            CHECK(d["hidden"] == 5);
+            CHECK(d["choice"] == "move 1");
+            CHECK(d["reason"] == "guaranteed KO");
+            CHECK(d["v"] == 42.5);
+            CHECK(d["d"] == -3.5);
+            CHECK(d["ourTeraUsed"] == false);
+            CHECK(d["oppTeraUsed"] == false);
+            CHECK(d["hazards"].contains("our") && d["hazards"].contains("opp"));
+            const auto& r = lines[1];
+            CHECK(r["type"] == "result");
+            CHECK(r["battle"] == "battle-gen9randombattle-18");
+            CHECK(r["result"] == "W");
+        }
+        fs::remove(logPath, ec);
     }
 
     if (failures == 0) {

@@ -310,8 +310,13 @@ void BattleManager::handleRequest(const std::string& room, const std::string& js
     if (choice.empty()) return;  // wait request — opponent is acting
 
     if (agentName_ != "random" && agentName_ != "effective") {
+        bot::SmartAgent& agent = agentFor(room);
         std::cout << "[decide] " << room << ": " << choice << " ("
-                  << agentFor(room).lastDecision() << ")\n";
+                  << agent.lastDecision() << ")\n";
+        // Bank the decision for future ML: one JSONL line per choose().
+        decisionLog_.logDecision(room, *parsed, state.state, choice,
+                                 agent.lastDecision(), agent.lastSearchValue(),
+                                 agent.lastSearchDelta());
     }
     state.pendingChoice = "/choose " + choice + "|" + std::to_string(parsed->rqid);
     state.pendingChoiceRqid = parsed->rqid;
@@ -352,6 +357,11 @@ void BattleManager::battleFinished(const std::string& room, const std::string& r
     const int played = finished_.fetch_add(1) + 1;
     std::cout << "[battle] " << result << " " << room << " (" << wins_ << "/" << played
               << " won, target " << maxBattles_ << ")\n";
+    if (agentName_ != "random" && agentName_ != "effective") {
+        decisionLog_.logResult(room, result == "WON"   ? "W"
+                                     : result == "TIED" ? "T"
+                                                        : "L");
+    }
     client_.sendRoom(room, "/savereplay");  // permanent record for post-game review
     client_.sendRoom(room, "/leave");
     smartAgents_.erase(room);

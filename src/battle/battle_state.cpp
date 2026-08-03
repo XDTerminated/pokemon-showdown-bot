@@ -54,6 +54,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
 
     if (msg.type == "turn") {
         ++ourTurnsOnField_;
+        turn_ = args.empty() ? turn_ + 1 : std::atoi(args[0].c_str());
         return;
     }
     if (msg.type == "-weather") {

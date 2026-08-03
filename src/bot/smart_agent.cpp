@@ -381,6 +381,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
         double stake;           // HP% + revenge + chip: what sacking it throws away
         double chip = 0;        // best expected attack into their active
         int revenge;            // revengeBonus vs their active (>0: preserve, don't sack)
+        bool outspeeds = false; // faster than their active (after Sticky Web)
     };
     std::vector<Candidate> cands;
     for (size_t i = 0; i < req.team.size(); ++i) {
@@ -397,6 +398,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
         double stake = hpPct;
         double chipDamage = 0;
         int revenge = 0;
+        bool outspeeds = false;
         if (opp) {
             const Threat threat = opponentThreat(*opp, slot, state, /*targetSwitchingIn=*/true);
             // Continuous survivability: expected chunk taken on arrival, plus a
@@ -422,6 +424,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
                 battle::calc::effectiveSpeed(oppC, state.opponentConditions().tailwind,
                                              state.weather())) {
                 score += 30;
+                outspeeds = true;
             }
             // Revenge capability stacks ON TOP of the chip+speed score (the
             // reverted round REPLACED the score with it, which threw away the
@@ -430,7 +433,8 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
             score += revenge;
             stake += revenge + chip;
         }
-        cands.push_back({i, score, doomed, survivalMargin, stake, chipDamage, revenge});
+        cands.push_back(
+            {i, score, doomed, survivalMargin, stake, chipDamage, revenge, outspeeds});
     }
     if (cands.empty()) {
         lastDecision_ = "bailout: no switch candidates";
@@ -462,16 +466,42 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
             if (aChips != bChips) return aChips;   // prefer a sack that still chips
             return hp(a) < hp(b);                  // lowest HP goes
         };
+        // Sack memory: after ONE feed to this same enemy mon, the next
+        // candidate must EARN the turn — chip >= 15% or outspeed-and-
+        // threaten — or the feeding stops (audit: 4 consecutive sacks fed
+        // 4 mons to one Salazzle).
+        const std::string oppId = util::toId(opp->species);
+        const bool sackedBefore = sacksAgainst_[oppId] >= 1;
+        const auto earns = [](const Candidate& c) {
+            return c.chip >= 15.0 || (c.outspeeds && c.chip > 0);
+        };
         const Candidate* sack = nullptr;
         for (const auto& c : cands) {
             if (c.revenge > 0) continue;  // preserve: it can KO them later
+            if (sackedBefore && !earns(c)) continue;
             if (!sack || betterSack(c, *sack)) sack = &c;
         }
-        if (!sack) {  // every candidate revenges: least valuable one goes
+        if (!sack && !sackedBefore) {  // every candidate revenges: least valuable one goes
             for (const auto& c : cands) {
                 if (!sack || betterSack(c, *sack)) sack = &c;
             }
         }
+        if (!sack) {
+            // Sack cap reached and nobody earns the feed: the best revenge
+            // candidate goes, even if doomed — it at least threatens a KO
+            // instead of donating another free turn.
+            const Candidate* rev = nullptr;
+            for (const auto& c : cands) {
+                if (!rev || c.revenge > rev->revenge ||
+                    (c.revenge == rev->revenge && c.chip > rev->chip)) {
+                    rev = &c;
+                }
+            }
+            turnsSinceSwitch_ = 0;
+            lastDecision_ = "switch-revenge after sack cap";
+            return "switch " + std::to_string(rev->index + 1);
+        }
+        ++sacksAgainst_[oppId];
         turnsSinceSwitch_ = 0;
         lastDecision_ = "switch-sack lowest-hp chipper vs sweeper";
         return "switch " + std::to_string(sack->index + 1);
@@ -500,7 +530,117 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
     return "switch " + std::to_string(pick + 1);
 }
 
+search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
+                                         const battle::BattleState& state, int w) {
+    search::SimState world = sim;
+    for (size_t i = 0; i < world.them.mons.size() && i < state.opponentTeam().size();
+         ++i) {
+        const auto& obs = state.opponentTeam()[i];
+        const battle::PredictedSet p = battle::predictSet(obs, dex_);
+        auto& mon = world.them.mons[i];
+        if (obs.item.empty() && !p.possibleItems.empty()) {
+            mon.c.item = p.possibleItems[std::uniform_int_distribution<size_t>(
+                0, p.possibleItems.size() - 1)(rng_)];
+        }
+        if (obs.ability.empty() && !p.possibleAbilities.empty()) {
+            mon.c.ability = p.possibleAbilities[std::uniform_int_distribution<size_t>(
+                0, p.possibleAbilities.size() - 1)(rng_)];
+        }
+        // Concrete 4-move set drawn from ONE compatible role's pool,
+        // seeded with the revealed moves. Filling from the cross-role
+        // union built sets no real mon runs, and pinning the whole
+        // pool of >4-move roles made every sampled world identical.
+        const std::vector<std::string> moves = battle::sampleMoveset(obs, dex_, rng_);
+        if (!moves.empty()) mon.moves = moves;
+
+        // Opponent tera: model their un-spent tera in AT MOST one of
+        // the K sampled worlds, on the active mon only, so their real
+        // current typing dominates the aggregated policy (audit: a
+        // speculative defensive tera flipped our move choice twice).
+        if (w == 0 && !world.them.teraUsed && i == world.them.active &&
+            obs.teraType.empty() && !p.possibleTeraTypes.empty()) {
+            mon.pendingTeraType = p.possibleTeraTypes[std::uniform_int_distribution<size_t>(
+                0, p.possibleTeraTypes.size() - 1)(rng_)];
+            world.them.teraAvailable = true;
+        }
+    }
+    // Zoroark Illusion (minimum viable): while their team still has
+    // unrevealed slots and no Zoroark form has been revealed, ONE
+    // sampled world models "the active" as that Zoroark — otherwise
+    // Illusion is a permanent blind spot and gKOs walk into the
+    // wrong typing.
+    if (w == 1 && sim.them.hiddenCount > 0 && !world.them.mons.empty() &&
+        !world.them.mons[world.them.active].fainted()) {
+        const char* zoroId = nullptr;
+        for (const char* z : {"zoroarkhisui", "zoroark"}) {
+            if (!dex_.randbats(z)) continue;
+            bool revealed = false;
+            for (const auto& obs : state.opponentTeam()) {
+                if (util::toId(obs.species) == z) revealed = true;
+            }
+            if (!revealed) {
+                zoroId = z;
+                break;
+            }
+        }
+        const data::Species* zs = zoroId ? dex_.species(zoroId) : nullptr;
+        const data::RandbatsSet* zset = zoroId ? dex_.randbats(zoroId) : nullptr;
+        if (zs && zset) {
+            auto& active = world.them.mons[world.them.active];
+            search::SimMon zoro;
+            zoro.c.level = zset->level;
+            zoro.c.species = zs->name;
+            zoro.c.types = zs->types;
+            zoro.c.stats = battle::calc::estimateRandbatsStats(zs->baseStats, zset->level);
+            zoro.c.ability = "illusion";
+            zoro.c.hpPercent = active.c.hpPercent;  // what the fake shows
+            zoro.c.boosts = active.c.boosts;
+            zoro.c.status = active.c.status;
+            zoro.moves = zset->allMoves();
+            world.them.mons[world.them.active] = std::move(zoro);
+        }
+    }
+    // Phantom bench (round 2): give each world a CONCRETE sampled bench
+    // for the opponent's unrevealed slots — species/role/tera/moves/
+    // ability/item drawn per docs/randbats-generation-rules.md — so
+    // their switch rows are real search actions instead of a flat
+    // hiddenCount*140 eval term. hiddenCount drops to 0 in the world:
+    // the material now stands on the field, and the flat kHidden
+    // placeholder is never consulted in a sampled world.
+    if (world.them.hiddenCount > 0) {
+        const std::vector<battle::SampledOpponent> hidden = battle::sampleHiddenTeam(
+            state.opponentTeam(), world.them.hiddenCount, dex_, rng_);
+        for (const auto& hm : hidden) {
+            search::SimMon m;
+            m.c.level = hm.level;
+            m.c.species = hm.species;
+            if (const data::Species* sp = dex_.species(hm.species)) {
+                m.c.types = sp->types;
+                m.c.stats = battle::calc::estimateRandbatsStats(sp->baseStats, hm.level);
+                m.c.nfe = sp->nfe;
+                m.c.weightKg = sp->weightkg;
+            }
+            m.c.ability = hm.ability;
+            m.c.item = hm.item;
+            m.pendingTeraType = hm.teraType;
+            m.moves = hm.moves;
+            for (const auto& mid : m.moves) {
+                if (mid == "bodypress") m.bodyPressThreat = true;
+                const data::MoveData* md = dex_.move(mid);
+                if (!md) continue;
+                if (md->selfBoostSum > 0) m.setupThreat = true;
+                if (md->heals) m.healThreat = true;
+            }
+            world.them.mons.push_back(std::move(m));
+        }
+        world.them.hiddenCount -= static_cast<int>(hidden.size());
+    }
+    return world;
+}
+
 std::string SmartAgent::choose(const battle::Request& req, const battle::BattleState& state) {
+    lastSearchValue_ = 0;
+    lastSearchDelta_ = 0;
     if (req.wait) {
         lastDecision_ = "bailout: wait";
         return "";
@@ -643,26 +783,38 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         return "default";
     }
 
-    const Threat threat = opponentThreat(*opp, *activeSlot, state);
-
-    // Speed comparison; assume a possible Choice Scarf (or Booster Energy,
-    // same 1.5x) until disproven. `them` carries their CURRENT boosts and any
-    // revealed tera type, so a +1 Spe or tera'd attacker is priced as such.
-    const double ourSpe =
-        battle::calc::effectiveSpeed(us, state.ourConditions().tailwind, state.weather());
-    Combatant themScarfed = them;
-    if (them.item.empty()) {
-        if (contains(predicted.possibleItems, "choicescarf")) {
-            themScarfed.item = "choicescarf";
-        } else if (contains(predicted.possibleItems, "boosterenergy")) {
-            themScarfed.item = "boosterenergy";
+    // Finish rule for MOVES (the switch veto below already covers switches):
+    // their active is nearly dead and a damaging move's expected*accuracy
+    // already covers its HP — veto every zero-damage click outright, even if
+    // they threaten a KO back (audit: Toxic Spikes into a 12.9% Drifblim that
+    // then swept 6-0; "opp <= 20% + zero-damage move" stuck at 16.9%).
+    if (oppHp < 15) {
+        bool haveFinisher = false;
+        for (const auto& e : evals) {
+            if (e.damage.expected() * e.data->accuracyFraction() >= oppHp) {
+                haveFinisher = true;
+                break;
+            }
+        }
+        if (haveFinisher) {
+            std::vector<MoveEval> damaging;
+            for (const auto& e : evals) {
+                if (e.damage.expected() * e.data->accuracyFraction() > 0) {
+                    damaging.push_back(e);
+                }
+            }
+            if (!damaging.empty()) evals = std::move(damaging);
         }
     }
+
+    const Threat threat = opponentThreat(*opp, *activeSlot, state);
+
+    // Speed comparison. `them` carries their CURRENT boosts and any revealed
+    // tera type, so a +1 Spe or tera'd attacker is priced as such.
+    const double ourSpe =
+        battle::calc::effectiveSpeed(us, state.ourConditions().tailwind, state.weather());
     const double oppSpe =
         battle::calc::effectiveSpeed(them, state.opponentConditions().tailwind, state.weather());
-    const double oppSpeMax = battle::calc::effectiveSpeed(
-        themScarfed, state.opponentConditions().tailwind, state.weather());
-    const bool outspeedSafe = ourSpe > oppSpeMax;
     const bool outspeedMaybe = ourSpe > oppSpe;
     const bool theyCanKOUs = threat.maxPercent >= ourHp;
 
@@ -915,8 +1067,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 }
             }
         }
-        if (bestKO.e && !immuneSwitchIn &&
-            ((outspeedSafe && !theyCanPriorityKOUs) || !theyCanKOUs)) {
+        // Relaxed KO-race gate: even when they can KO us back and we might be
+        // slower, still take the KO — a 1-for-1 trade beats dying for free
+        // (audit: the old possible-Scarf worst-casing refused the KO, clicked
+        // something else, and the bot died anyway). A possible priority KO on
+        // us still blocks — they act first regardless of speed — and the
+        // guards above (immunity, tera-blank, Triage heal, Outrage lock,
+        // accuracy, recoil) are unchanged.
+        if (bestKO.e && !immuneSwitchIn && (!theyCanPriorityKOUs || !theyCanKOUs)) {
             lastDecision_ = "guaranteed KO";
             return withTera(*bestKO.e);
         }
@@ -1004,38 +1162,69 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 size_t index;
                 bool isActive;
                 double hp;
-                bool chips;
+                double chip;      // best expected attack into their active
                 int revenge;
+                bool outspeeds;
+            };
+            const Combatant oppNow = opponentCombatant(*opp, state, predicted);
+            const double oppSpeed = battle::calc::effectiveSpeed(
+                oppNow, state.opponentConditions().tailwind, state.weather());
+            const auto outspeedsOpp = [&](const battle::TeamSlot& slot) {
+                Combatant c = ourCombatant(slot, state, slot.active);
+                if (!slot.active) applyStickyWebOnEntry(c, state.ourConditions());
+                return battle::calc::effectiveSpeed(c, state.ourConditions().tailwind,
+                                                    state.weather()) > oppSpeed;
             };
             std::vector<SackCand> sc;
             sc.push_back({activeIdx, true, ourHp,
-                          bestAttackFrom(*activeSlot, *opp, state) > 0,
-                          revengeBonus(*activeSlot, *opp, state)});
+                          bestAttackFrom(*activeSlot, *opp, state),
+                          revengeBonus(*activeSlot, *opp, state),
+                          outspeedsOpp(*activeSlot)});
             for (const auto& d : doomed) {
                 const auto& slot = req.team[d.index];
                 sc.push_back({d.index, false, slotHpPercent(slot),
-                              bestAttackFrom(slot, *opp, state) > 0,
-                              revengeBonus(slot, *opp, state)});
+                              bestAttackFrom(slot, *opp, state),
+                              revengeBonus(slot, *opp, state), outspeedsOpp(slot)});
             }
             const auto betterSack = [](const SackCand& a, const SackCand& b) {
                 const bool aFresh = a.hp >= 90, bFresh = b.hp >= 90;
                 if (aFresh != bFresh) return !aFresh;  // never sack a healthy mon first
-                if (a.chips != b.chips) return a.chips;  // prefer one that still chips
-                return a.hp < b.hp;                      // lowest HP goes
+                const bool aChips = a.chip > 0, bChips = b.chip > 0;
+                if (aChips != bChips) return aChips;  // prefer one that still chips
+                return a.hp < b.hp;                   // lowest HP goes
+            };
+            // Sack memory (mirrors pickSwitch): after ONE feed to this enemy
+            // mon the next candidate must earn the turn (chip >= 15% or
+            // outspeed-and-threaten); otherwise the best revenge candidate's
+            // row stays open instead of another donation.
+            const std::string oppId = util::toId(opp->species);
+            const bool sackedBefore = sacksAgainst_[oppId] >= 1;
+            const auto earns = [](const SackCand& c) {
+                return c.chip >= 15.0 || (c.outspeeds && c.chip > 0);
             };
             const SackCand* pick = nullptr;
             for (const bool preserveRevenge : {true, false}) {
                 for (const auto& c : sc) {
                     if (preserveRevenge && c.revenge > 0) continue;
+                    if (sackedBefore && !earns(c)) continue;
                     if (!pick || betterSack(c, *pick)) pick = &c;
                 }
                 if (pick) break;  // only fall back to revenge killers if forced
+            }
+            if (!pick && sackedBefore) {  // nobody earns it: best revenge goes
+                for (const auto& c : sc) {
+                    if (!pick || c.revenge > pick->revenge ||
+                        (c.revenge == pick->revenge && c.chip > pick->chip)) {
+                        pick = &c;
+                    }
+                }
             }
             for (const auto& d : doomed) {
                 if (!pick || pick->isActive || d.index != pick->index) {
                     sim.us.mons[d.index].rootSwitchVeto = true;
                 }
             }
+            if (pick && !pick->isActive) ++sacksAgainst_[oppId];
         } else {
             double bestMargin = -1e9;
             for (const auto& d : doomed) bestMargin = std::max(bestMargin, d.margin);
@@ -1095,9 +1284,16 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
 
     // Root eval BEFORE acting: log values as deltas so they're calibrated
     // (maximin's worst-casing gives absolute values a pessimistic offset).
-    const double rootEval = search::evaluate(sim, dex_);
+    // For MCTS the root eval is computed PER SAMPLED WORLD, never on the
+    // unsampled sim: there, hidden opponents are flat kHidden placeholders
+    // while the uncapped census taxes our real mons — that skewed turn-1
+    // root evals to a −111 median (monotone −168-point drift by hidden
+    // count) and starved the tera gate. Root and leaves must price the same
+    // phantom-populated worlds.
+    double rootEval = 0;
     search::SearchResult best;
     if (!useMcts_) {
+        rootEval = search::evaluate(sim, dex_);
         best = search::bestAction(sim, dex_, searchDepth_);
     } else {
         // K sampled opponent worlds -> aggregate root POLICIES (never values).
@@ -1107,115 +1303,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         };
         std::map<std::string, Agg> agg;
         const int budget = std::max(200, searchTimeMs_ / sampleWorlds_);
+        double rootEvalSum = 0;
         for (int w = 0; w < sampleWorlds_; ++w) {
-            search::SimState world = sim;
-            for (size_t i = 0;
-                 i < world.them.mons.size() && i < state.opponentTeam().size(); ++i) {
-                const auto& obs = state.opponentTeam()[i];
-                const battle::PredictedSet p = battle::predictSet(obs, dex_);
-                auto& mon = world.them.mons[i];
-                if (obs.item.empty() && !p.possibleItems.empty()) {
-                    mon.c.item = p.possibleItems[std::uniform_int_distribution<size_t>(
-                        0, p.possibleItems.size() - 1)(rng_)];
-                }
-                if (obs.ability.empty() && !p.possibleAbilities.empty()) {
-                    mon.c.ability =
-                        p.possibleAbilities[std::uniform_int_distribution<size_t>(
-                            0, p.possibleAbilities.size() - 1)(rng_)];
-                }
-                // Concrete 4-move set drawn from ONE compatible role's pool,
-                // seeded with the revealed moves. Filling from the cross-role
-                // union built sets no real mon runs, and pinning the whole
-                // pool of >4-move roles made every sampled world identical.
-                const std::vector<std::string> moves =
-                    battle::sampleMoveset(obs, dex_, rng_);
-                if (!moves.empty()) mon.moves = moves;
-
-                // Opponent tera: model their un-spent tera in AT MOST one of
-                // the K sampled worlds, on the active mon only, so their real
-                // current typing dominates the aggregated policy (audit: a
-                // speculative defensive tera flipped our move choice twice).
-                if (w == 0 && !world.them.teraUsed && i == world.them.active &&
-                    obs.teraType.empty() && !p.possibleTeraTypes.empty()) {
-                    mon.pendingTeraType =
-                        p.possibleTeraTypes[std::uniform_int_distribution<size_t>(
-                            0, p.possibleTeraTypes.size() - 1)(rng_)];
-                    world.them.teraAvailable = true;
-                }
-            }
-            // Zoroark Illusion (minimum viable): while their team still has
-            // unrevealed slots and no Zoroark form has been revealed, ONE
-            // sampled world models "the active" as that Zoroark — otherwise
-            // Illusion is a permanent blind spot and gKOs walk into the
-            // wrong typing.
-            if (w == 1 && sim.them.hiddenCount > 0 && !world.them.mons.empty() &&
-                !world.them.mons[world.them.active].fainted()) {
-                const char* zoroId = nullptr;
-                for (const char* z : {"zoroarkhisui", "zoroark"}) {
-                    if (!dex_.randbats(z)) continue;
-                    bool revealed = false;
-                    for (const auto& obs : state.opponentTeam()) {
-                        if (util::toId(obs.species) == z) revealed = true;
-                    }
-                    if (!revealed) {
-                        zoroId = z;
-                        break;
-                    }
-                }
-                const data::Species* zs = zoroId ? dex_.species(zoroId) : nullptr;
-                const data::RandbatsSet* zset = zoroId ? dex_.randbats(zoroId) : nullptr;
-                if (zs && zset) {
-                    auto& active = world.them.mons[world.them.active];
-                    search::SimMon zoro;
-                    zoro.c.level = zset->level;
-                    zoro.c.species = zs->name;
-                    zoro.c.types = zs->types;
-                    zoro.c.stats =
-                        battle::calc::estimateRandbatsStats(zs->baseStats, zset->level);
-                    zoro.c.ability = "illusion";
-                    zoro.c.hpPercent = active.c.hpPercent;  // what the fake shows
-                    zoro.c.boosts = active.c.boosts;
-                    zoro.c.status = active.c.status;
-                    zoro.moves = zset->allMoves();
-                    world.them.mons[world.them.active] = std::move(zoro);
-                }
-            }
-            // Phantom bench (round 2): give each world a CONCRETE sampled bench
-            // for the opponent's unrevealed slots — species/role/tera/moves/
-            // ability/item drawn per docs/randbats-generation-rules.md — so
-            // their switch rows are real search actions instead of a flat
-            // hiddenCount*140 eval term. hiddenCount drops to 0 in the world:
-            // the material now stands on the field.
-            if (world.them.hiddenCount > 0) {
-                const std::vector<battle::SampledOpponent> hidden =
-                    battle::sampleHiddenTeam(state.opponentTeam(),
-                                             world.them.hiddenCount, dex_, rng_);
-                for (const auto& hm : hidden) {
-                    search::SimMon m;
-                    m.c.level = hm.level;
-                    m.c.species = hm.species;
-                    if (const data::Species* sp = dex_.species(hm.species)) {
-                        m.c.types = sp->types;
-                        m.c.stats =
-                            battle::calc::estimateRandbatsStats(sp->baseStats, hm.level);
-                        m.c.nfe = sp->nfe;
-                        m.c.weightKg = sp->weightkg;
-                    }
-                    m.c.ability = hm.ability;
-                    m.c.item = hm.item;
-                    m.pendingTeraType = hm.teraType;
-                    m.moves = hm.moves;
-                    for (const auto& mid : m.moves) {
-                        if (mid == "bodypress") m.bodyPressThreat = true;
-                        const data::MoveData* md = dex_.move(mid);
-                        if (!md) continue;
-                        if (md->selfBoostSum > 0) m.setupThreat = true;
-                        if (md->heals) m.healThreat = true;
-                    }
-                    world.them.mons.push_back(std::move(m));
-                }
-                world.them.hiddenCount -= static_cast<int>(hidden.size());
-            }
+            const search::SimState world = sampleWorld(sim, state, w);
+            rootEvalSum += search::evaluate(world, dex_);
             for (const auto& e : mcts::runSearch(world, dex_, budget)) {
                 const std::string key =
                     e.action.kind == search::Action::Switch
@@ -1227,6 +1318,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 slot.action = e.action;
             }
         }
+        rootEval = rootEvalSum / sampleWorlds_;
         double bestW = 0;
         for (const auto& [k, v] : agg) bestW = std::max(bestW, v.weight);
         std::vector<const Agg*> band;
@@ -1258,6 +1350,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             best.bestMoveValue = rootEval + (mAvg - 0.5) * 400.0;
         }
     }
+    lastSearchValue_ = best.value;
+    lastSearchDelta_ = best.value - rootEval;
     std::string fallbackReason = "search empty";
     if (best.action.kind == search::Action::Switch) {
         // Anti-churn tiebreak: a repeat switch (turnsSinceSwitch_ <= 1) is
@@ -1289,11 +1383,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         for (const auto& e : evals) {
             if (e.option->id == best.action.moveId) {
                 // The search decides tera, but with discipline gates on top:
-                // never burn it while clearly losing, and not before the
-                // opponent has shown anything -- unless we're the last mon.
+                // never burn it while the search DELTA says the turn is
+                // clearly losing (the calibrated quantity — the old absolute
+                // v < -150 || size < 2 gate blocked tera in 2/3 of games),
+                // and not before any opponent mon has been revealed — unless
+                // we're the last mon.
                 bool tera = best.action.tera && teraAvailable;
-                if (tera && !lastMon &&
-                    (best.value < -150 || state.opponentTeam().size() < 2)) {
+                if (tera && teraGateBlocks(best.value - rootEval,
+                                           state.opponentTeam().size(), lastMon)) {
                     tera = false;
                 }
                 // Tera discipline (mirrors withTera): damaging move that

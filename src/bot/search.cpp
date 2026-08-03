@@ -912,11 +912,14 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         }
     }
 
-    // Setup denial: holding a live Taunt/Encore/phaze/status answer against a
-    // setup threat is worth real points — otherwise the search trades those
-    // rows away for a few damage percent and then faces the +2. Mirrored so
-    // symmetric openings stay at ~0.
-    const auto denialBonus = [&](const SimMon& own, const SimMon& enemy) {
+    // Setup denial, priced as AVERTED CENSUS: holding a usable Taunt/Encore/
+    // Haze/phaze/status answer against a setup threat is worth exactly the
+    // sweep census the NEXT boost stage would add — clamp(sweepPenalty(enemy
+    // one stage up) − sweepPenalty(enemy now), 0, 150). The old flat ±25
+    // never moved a decision (2 denial clicks in 109 audited games vs the
+    // opponents' 26). Mirrored so symmetric openings stay at ~0.
+    const auto denialBonus = [&](const SimMon& own, const SimMon& enemy,
+                                 const SimSide& ownSide) {
         if (own.fainted() || enemy.fainted()) return 0.0;
         bool enemySetsUp = enemy.setupThreat;
         for (const auto& mid : enemy.moves) {
@@ -924,11 +927,13 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             if (md && md->selfBoostSum > 0) enemySetsUp = true;
         }
         if (!enemySetsUp) return 0.0;
+        bool hasAnswer = false;
         for (const auto& mid : own.moves) {
             if (mid == "taunt" || mid == "encore" || mid == "haze" ||
                 mid == "clearsmog" || mid == "whirlwind" || mid == "roar" ||
                 mid == "dragontail" || mid == "circlethrow") {
-                return 25.0;
+                hasAnswer = true;
+                break;
             }
             const data::MoveData* md = dex.move(mid);
             if (md && !md->inflictsStatus.empty() && enemy.c.status.empty() &&
@@ -937,14 +942,29 @@ double evaluate(const SimState& s, const data::Dex& dex) {
                                   enemy.c.teraType.empty()
                                       ? enemy.c.types
                                       : std::vector<std::string>{enemy.c.teraType}) > 0) {
-                return 25.0;
+                hasAnswer = true;
+                break;
             }
         }
-        return 0.0;
+        if (!hasAnswer) return 0.0;
+        // Project the enemy one boost stage up and price the census delta:
+        // that's what the answer averts. Offensive stats only (a stage the
+        // census's scale and the damage calc both see); Body Press threats
+        // also project Def.
+        SimMon boosted = enemy;
+        boosted.c.boosts.atk = clampStage(boosted.c.boosts.atk + 1);
+        boosted.c.boosts.spa = clampStage(boosted.c.boosts.spa + 1);
+        bool bodyPress = enemy.bodyPressThreat;
+        for (const auto& mid : enemy.moves) {
+            if (mid == "bodypress") bodyPress = true;
+        }
+        if (bodyPress) boosted.c.boosts.def = clampStage(boosted.c.boosts.def + 1);
+        return std::clamp(sweepPenalty(boosted, ownSide) - sweepPenalty(enemy, ownSide),
+                          0.0, 150.0);
     };
     if (!ourActive.fainted() && !oppActive.fainted()) {
-        score += denialBonus(ourActive, oppActive);
-        score -= denialBonus(oppActive, ourActive);
+        score += denialBonus(ourActive, oppActive, s.us);
+        score -= denialBonus(oppActive, ourActive, s.them);
     }
 
     // High-ladder tera discipline: "the first one to tera often loses" — being

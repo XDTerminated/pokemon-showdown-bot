@@ -68,6 +68,8 @@ public:
 
     const Boosts& ourBoosts() const { return ourBoosts_; }
     const Boosts& opponentBoosts() const { return oppBoosts_; }
+    // Current battle turn number (from |turn|N; 0 before the first turn).
+    int turn() const { return turn_; }
     // Turns our active has been on the field (1 = its first turn out;
     // Fake Out / First Impression only work then).
     int ourActiveTurnsOnField() const { return ourTurnsOnField_; }
@@ -103,6 +105,7 @@ private:
     bool ourSubstitute_ = false, ourLeechSeed_ = false, ourConfused_ = false;
     bool ourEncored_ = false;
     int ourTurnsOnField_ = 0;
+    int turn_ = 0;
     std::string ourLastMove_;
 };
 

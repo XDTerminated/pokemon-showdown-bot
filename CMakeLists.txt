@@ -15,6 +15,7 @@ add_executable(showdown-bot
     src/battle/calc.cpp
     src/battle/opponent_model.cpp
     src/battle/request.cpp
+    src/bot/decision_log.cpp
     src/bot/effective_agent.cpp
     src/bot/mcts.cpp
     src/bot/random_agent.cpp
@@ -106,6 +107,7 @@ add_test(NAME search-test
 
 add_executable(agent-test
     tests/agent_test.cpp
+    src/bot/decision_log.cpp
     src/bot/mcts.cpp
     src/bot/search.cpp
     src/bot/smart_agent.cpp

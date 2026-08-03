@@ -8,6 +8,7 @@
 #include <unordered_map>
 
 #include "battle/battle_state.h"
+#include "bot/decision_log.h"
 #include "bot/effective_agent.h"
 #include "bot/random_agent.h"
 #include "bot/smart_agent.h"
@@ -104,6 +105,8 @@ private:
 
     bot::RandomAgent randomAgent_;
     bot::EffectiveAgent effectiveAgent_;
+    // Per-decision JSONL training log (decisions.jsonl in the working dir).
+    bot::DecisionLog decisionLog_;
     std::map<std::string, bot::SmartAgent> smartAgents_;  // one per room
     std::unordered_map<std::string, ActiveBattle> battles_;
     std::atomic<int> finished_{0};

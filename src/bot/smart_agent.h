@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -8,6 +9,7 @@
 #include "battle/calc.h"
 #include "battle/opponent_model.h"
 #include "battle/request.h"
+#include "bot/search.h"
 #include "data/dex.h"
 
 namespace bot {
@@ -31,6 +33,30 @@ public:
 
     // One-line rationale for the most recent choice (for decision logging).
     const std::string& lastDecision() const { return lastDecision_; }
+    // The search's root value and its delta vs the root eval for the most
+    // recent choice (0 when a shortcut answered before the search ran).
+    // Deltas are the calibrated quantity — maximin's worst-casing gives
+    // absolute values a pessimistic offset.
+    double lastSearchValue() const { return lastSearchValue_; }
+    double lastSearchDelta() const { return lastSearchDelta_; }
+
+    // One sampled opponent world from the root sim (public for tests):
+    // concrete item/ability/moveset draws for revealed mons, their pending
+    // tera in at most one world (w==0), a Zoroark-Illusion world (w==1), and
+    // a phantom bench filling every hidden slot. The returned world's
+    // hiddenCount is 0: the flat kHidden placeholder is never consulted in
+    // sampled worlds — root and leaf evals price the same material.
+    search::SimState sampleWorld(const search::SimState& sim,
+                                 const battle::BattleState& state, int worldIndex);
+
+    // Tera spend gate on a search-chosen tera (public for tests): block only
+    // while the search DELTA says this turn is clearly losing (< -60), or
+    // before ANY opponent mon has been revealed; never for our last mon. The
+    // old absolute-value gate (v < -150 || revealed < 2) blocked tera in 2/3
+    // of audited games (median tera turn 17 vs the opponents' 11).
+    static bool teraGateBlocks(double delta, size_t opponentsRevealed, bool lastMon) {
+        return !lastMon && (delta < -60.0 || opponentsRevealed < 1);
+    }
 
     // Revenge-kill capability of `slot` vs the opponent's active: +60 when it
     // outspeeds and its best expected attack covers their current HP, +45 when
@@ -102,6 +128,14 @@ private:
     int sampleWorlds_;
     int turnsSinceSwitch_ = 99;
     std::string lastDecision_;
+    double lastSearchValue_ = 0;
+    double lastSearchDelta_ = 0;
+    // Sack memory: bench feeds already made against each enemy mon (species
+    // id). After ONE sack vs the same mon, the next candidate must earn the
+    // feed (chip >= 15% or outspeed-and-threaten) or the best revenge
+    // candidate goes instead — 4 consecutive sacks fed 4 mons to one
+    // Salazzle in the audit (30/34 sack firings were in losses).
+    std::map<std::string, int> sacksAgainst_;
 };
 
 }  // namespace bot
