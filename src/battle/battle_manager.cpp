@@ -33,16 +33,40 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
           for (const auto& u : cfg.accept_from) ids.push_back(net::toUserId(u));
           return ids;
       }()),
-      effectiveAgent_(dex) {}
+      effectiveAgent_(dex) {
+    // Choice worker pool: one worker per concurrent battle so no room ever
+    // waits behind another room's search (a queued decision would otherwise
+    // pay the full search budget twice). Floor of 4 keeps headroom for
+    // challenge bursts; cap of 8 matches the logical CPU count.
+    const int workers = std::clamp(concurrent_, 4, 8);
+    workers_.reserve(workers);
+    for (int i = 0; i < workers; ++i) {
+        workers_.emplace_back([this] { workerLoop(); });
+    }
+}
+
+BattleManager::~BattleManager() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = true;
+    }
+    choiceCv_.notify_all();
+    for (auto& t : workers_) t.join();
+}
 
 // Per-room agents: SmartAgent keeps per-battle state (turnsSinceSwitch_,
 // lastDecision_, rng_), and one shared instance across concurrent games made
 // a switch in game A block the next switch in game B ("switch churn").
-bot::SmartAgent& BattleManager::agentFor(const std::string& room) {
-    return smartAgents_
-        .try_emplace(room, dex_, searchDepth_, agentName_ == "mcts", searchTimeMs_,
-                     sampleWorlds_)
-        .first->second;
+std::shared_ptr<bot::SmartAgent> BattleManager::agentFor(const std::string& room) {
+    auto it = smartAgents_.find(room);
+    if (it == smartAgents_.end()) {
+        it = smartAgents_
+                 .emplace(room, std::make_shared<bot::SmartAgent>(
+                                    dex_, searchDepth_, agentName_ == "mcts",
+                                    searchTimeMs_, sampleWorlds_))
+                 .first;
+    }
+    return it->second;
 }
 
 void BattleManager::onLoggedIn() {
@@ -302,28 +326,90 @@ void BattleManager::handleRequest(const std::string& room, const std::string& js
             c, state.state.ourConditions().tailwind, state.state.weather());
     }
 
-    const std::string choice = agentName_ == "random"
-                                   ? randomAgent_.choose(*parsed)
-                               : agentName_ == "effective"
-                                   ? effectiveAgent_.choose(*parsed, state.state)
-                                   : agentFor(room).choose(*parsed, state.state);
-    if (choice.empty()) return;  // wait request — opponent is acting
-
-    if (agentName_ != "random" && agentName_ != "effective") {
-        bot::SmartAgent& agent = agentFor(room);
-        std::cout << "[decide] " << room << ": " << choice << " ("
-                  << agent.lastDecision() << ")\n";
-        // Bank the decision for future ML: one JSONL line per choose().
-        decisionLog_.logDecision(room, *parsed, state.state, choice,
-                                 agent.lastDecision(), agent.lastSearchValue(),
-                                 agent.lastSearchDelta(), agent.lastTeraProposed(),
-                                 agent.lastTeraClause(), agent.lastThreatTypical(),
-                                 agent.lastThreatMax());
+    // The cheap agents answer inline (microseconds). The search agents run for
+    // seconds, so they are handed to the worker pool — running them here on
+    // the websocket thread stalled every other concurrent battle's messages.
+    if (agentName_ == "random" || agentName_ == "effective") {
+        const std::string choice = agentName_ == "random"
+                                       ? randomAgent_.choose(*parsed)
+                                       : effectiveAgent_.choose(*parsed, state.state);
+        if (choice.empty()) return;  // wait request — opponent is acting
+        sendChoiceLocked(state, room, choice, parsed->rqid);
+        return;
     }
-    state.pendingChoice = "/choose " + choice + "|" + std::to_string(parsed->rqid);
-    state.pendingChoiceRqid = parsed->rqid;
+
+    if (parsed->wait) return;  // nothing to choose; don't occupy a worker
+
+    // Latest-request-wins: a newer |request| replaces any still-queued one
+    // (the server superseded it). `choosing` keeps per-room ordering — at most
+    // one choose() in flight per room, ever.
+    state.queuedRequest = std::move(*parsed);
+    if (!state.choosing) {
+        state.choosing = true;
+        choiceQueue_.push_back(room);
+        choiceCv_.notify_one();
+    }
+}
+
+void BattleManager::sendChoiceLocked(ActiveBattle& state, const std::string& room,
+                                     const std::string& choice, int rqid) {
+    state.pendingChoice = "/choose " + choice + "|" + std::to_string(rqid);
+    state.pendingChoiceRqid = rqid;
     state.pendingChoiceSent = std::chrono::steady_clock::now();
     client_.sendRoom(room, state.pendingChoice);
+}
+
+void BattleManager::workerLoop() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    for (;;) {
+        choiceCv_.wait(lock, [&] { return stopping_ || !choiceQueue_.empty(); });
+        if (stopping_) return;
+        const std::string room = choiceQueue_.front();
+        choiceQueue_.pop_front();
+
+        auto it = battles_.find(room);
+        if (it == battles_.end()) continue;
+        if (it->second.over || !it->second.queuedRequest) {
+            it->second.choosing = false;
+            continue;
+        }
+        battle::Request req = std::move(*it->second.queuedRequest);
+        it->second.queuedRequest.reset();
+        // Snapshot the observed state: the websocket thread keeps mutating the
+        // live copy while the search runs, and the search must see one
+        // consistent position.
+        battle::BattleState snapshot = it->second.state;
+        std::shared_ptr<bot::SmartAgent> agent = agentFor(room);
+
+        lock.unlock();
+        const std::string choice = agent->choose(req, snapshot);  // seconds of search
+        lock.lock();
+
+        auto after = battles_.find(room);
+        if (after == battles_.end()) continue;  // room vanished mid-search
+        ActiveBattle& st = after->second;
+        // Send only if this request is still the live one: a newer |request|
+        // supersedes ours, and a finished battle needs no choice at all.
+        if (!st.over && st.rqid == req.rqid && !choice.empty()) {
+            std::cout << "[decide] " << room << ": " << choice << " ("
+                      << agent->lastDecision() << ")\n";
+            // Bank the decision for future ML: one JSONL line per choose().
+            decisionLog_.logDecision(room, req, snapshot, choice,
+                                     agent->lastDecision(), agent->lastSearchValue(),
+                                     agent->lastSearchDelta(), agent->lastTeraProposed(),
+                                     agent->lastTeraClause(), agent->lastThreatTypical(),
+                                     agent->lastThreatMax());
+            sendChoiceLocked(st, room, choice, req.rqid);
+        }
+        if (st.queuedRequest && !st.over) {
+            // A newer request arrived while we searched: keep the room claimed
+            // and let a worker (maybe this one) pick it straight back up.
+            choiceQueue_.push_back(room);
+            choiceCv_.notify_one();
+        } else {
+            st.choosing = false;
+        }
+    }
 }
 
 void BattleManager::handleChallenges(const std::string& json) {

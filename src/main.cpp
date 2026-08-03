@@ -79,6 +79,12 @@ int main(int argc, char** argv) {
             // The challstr itself contains '|', so rejoin the args.
             const std::string challstr = protocol::joinArgs(msg.args);
             std::cout << "[login] Received challstr, logging in as " << cfg.username << "...\n";
+            if (cfg.local) {
+                // Local server started with --no-security: names are trusted
+                // without an assertion, so skip the login-server round trip.
+                client.sendRaw("|/trn " + cfg.username + ",0");
+                return;
+            }
             auto assertion = net::fetchAssertion(cfg, challstr);
             if (!assertion) {
                 std::cerr << "[login] Could not obtain a login assertion; giving up.\n";

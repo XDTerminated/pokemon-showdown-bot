@@ -2,12 +2,18 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 
 #include "battle/battle_state.h"
+#include "battle/request.h"
 #include "bot/decision_log.h"
 #include "bot/effective_agent.h"
 #include "bot/random_agent.h"
@@ -25,6 +31,7 @@ namespace battle {
 class BattleManager {
 public:
     BattleManager(net::ShowdownClient& client, const Config& cfg, const data::Dex& dex);
+    ~BattleManager();  // stops the choice worker pool
 
 private:
     const data::Dex& dex_;
@@ -73,22 +80,47 @@ private:
         bool firstMoverWasOpp = false;
         std::string firstMoveId;     // the first mover's move (priority check)
         bool turnTainted = false;    // switch/|cant| this turn invalidates the read
+
+        // Worker-pool bookkeeping (guarded by mutex_). `choosing` is true from
+        // the moment the room is queued for a worker until the worker finishes
+        // and no newer request is waiting — it guarantees at most ONE choose()
+        // in flight per room. `queuedRequest` is the latest unanswered request;
+        // a newer |request| simply replaces it (the old one is superseded).
+        bool choosing = false;
+        std::optional<battle::Request> queuedRequest;
     };
 
     void handleBattleMessage(const protocol::Message& msg);
     // The SmartAgent for `room`, created on first use. Agents hold per-battle
     // state (switch-churn gate, last decision, rng), so sharing one across
-    // concurrent games cross-contaminated them.
-    bot::SmartAgent& agentFor(const std::string& room);
+    // concurrent games cross-contaminated them. shared_ptr: a worker mid-
+    // choose() keeps the agent alive even if the room is erased under it.
+    std::shared_ptr<bot::SmartAgent> agentFor(const std::string& room);
     void handleRequest(const std::string& room, const std::string& json);
+    // Record + send "/choose CHOICE|rqid" for `room`. Caller must hold mutex_.
+    void sendChoiceLocked(ActiveBattle& state, const std::string& room,
+                          const std::string& choice, int rqid);
+    // Choice worker: pops a room, snapshots its state, runs the (seconds-long)
+    // search OUTSIDE the lock, then sends the result if it is still current.
+    void workerLoop();
     void observeTurnOrder(ActiveBattle& state, const protocol::Message& msg);
     void handleChallenges(const std::string& json);
     void battleFinished(const std::string& room, const std::string& resultLine);
     void queueNext();  // start the next battle if we still owe some
 
-    // handleMessage runs on the websocket thread, tick() on the main loop:
-    // both walk battles_, so they serialize on this.
+    // handleMessage runs on the websocket thread, tick() on the main loop, and
+    // the choice workers touch battles_/queues between searches: all of them
+    // serialize on this. The search itself never runs under the lock.
     std::mutex mutex_;
+
+    // Choice worker pool: MCTS/maximin searches run here instead of on the
+    // websocket thread, so a long search no longer stalls message handling or
+    // the other concurrent battles. choiceQueue_ holds room names; a room is
+    // queued at most once (see ActiveBattle::choosing).
+    std::deque<std::string> choiceQueue_;
+    std::condition_variable choiceCv_;
+    bool stopping_ = false;
+    std::vector<std::thread> workers_;
 
     net::ShowdownClient& client_;
     std::string userId_;
@@ -107,7 +139,7 @@ private:
     bot::EffectiveAgent effectiveAgent_;
     // Per-decision JSONL training log (decisions.jsonl in the working dir).
     bot::DecisionLog decisionLog_;
-    std::map<std::string, bot::SmartAgent> smartAgents_;  // one per room
+    std::map<std::string, std::shared_ptr<bot::SmartAgent>> smartAgents_;  // one per room
     std::unordered_map<std::string, ActiveBattle> battles_;
     std::atomic<int> finished_{0};
     std::atomic<int> live_{0};   // battles started but not yet over

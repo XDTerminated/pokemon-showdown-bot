@@ -12,8 +12,8 @@ struct Config {
     std::string avatar;
     std::string agent = "mcts";   // "mcts", "smart" (maximin), "effective", "random"
     int search_depth = 2;         // simulated turns the maximin agent looks ahead
-    int search_time_ms = 2500;    // MCTS wall-clock budget per decision
-    int sample_worlds = 4;        // opponent-set samples per decision (MCTS)
+    int search_time_ms = 6000;    // MCTS wall-clock budget per decision
+    int sample_worlds = 8;        // opponent-set samples per decision (MCTS)
     std::string data_dir = "data";    // pokedex/moves/randbats/typechart JSONs
     std::string challenge_user;  // if set, challenge this user instead of laddering
     std::vector<std::string> accept_from;  // if non-empty, only accept challenges from these users
@@ -22,6 +22,7 @@ struct Config {
     bool ladder = true;          // search the ladder; false = idle and accept challenges
     bool log_protocol = false;   // print every raw protocol line (noisy, great for debugging)
     bool insecure_tls = false;   // last-resort escape hatch if cert verification fails
+    bool local = false;          // local server (--no-security): log in without an assertion
 
     // Throws std::runtime_error with a human-readable message on failure.
     static Config load(const std::string& path);

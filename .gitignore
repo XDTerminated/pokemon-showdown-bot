@@ -17,3 +17,8 @@ config/config.json
 Thumbs.db
 .DS_Store
 stop.grind
+
+# Offline A/B harness: local server clone, per-run logs, binary copies
+ab/server/
+ab/logs/
+ab/bin/

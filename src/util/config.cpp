@@ -29,8 +29,8 @@ Config Config::load(const std::string& path) {
     cfg.avatar = j.value("avatar", "");
     cfg.agent = j.value("agent", "mcts");
     cfg.search_depth = j.value("search_depth", 2);
-    cfg.search_time_ms = j.value("search_time_ms", 2500);
-    cfg.sample_worlds = j.value("sample_worlds", 4);
+    cfg.search_time_ms = j.value("search_time_ms", 6000);
+    cfg.sample_worlds = j.value("sample_worlds", 8);
     cfg.data_dir = j.value("data_dir", "data");
     cfg.challenge_user = j.value("challenge_user", "");
     if (j.contains("accept_from")) {
@@ -47,6 +47,7 @@ Config Config::load(const std::string& path) {
     cfg.ladder = j.value("ladder", true);
     cfg.log_protocol = j.value("log_protocol", false);
     cfg.insecure_tls = j.value("insecure_tls", false);
+    cfg.local = j.value("local", false);
 
     if (cfg.username.empty() || cfg.username == "YOUR_USERNAME") {
         throw std::runtime_error("Config '" + path + "' has no username set.");
