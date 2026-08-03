@@ -714,6 +714,126 @@ int main(int argc, char** argv) {
         CHECK(fresh.choose(second, state) == "switch 2");
     }
 
+    // --- teraFlipsDefense fires from the possible-move UNION, not just the
+    // revealed moves (revealed-only was satisfiable on 9% of turns vs 39%):
+    // an unrevealed Garchomp's union carries Earthquake, so a Fire-type can
+    // justify tera Flying off it — while nothing in the union is super-
+    // effective into a Water-type, so no flip is claimed there. ---
+    {
+        battle::ObservedPokemon chompObs;
+        chompObs.species = "Garchomp";
+        chompObs.details = "Garchomp, L80";  // NO revealed moves
+        bot::SmartAgent agent(dex, 2);
+        CHECK(agent.teraFlipsDefenseFor(chompObs, {"Fire"}, "Flying"));
+        CHECK(!agent.teraFlipsDefenseFor(chompObs, {"Water"}, "Flying"));
+    }
+
+    // --- No-progress detector: three turns of the same move with opp HP not
+    // falling and ours falling -> that move row is dropped from the evals
+    // (an Illumise Roost loop and an Arboliva Leech loop took 10 mons across
+    // 2 games while the repeated row kept winning the matrix). ---
+    {
+        const auto frameAt = [](int turn) {
+            return ">battle-gen9randombattle-20\n"
+                   "|player|p1|OurBot|169|\n"
+                   "|switch|p1a: Us|Blissey, L80|100/100\n"
+                   "|switch|p2a: Foe|Corviknight, L80|100/100\n"
+                   "|move|p2a: Foe|Roost|p2a: Foe\n"
+                   "|move|p1a: Us|Seismic Toss|p2a: Foe\n"
+                   "|turn|" + std::to_string(turn) + "\n";
+        };
+        const auto reqAt = [&](int hpPercent) {
+            battle::Request req;
+            req.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
+            req.moves.push_back({"thunderwave", "Thunder Wave", 16, false});
+            req.team.push_back(makeSlot(dex, "Blissey", 80,
+                                        {"seismictoss", "thunderwave"}, hpPercent, true));
+            req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
+            return req;
+        };
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(reqAt(90), makeState(frameAt(3)));  // record 1
+        agent.choose(reqAt(70), makeState(frameAt(4)));  // record 2
+        // Record 3 completes the pattern: same move 3x, opp HP flat, ours
+        // falling — the seismictoss row must be gone from this decision.
+        const std::string choice = agent.choose(reqAt(50), makeState(frameAt(5)));
+        CHECK(choice != "move 1");
+    }
+
+    // --- Sack guards: never feed a mon 4x weak to the sweeper's revealed
+    // STAB while an alternative exists, and a "chipper" must SURVIVE TO MOVE
+    // (outspeed or live the arrival hit) to earn the feed. A +6 Weavile with
+    // revealed Icicle Crash dooms everyone; Landorus-T (40%, 4x Ice-weak)
+    // would be the old lowest-HP-chipper pick, but Dragapult (70%, not 4x,
+    // outspeeds) must go instead. ---
+    {
+        const std::string frame =
+            ">battle-gen9randombattle-21\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Weavile, L80|100/100\n"
+            "|-boost|p2a: Foe|atk|6\n"
+            "|move|p2a: Foe|Icicle Crash|p1a: Us\n"
+            "|faint|p1a: Us\n";
+        const battle::BattleState state = makeState(frame);
+        battle::Request req;
+        req.forceSwitch = true;
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, true));
+        req.team.push_back(makeSlot(dex, "Dragapult", 80, {"dragondarts"}, 70, false));
+        req.team.push_back(
+            makeSlot(dex, "Landorus-Therian", 80, {"earthquake"}, 40, false));
+        bot::SmartAgent agent(dex, 2);
+        for (int i = 0; i < 3; ++i) {
+            bot::SmartAgent fresh(dex, 2);  // fresh sack memory each try
+            CHECK(fresh.choose(req, state) == "switch 2");
+            CHECK(fresh.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
+        }
+
+        // Survive-to-move: slow Torkoal (40%, chips but dies before acting)
+        // loses the chipper claim to Dragapult, which outspeeds and acts.
+        battle::Request req2;
+        req2.forceSwitch = true;
+        req2.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, true));
+        req2.team.push_back(makeSlot(dex, "Dragapult", 80, {"dragondarts"}, 70, false));
+        req2.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 40, false));
+        for (int i = 0; i < 3; ++i) {
+            bot::SmartAgent fresh(dex, 2);
+            CHECK(fresh.choose(req2, state) == "switch 2");
+        }
+    }
+
+    // --- Hard-answer bonus: a candidate whose best attack covers >=90% of
+    // their active's current HP AND that gets to act earns +70 and must
+    // outrank a NON-answer with better raw economics. Corviknight at 30%
+    // (288 max HP, bar = 0.9*30 = 27%): Slowbro's Seismic Toss is fixed 80 =
+    // 27.8% — a hard answer (and NOT a revenge kill, < 30) — while Rotom-Wash
+    // L76's Night Shade is fixed 76 = 26.4%, just under the bar, and Rotom
+    // otherwise scores better (outspeeds +30, resists Brave Bird so its
+    // threat exposure is far lower). Without the +70 Rotom ranks first. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-22\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Foe|Corviknight, L80|30/100\n"
+            "|move|p2a: Foe|Brave Bird|p1a: Us\n"
+            "|faint|p1a: Us\n");
+        battle::Request req;
+        req.forceSwitch = true;
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 0, true));
+        req.team.push_back(makeSlot(dex, "Slowbro", 80, {"seismictoss"}, 100, false));
+        req.team.push_back(makeSlot(dex, "Rotom-Wash", 76, {"nightshade"}, 100, false));
+        bot::SmartAgent agent(dex, 2);
+        for (int i = 0; i < 5; ++i) {
+            const std::string choice = agent.choose(req, state);
+            if (choice != "switch 2") {
+                std::printf("hard-answer picked %s (%s)\n", choice.c_str(),
+                            agent.lastDecision().c_str());
+            }
+            CHECK(choice == "switch 2");
+        }
+    }
+
     // --- Decision logger writes valid JSONL: one decision line per choose()
     // with the position snapshot, one result line per battle. ---
     {
@@ -735,7 +855,9 @@ int main(int argc, char** argv) {
             req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
             req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 55, false));
             log.logDecision("battle-gen9randombattle-18", req, state, "move 1",
-                            "guaranteed KO", 42.5, -3.5);
+                            "guaranteed KO", 42.5, -3.5, /*teraProposed=*/true,
+                            /*teraClause=*/"alreadyKO", /*threatTypical=*/12.5,
+                            /*threatMax=*/40.0);
             log.logResult("battle-gen9randombattle-18", "W");
         }
         std::ifstream in(logPath);
@@ -766,6 +888,10 @@ int main(int argc, char** argv) {
             CHECK(d["d"] == -3.5);
             CHECK(d["ourTeraUsed"] == false);
             CHECK(d["oppTeraUsed"] == false);
+            CHECK(d["teraProposed"] == true);
+            CHECK(d["teraClause"] == "alreadyKO");
+            CHECK(d["threatTypical"] == 12.5);
+            CHECK(d["threatMax"] == 40.0);
             CHECK(d["hazards"].contains("our") && d["hazards"].contains("opp"));
             const auto& r = lines[1];
             CHECK(r["type"] == "result");

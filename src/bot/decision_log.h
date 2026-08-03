@@ -22,10 +22,16 @@ public:
     // One line per choose(): battle id, turn, both actives (species/hp/
     // boosts/status), mons alive on both sides, hidden count, hazards,
     // weather/terrain, the chosen action + reason, the search's v and d, and
-    // both sides' tera-used flags.
+    // both sides' tera-used flags. Tera instrumentation: teraProposed (any
+    // path proposed spending tera) and teraClause (which clause decided the
+    // spend/suppression: gate/status/alreadyKO/convertsKO/flipsDefense/
+    // breaks2HKO/noBenefit). Switch decisions also carry the incoming threat
+    // numbers (typical/max %) into the chosen switch-in; -1 when not a switch.
     void logDecision(const std::string& battleId, const battle::Request& req,
                      const battle::BattleState& state, const std::string& choice,
-                     const std::string& reason, double searchValue, double searchDelta);
+                     const std::string& reason, double searchValue, double searchDelta,
+                     bool teraProposed = false, const std::string& teraClause = "",
+                     double threatTypical = -1, double threatMax = -1);
 
     // One line per finished battle: {"type":"result","battle":...,"result":"W"|"L"|"T"}.
     void logResult(const std::string& battleId, const std::string& result);

@@ -1,7 +1,9 @@
 #pragma once
 
+#include <deque>
 #include <map>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -39,6 +41,17 @@ public:
     // absolute values a pessimistic offset.
     double lastSearchValue() const { return lastSearchValue_; }
     double lastSearchDelta() const { return lastSearchDelta_; }
+    // Tera instrumentation for the decision log: whether any path proposed
+    // spending tera this turn, and which clause decided the spend/suppression
+    // (gate / status / alreadyKO / convertsKO / flipsDefense / breaks2HKO /
+    // noBenefit). Empty when tera never came up.
+    bool lastTeraProposed() const { return lastTeraProposed_; }
+    const std::string& lastTeraClause() const { return lastTeraClause_; }
+    // Threat numbers behind the most recent SWITCH decision (typical/max
+    // incoming % into the chosen switch-in); -1 when the choice wasn't a
+    // switch.
+    double lastThreatTypical() const { return lastThreatTypical_; }
+    double lastThreatMax() const { return lastThreatMax_; }
 
     // One sampled opponent world from the root sim (public for tests):
     // concrete item/ability/moveset draws for revealed mons, their pending
@@ -73,9 +86,22 @@ public:
     // No cap and no soft-saturation — sweeps are charged against real
     // material. The single definition of "sweeper" for the all-doomed scored-
     // sack branches (> 80 fires them). Public for tests.
+    // extraOffStages projects the threat N offensive stages up (the averted-
+    // census pricing for denial/utility switch-ins reuses this). Also widened
+    // for stall win-cons: when the opponent's expected recovery/turn covers
+    // our best attack from ANY living mon, 0.45x the living team stake is
+    // added (a Cosmic Power Deoxys registered zero census in a 6-0).
     double sweepPenalty(const battle::ObservedPokemon& opp,
                         const std::vector<battle::TeamSlot>& team,
-                        const battle::BattleState& state) const;
+                        const battle::BattleState& state, int extraOffStages = 0) const;
+
+    // Defensive tera check over the opponent's possible-move UNION (public for
+    // tests): some union move is super-effective into `ourTypes` and
+    // neutral-or-resisted into `teraType`. The old revealed-moves-only version
+    // was satisfiable on 9% of turns vs 39% for the union.
+    bool teraFlipsDefenseFor(const battle::ObservedPokemon& opp,
+                             const std::vector<std::string>& ourTypes,
+                             const std::string& teraType) const;
 
 private:
     struct MoveEval {
@@ -90,6 +116,9 @@ private:
     struct Threat {
         double maxPercent = 0;       // worst case over possible sets/items/abilities
         double expectedPercent = 0;  // expected roll of that worst-case config
+        // Blend for the die-on-arrival vetoes: 0.5*typical + 0.5*max. The pure
+        // unrevealed-move discount priced OHKOs-on-arrival at ~25% weight.
+        double vetoPercent = 0;
         // Probability-weighted expected damage over the possible-move union:
         // revealed moves count in full, unrevealed union moves are discounted
         // by the chance they're actually in the 4-move set. This is the
@@ -130,6 +159,23 @@ private:
     std::string lastDecision_;
     double lastSearchValue_ = 0;
     double lastSearchDelta_ = 0;
+    bool lastTeraProposed_ = false;
+    std::string lastTeraClause_;
+    double lastThreatTypical_ = -1;
+    double lastThreatMax_ = -1;
+    // No-progress detector: the last few decisions' {our last move, opp HP,
+    // our HP}. When the last 3+ turns repeated the same move while opp HP
+    // didn't fall and ours did, that move row is dropped and the switch
+    // vetoes (anti-churn, sub-15% finish discipline) are skipped for a turn.
+    struct TurnRecord {
+        std::string move;
+        int oppHp = 0;
+        int ourHp = 0;
+    };
+    std::deque<TurnRecord> recentTurns_;
+    // Once-per-stay moves (No Retreat class) our active has already used this
+    // stay, tracked from ourLastMove(); cleared on every fresh switch-in.
+    std::set<std::string> usedOnceThisStay_;
     // Sack memory: bench feeds already made against each enemy mon (species
     // id). After ONE sack vs the same mon, the next candidate must earn the
     // feed (chip >= 15% or outspeed-and-threaten) or the best revenge

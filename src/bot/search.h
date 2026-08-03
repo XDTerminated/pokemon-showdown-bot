@@ -9,6 +9,21 @@
 
 namespace bot::search {
 
+// Phaze moves: drag the defender out (Roar/Whirlwind as pure status,
+// Dragon Tail/Circle Throw after their damage). Shared by the sim's
+// applyMove, the useless-move filter, and the agent's utility pricing.
+inline bool isPhazeMove(const std::string& id) {
+    return id == "roar" || id == "whirlwind" || id == "dragontail" ||
+           id == "circlethrow";
+}
+
+// Once-per-switch-in moves: they FAIL on a repeat click during the same stay
+// (audit: No Retreat clicked 4x, 3 -fails, at v=+174).
+inline bool isOncePerStayMove(const std::string& id) {
+    return id == "noretreat" || id == "bellydrum" || id == "filletaway" ||
+           id == "clangoroussoul";
+}
+
 // One Pokémon inside the simulated battle.
 struct SimMon {
     battle::calc::Combatant c;       // stats/types/tera/status/hp/boosts/ability/item
@@ -30,6 +45,13 @@ struct SimMon {
     // A recovery move in the possible-move UNION: the no-progress evaluator
     // term prices this mon's healing even in worlds that sampled it out.
     bool healThreat = false;
+    // A phaze move (Roar class) in the possible-move UNION: boost stacking
+    // stays vetoed even in sampled worlds that lack the phaze itself.
+    bool phazeThreat = false;
+    // Once-per-stay moves already used during the current stay (No Retreat /
+    // Belly Drum / Fillet Away / Clangorous Soul fail on a repeat); cleared
+    // when the mon switches out.
+    std::vector<std::string> usedOnceMoves;
     // Root-only hard veto set by the agent: this bench mon dies on arrival to
     // the opponent's possible-move union, so never generate the switch.
     bool rootSwitchVeto = false;

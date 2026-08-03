@@ -310,23 +310,32 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
                                                         : attacker.boosts.spa;
     const int atkStat = boostedStat(rawAtk, atkStages);
 
-    int rawDef = physical ? defender.stats.def : defender.stats.spd;
-    if (physical && defender.ability == "furcoat") rawDef *= 2;
-    if (!physical && defender.item == "assaultvest") rawDef = rawDef * 3 / 2;
+    // Psyshock / Psystrike / Secret Sword are special attacks that hit the
+    // target's DEFENSE: everything Def-sided (stat, stages, Fur Coat, snow)
+    // applies, everything SpD-sided (Assault Vest, Calm Mind stacks, sand)
+    // does not. (Regression: a +6 SpD target shrugged off a priced Psyshock.)
+    const bool targetsDef = move.name == "Psyshock" || move.name == "Psystrike" ||
+                            move.name == "Secret Sword";
+    const bool defendsWithDef = physical || targetsDef;
+
+    int rawDef = defendsWithDef ? defender.stats.def : defender.stats.spd;
+    if (defendsWithDef && defender.ability == "furcoat") rawDef *= 2;
+    if (!defendsWithDef && defender.item == "assaultvest") rawDef = rawDef * 3 / 2;
     if (defender.item == "eviolite" && defender.nfe) rawDef = rawDef * 3 / 2;
-    if (physical && attacker.ability == "swordofruin") rawDef = rawDef * 3 / 4;
-    if (!physical && attacker.ability == "beadsofruin") rawDef = rawDef * 3 / 4;
+    if (defendsWithDef && attacker.ability == "swordofruin") rawDef = rawDef * 3 / 4;
+    if (!defendsWithDef && attacker.ability == "beadsofruin") rawDef = rawDef * 3 / 4;
 
     // Unaware attackers ignore the defender's defensive stages.
-    const int defStages = attacker.ability == "unaware"
-                              ? 0
-                              : (physical ? defender.boosts.def : defender.boosts.spd);
+    const int defStages =
+        attacker.ability == "unaware"
+            ? 0
+            : (defendsWithDef ? defender.boosts.def : defender.boosts.spd);
     int defStat = boostedStat(rawDef, defStages);
     // Sand grants Rock-types 1.5x SpD; snow grants Ice-types 1.5x Def (gen 9).
-    if (!physical && weather == "Sandstorm" && hasType(defender.types, "Rock")) {
+    if (!defendsWithDef && weather == "Sandstorm" && hasType(defender.types, "Rock")) {
         defStat = defStat * 3 / 2;
     }
-    if (physical && weather == "Snow" && hasType(defender.types, "Ice")) {
+    if (defendsWithDef && weather == "Snow" && hasType(defender.types, "Ice")) {
         defStat = defStat * 3 / 2;
     }
     if (defStat < 1) defStat = 1;

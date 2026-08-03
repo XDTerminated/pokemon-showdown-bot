@@ -103,7 +103,10 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
     if (side.cond.lightScreen) score += kLightScreen;
     if (side.cond.auroraVeil) score += kAuroraVeil;
     if (side.cond.tailwind) score += kTailwind;
-    if (side.teraUsed) score -= 75;  // poke-engine USED_TERA: tera is a resource
+    // poke-engine USED_TERA: tera is a resource — but 75 pts priced starting a
+    // tera row at p=0.28 in the MCTS sigmoid and starved every tera line; 25
+    // keeps the resource priced without forbidding it.
+    if (side.teraUsed) score -= 25;
     score += side.hiddenCount * kHidden;
     return score;
 }
@@ -123,6 +126,27 @@ bool statusImmune(const SimMon& target, const std::string& st) {
 
 int clampStage(int v) {
     return std::clamp(v, -6, 6);
+}
+
+void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data::Dex& dex);
+
+// Phazing (Roar/Whirlwind/Dragon Tail/Circle Throw): drag the active out to
+// the lowest-index living bench mon (the server picks randomly; lowest index
+// keeps the sim deterministic). applySwitch does the bookkeeping the audit
+// found missing — boosts/volatiles/tox ramp cleared, entry hazards applied.
+void phazeOut(SimSide& side, SimSide& otherSide, const data::Dex& dex) {
+    for (size_t i = 0; i < side.mons.size(); ++i) {
+        if (i == side.active || side.mons[i].fainted()) continue;
+        Action drag;
+        drag.kind = Action::Switch;
+        drag.switchTo = i;
+        applySwitch(side, otherSide, drag, dex);
+        return;
+    }
+}
+
+bool contains(const std::vector<std::string>& list, const std::string& v) {
+    return std::find(list.begin(), list.end(), v) != list.end();
 }
 
 // Apply one side's move to the state. Returns true if the defender fainted.
@@ -177,6 +201,12 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         // them at the act chance. Paralysis (0.75) keeps its effects, with
         // the heal fraction scaled below.
         if (actChance < 0.5) return false;
+        // Once-per-stay moves fail on a repeat during the same stay (No
+        // Retreat clicked 4x in one audited game: 3 -fails at v=+174).
+        if (isOncePerStayMove(moveId)) {
+            if (contains(attacker.usedOnceMoves, moveId)) return false;
+            attacker.usedOnceMoves.push_back(moveId);
+        }
         // Self boosts.
         auto& b = attacker.c.boosts;
         b.atk = clampStage(b.atk + selfBoostDir * move->selfBoostAtk);
@@ -232,6 +262,19 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         else if (id == "lightscreen") atkSide.cond.lightScreen = true;
         else if (id == "auroraveil") atkSide.cond.auroraVeil = true;
         else if (id == "tailwind") atkSide.cond.tailwind = true;
+        // Phazing: Roar/Whirlwind drag the defender out (blocked by its
+        // Substitute), clearing boosts/volatiles/tox ramp and applying entry
+        // hazards via the normal switch path. The bot clicked Dragon Dance 7x
+        // into a thrice-revealed Roar before the sim modeled this.
+        else if ((id == "roar" || id == "whirlwind") && !defender.substitute &&
+                 defenderProtectChance < 0.5) {
+            phazeOut(defSide, atkSide, dex);
+        }
+        // Haze resets every stat stage on the field (both actives).
+        else if (id == "haze") {
+            attacker.c.boosts.reset();
+            defender.c.boosts.reset();
+        }
         return false;
     }
 
@@ -298,6 +341,17 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         !hadSub && defenderProtectChance < 0.5 && defender.c.status.empty() &&
         !statusImmune(defender, move->secondaryStatus)) {
         defender.c.status = move->secondaryStatus;
+    }
+    // Phazing hits: Dragon Tail / Circle Throw drag the survivor out (blocked
+    // by a Substitute, even one this hit just broke); Clear Smog resets the
+    // target's boosts. Both are gated like other boolean effects.
+    if (!defender.fainted() && actChance >= 0.5 && defenderProtectChance < 0.5) {
+        if ((moveId == "dragontail" || moveId == "circlethrow") && !hadSub &&
+            !defender.substitute) {
+            phazeOut(defSide, atkSide, dex);
+        } else if (moveId == "clearsmog" && !hadSub) {
+            defender.c.boosts.reset();
+        }
     }
     // Self stat changes of damaging moves (Leaf Storm -2 SpA, Superpower
     // -1 Atk/-1 Def...), inverted into free setup by Contrary above. Gated on
@@ -403,6 +457,7 @@ void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data:
     out.substitute = out.leechSeed = out.confused = out.encored = false;  // volatiles end
     out.toxCounter = 0;  // the toxic ramp restarts after a switch
     out.lastMove.clear();
+    out.usedOnceMoves.clear();  // No Retreat-class moves work again next stay
     // Stat stages don't follow a mon to the bench: without this reset the
     // bench sweep census read phantom +N stages off previously-active mons.
     out.c.boosts.reset();
@@ -451,12 +506,12 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch,
     if (!active.fainted()) {
         for (const auto& mId : active.moves) {
             actions.push_back({Action::Move, mId, 0, false});
-            // Terastallizing is a search action: only worthwhile alongside a
-            // damaging move (defensive tera emerges from opponent-threat rows).
+            // Terastallizing is a search action for EVERY move: defensive tera
+            // alongside a status/utility click is a real line (the old
+            // basePower>0 gate hid it from the search entirely).
             if (side.teraAvailable && !side.teraUsed &&
                 !active.pendingTeraType.empty()) {
-                const data::MoveData* m = dex.move(mId);
-                if (m && m->basePower > 0) actions.push_back({Action::Move, mId, 0, true});
+                actions.push_back({Action::Move, mId, 0, true});
             }
         }
     }
@@ -533,6 +588,10 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
         return battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx).maxDamage == 0;
     }
 
+    // Once-per-stay moves fail on a repeat during the same stay: the clicks
+    // are provable no-ops (No Retreat was clicked 4x — 3 -fails — at v=+174).
+    if (isOncePerStayMove(moveId) && contains(user.usedOnceMoves, moveId)) return true;
+
     // What incoming damage does the user face this turn? Setup and recovery
     // while losing the race were clicked ~10 times across the audited games.
     double incoming = 0;         // worst case (max roll) — lethal-race checks
@@ -597,6 +656,21 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
         return !target.c.status.empty() || statusImmune(target, m->inflictsStatus);
     }
     if (m->selfBoostSum > 0) {
+        // Boost shelf-life vs a phazer: stacking a SECOND-plus stage into a
+        // revealed-or-union Roar/Whirlwind/Dragon Tail/Circle Throw donates
+        // the whole stack to one phaze click (the bot clicked Dragon Dance 7x
+        // into a thrice-revealed Roar). The first stage may still bait the
+        // phaze; further stacking is shelf-life illusion.
+        {
+            bool targetPhazes = target.phazeThreat;
+            for (const auto& mid : target.moves) {
+                if (isPhazeMove(mid)) targetPhazes = true;
+            }
+            const auto& ub = user.c.boosts;
+            const bool alreadyBoosted = ub.atk > 0 || ub.spa > 0 || ub.def > 0 ||
+                                        ub.spd > 0 || ub.spe > 0;
+            if (targetPhazes && alreadyBoosted) return true;
+        }
         // Offensive boosts are wasted against an Unaware wall.
         if (target.c.ability == "unaware" &&
             (m->selfBoostAtk > 0 || m->selfBoostSpa > 0) && m->selfBoostSpe <= 0) {

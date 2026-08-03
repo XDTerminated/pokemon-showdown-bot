@@ -476,6 +476,44 @@ int main(int argc, char** argv) {
         CHECK(!battle::calc::weatherNegated(greninja, blissey));
     }
 
+    // --- Psyshock class hits DEFENSE (regression: a +6 SpD target shrugged
+    // off a priced Psyshock): SpD boosts and Assault Vest do nothing, Def
+    // boosts and Def-side auras apply. ---
+    {
+        const auto* psyshock = dex.move("Psyshock");
+        const auto* psychic = dex.move("Psychic");
+        CHECK(psyshock && psychic);
+        const auto base = battle::calc::estimateDamage(greninja, garchomp, *psyshock, dex);
+        CHECK(base.maxDamage > 0);
+        // +6 SpD changes nothing: the full Psyshock still lands.
+        Combatant calmMinded = garchomp;
+        calmMinded.boosts.spd = 6;
+        CHECK(battle::calc::estimateDamage(greninja, calmMinded, *psyshock, dex).maxDamage ==
+              base.maxDamage);
+        // ...but the same +6 SpD guts Psychic (special vs SpD control).
+        CHECK(battle::calc::estimateDamage(greninja, calmMinded, *psychic, dex).maxDamage <
+              battle::calc::estimateDamage(greninja, garchomp, *psychic, dex).maxDamage);
+        // +6 Def DOES blunt Psyshock.
+        Combatant ironDef = garchomp;
+        ironDef.boosts.def = 6;
+        CHECK(battle::calc::estimateDamage(greninja, ironDef, *psyshock, dex).maxDamage <
+              base.maxDamage);
+        // Assault Vest (SpD item) does not help against Psyshock.
+        Combatant vested = garchomp;
+        vested.item = "assaultvest";
+        CHECK(battle::calc::estimateDamage(greninja, vested, *psyshock, dex).maxDamage ==
+              base.maxDamage);
+        // Secret Sword is in the same class.
+        const auto* secretsword = dex.move("Secret Sword");
+        CHECK(secretsword);
+        const auto ssBase =
+            battle::calc::estimateDamage(greninja, garchomp, *secretsword, dex);
+        CHECK(battle::calc::estimateDamage(greninja, calmMinded, *secretsword, dex)
+                  .maxDamage == ssBase.maxDamage);
+        CHECK(battle::calc::estimateDamage(greninja, ironDef, *secretsword, dex).maxDamage <
+              ssBase.maxDamage);
+    }
+
     // --- Speed ---
     Combatant fast = garchomp;  // 209 speed
     CHECK(battle::calc::effectiveSpeed(fast, false) == 209);

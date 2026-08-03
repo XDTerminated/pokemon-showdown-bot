@@ -39,7 +39,9 @@ void DecisionLog::write(const std::string& line, bool flush) {
 void DecisionLog::logDecision(const std::string& battleId, const battle::Request& req,
                               const battle::BattleState& state, const std::string& choice,
                               const std::string& reason, double searchValue,
-                              double searchDelta) {
+                              double searchDelta, bool teraProposed,
+                              const std::string& teraClause, double threatTypical,
+                              double threatMax) {
     nlohmann::json j;
     j["type"] = "decision";
     j["battle"] = battleId;
@@ -86,6 +88,11 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
     j["d"] = searchDelta;
     j["ourTeraUsed"] = ourTeraUsed;
     j["oppTeraUsed"] = oppTeraUsed;
+    // Tera gate audit trail + switch-threat calibration data.
+    j["teraProposed"] = teraProposed;
+    j["teraClause"] = teraClause;
+    j["threatTypical"] = threatTypical;
+    j["threatMax"] = threatMax;
     write(j.dump(), /*flush=*/false);
 }
 

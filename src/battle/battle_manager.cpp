@@ -316,7 +316,9 @@ void BattleManager::handleRequest(const std::string& room, const std::string& js
         // Bank the decision for future ML: one JSONL line per choose().
         decisionLog_.logDecision(room, *parsed, state.state, choice,
                                  agent.lastDecision(), agent.lastSearchValue(),
-                                 agent.lastSearchDelta());
+                                 agent.lastSearchDelta(), agent.lastTeraProposed(),
+                                 agent.lastTeraClause(), agent.lastThreatTypical(),
+                                 agent.lastThreatMax());
     }
     state.pendingChoice = "/choose " + choice + "|" + std::to_string(parsed->rqid);
     state.pendingChoiceRqid = parsed->rqid;

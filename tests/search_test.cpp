@@ -695,6 +695,157 @@ int main(int argc, char** argv) {
         CHECK(dropped.us.mons[0].c.boosts.spa == -2);  // normal user still drops
     }
 
+    // --- Phazing: Roar/Whirlwind drag the boosted defender out to the
+    // lowest-index living bench mon, clearing boosts/volatiles/tox ramp and
+    // applying entry hazards; a Substitute blocks it. (The bot clicked Dragon
+    // Dance 7x into a thrice-revealed Roar before the sim modeled phazing.) ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Skarmory", 80, {"whirlwind"}));
+        SimMon booster = makeMon(dex, "Garchomp", 80, {"swordsdance", "earthquake"});
+        booster.c.boosts.atk = 2;
+        booster.c.status = "tox";
+        booster.toxCounter = 2;
+        s.them.mons.push_back(booster);
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"surf"}));
+        s.them.cond.stealthRock = true;  // their side's hazards chip the drag-in
+        const Action ww{Action::Move, "whirlwind", 0, false};
+        const Action noop{Action::Move, "", 0, false};
+        const SimState after = simulateTurn(s, ww, noop, dex);
+        CHECK(after.them.active == 1);                 // dragged out
+        CHECK(after.them.mons[0].c.boosts.atk == 0);   // boosts don't survive the drag
+        CHECK(after.them.mons[0].toxCounter == 0);     // tox ramp restarts
+        CHECK(after.them.mons[1].c.hpPercent < 100);   // SR chipped the drag-in
+
+        SimState subbed = s;
+        subbed.them.mons[0].substitute = true;
+        const SimState blocked = simulateTurn(subbed, ww, noop, dex);
+        CHECK(blocked.them.active == 0);               // a Sub blocks the phaze
+    }
+
+    // --- Dragon Tail: damages, then drags the survivor out. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"dragontail"}));
+        SimMon target = makeMon(dex, "Blissey", 80, {"softboiled"});
+        target.c.boosts.spd = 3;
+        s.them.mons.push_back(target);
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"surf"}));
+        const SimState after = simulateTurn(s, {Action::Move, "dragontail", 0, false},
+                                            {Action::Move, "", 0, false}, dex);
+        CHECK(after.them.active == 1);                // dragged out
+        CHECK(after.them.mons[0].c.hpPercent < 100);  // after taking the hit
+        CHECK(after.them.mons[0].c.boosts.spd == 0);  // boosts cleared on the way out
+    }
+
+    // --- Haze resets both actives' stat stages; Clear Smog resets the
+    // target's after its damage. ---
+    {
+        SimState s;
+        SimMon hazer = makeMon(dex, "Toxapex", 80, {"haze"});
+        hazer.c.boosts.def = -1;
+        s.us.mons.push_back(hazer);
+        SimMon booster = makeMon(dex, "Garchomp", 80, {"swordsdance"});
+        booster.c.boosts.atk = 4;
+        s.them.mons.push_back(booster);
+        const SimState after = simulateTurn(s, {Action::Move, "haze", 0, false},
+                                            {Action::Move, "", 0, false}, dex);
+        CHECK(after.them.mons[0].c.boosts.atk == 0);
+        CHECK(after.us.mons[0].c.boosts.def == 0);
+
+        SimState cs;
+        cs.us.mons.push_back(makeMon(dex, "Toxapex", 80, {"clearsmog"}));
+        SimMon smogTarget = makeMon(dex, "Azumarill", 80, {"playrough"});
+        smogTarget.c.boosts.atk = 6;
+        cs.them.mons.push_back(smogTarget);
+        const SimState smogged = simulateTurn(cs, {Action::Move, "clearsmog", 0, false},
+                                              {Action::Move, "", 0, false}, dex);
+        CHECK(smogged.them.mons[0].c.boosts.atk == 0);
+        CHECK(smogged.them.mons[0].c.hpPercent < 100);
+    }
+
+    // --- Boost shelf-life: stacking a SECOND stage into a revealed-or-union
+    // phazer is vetoed (the first stage may bait the phaze; further stacking
+    // donates the stack to one Roar click). ---
+    {
+        SimState s;
+        // Stone Edge (not EQ): the target must stay hittable, or the useless-
+        // move filter keeps everything when ALL rows would be dropped.
+        SimMon chomp = makeMon(dex, "Garchomp", 80, {"swordsdance", "stoneedge"});
+        s.us.mons.push_back(chomp);
+        s.them.mons.push_back(makeMon(dex, "Skarmory", 80, {"whirlwind", "bravebird"}));
+        const auto hasSd = [&dex](const SimState& state) {
+            std::vector<Action> actions = legalActionsFor(state.us, false, dex);
+            filterUselessMoves(actions, state, true, dex);
+            for (const auto& a : actions) {
+                if (a.kind == Action::Move && a.moveId == "swordsdance") return true;
+            }
+            return false;
+        };
+        CHECK(hasSd(s));  // first stage vs a phazer is allowed
+        s.us.mons[0].c.boosts.atk = 1;
+        CHECK(!hasSd(s));  // stacking a 2nd stage into a revealed phaze: vetoed
+        // Union flag survives worlds that sampled the phaze move out.
+        SimState u = s;
+        u.them.mons[0].moves = {"bravebird"};
+        CHECK(hasSd(u));
+        u.them.mons[0].phazeThreat = true;
+        CHECK(!hasSd(u));
+    }
+
+    // --- Once-per-stay: No Retreat fails on a repeat during the same stay;
+    // switching out and back re-enables it (bot clicked No Retreat 4x — 3
+    // -fails — at v=+174). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Falinks", 79, {"noretreat", "closecombat"}));
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"softboiled"}));
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"surf"}));
+        const Action nr{Action::Move, "noretreat", 0, false};
+        const Action noop{Action::Move, "", 0, false};
+        const SimState t1 = simulateTurn(s, nr, noop, dex);
+        CHECK(t1.us.mons[0].c.boosts.atk == 1);
+        const SimState t2 = simulateTurn(t1, nr, noop, dex);
+        CHECK(t2.us.mons[0].c.boosts.atk == 1);  // repeat click fails, no stacking
+        // The repeat is also vetoed as a provable no-op.
+        {
+            std::vector<Action> actions = legalActionsFor(t1.us, false, dex);
+            filterUselessMoves(actions, t1, true, dex);
+            bool hasNr = false;
+            for (const auto& a : actions) {
+                if (a.kind == Action::Move && a.moveId == "noretreat") hasNr = true;
+            }
+            CHECK(!hasNr);
+        }
+        // Switch out and back: the once-guard resets with the stay.
+        const SimState t3 = simulateTurn(t2, {Action::Switch, "", 1, false}, noop, dex);
+        CHECK(t3.us.mons[0].usedOnceMoves.empty());
+        const SimState t4 = simulateTurn(t3, {Action::Switch, "", 0, false}, noop, dex);
+        const SimState t5 = simulateTurn(t4, nr, noop, dex);
+        CHECK(t5.us.mons[0].c.boosts.atk == 1);  // fresh stay: it works again
+    }
+
+    // --- Tera rows are generated for ALL moves, status included (defensive
+    // tera alongside a utility click is a real line the old basePower>0 gate
+    // hid from the search). ---
+    {
+        SimSide side;
+        SimMon mon = makeMon(dex, "Garchomp", 80, {"earthquake", "swordsdance"});
+        mon.pendingTeraType = "Steel";
+        side.mons.push_back(mon);
+        side.teraAvailable = true;
+        const std::vector<Action> actions = legalActionsFor(side, false, dex);
+        int teraStatusRows = 0, teraRows = 0;
+        for (const auto& a : actions) {
+            if (a.kind == Action::Move && a.tera) {
+                ++teraRows;
+                if (a.moveId == "swordsdance") ++teraStatusRows;
+            }
+        }
+        CHECK(teraRows == 2);        // one tera row per move
+        CHECK(teraStatusRows == 1);  // including the status move
+    }
+
     // --- Depth-3 search completes in sane time. ---
     {
         SimState s;
