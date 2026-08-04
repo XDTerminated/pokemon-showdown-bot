@@ -82,6 +82,44 @@ int main() {
     CHECK(state.opponentConditions().reflect);
     CHECK(!state.opponentConditions().stealthRock);
 
+    // --- ourLastMoveFailed: |-immune| on THEIR mon or |-fail| on OURS flags
+    // the last click as a provable no-op; our next move/switch clears it. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-2\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Pikachu, L93|100/100\n"
+            "|switch|p2a: Foe|Great Tusk, L77|100/100\n";
+        auto feed = [&](const std::string& extra) {
+            battle::BattleState st;
+            for (const auto& msg : protocol::parseFrame(base + extra)) {
+                st.observe(msg, "ourbot");
+            }
+            return st;
+        };
+        battle::BattleState st =
+            feed("|move|p1a: Us|Volt Switch|p2a: Foe\n|-immune|p2a: Foe\n");
+        CHECK(st.ourLastMoveFailed());
+        CHECK(st.ourLastMove() == "voltswitch");
+
+        st = feed(
+            "|move|p1a: Us|Volt Switch|p2a: Foe\n|-immune|p2a: Foe\n"
+            "|move|p1a: Us|Surf|p2a: Foe\n");
+        CHECK(!st.ourLastMoveFailed());  // fresh click: no verdict yet
+
+        st = feed("|move|p1a: Us|No Retreat|p1a: Us\n|-fail|p1a: Us\n");
+        CHECK(st.ourLastMoveFailed());
+
+        st = feed(
+            "|move|p1a: Us|No Retreat|p1a: Us\n|-fail|p1a: Us\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n");
+        CHECK(!st.ourLastMoveFailed());  // switching out clears the evidence
+
+        // A successful move with no -fail/-immune must never flag.
+        st = feed("|move|p1a: Us|Surf|p2a: Foe\n|-damage|p2a: Foe|60/100\n");
+        CHECK(!st.ourLastMoveFailed());
+    }
+
     if (failures == 0) {
         std::printf("OK: all battle-state checks passed\n");
         return 0;

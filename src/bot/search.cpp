@@ -111,10 +111,22 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
     return score;
 }
 
-bool statusImmune(const SimMon& target, const std::string& st) {
-    const std::vector<std::string> types =
-        target.c.teraType.empty() ? target.c.types
-                                  : std::vector<std::string>{target.c.teraType};
+// The target's defensive typing (tera replaces the originals entirely).
+std::vector<std::string> effectiveTypes(const battle::calc::Combatant& c) {
+    return c.teraType.empty() ? c.types : std::vector<std::string>{c.teraType};
+}
+
+// `move` is the move CARRYING the status (the status move itself, or the
+// damaging move whose secondary it is): a status move that respects type
+// immunity is blanked by the type chart for its OWN type — Thunder Wave is
+// Electric and fails into Ground types, tera included (audit: T-Wave clicked
+// into a tera-Ground repeatedly).
+bool statusImmune(const SimMon& target, const data::MoveData& move,
+                  const std::string& st, const data::Dex& dex) {
+    const std::vector<std::string> types = effectiveTypes(target.c);
+    if (move.respectsTypeImmunity && dex.effectiveness(move.type, types) == 0.0) {
+        return true;
+    }
     if ((st == "psn" || st == "tox") &&
         (hasType(types, "Poison") || hasType(types, "Steel"))) {
         return true;
@@ -201,6 +213,18 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         // them at the act chance. Paralysis (0.75) keeps its effects, with
         // the heal fraction scaled below.
         if (actChance < 0.5) return false;
+        // Foe-targeted status moves are blanked outright by Good as Gold and
+        // by Soundproof (sound flag); Prankster-boosted status fails into
+        // Dark types (tera included). Self/side/field effects are unaffected.
+        if (move->targetsFoe) {
+            if (battle::calc::defenderImmuneToMove(defender.c, *move, move->type)) {
+                return false;
+            }
+            if (attacker.c.ability == "prankster" &&
+                hasType(effectiveTypes(defender.c), "Dark")) {
+                return false;
+            }
+        }
         // Once-per-stay moves fail on a repeat during the same stay (No
         // Retreat clicked 4x in one audited game: 3 -fails at v=+174).
         if (isOncePerStayMove(moveId)) {
@@ -237,7 +261,8 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         // likely). A Substitute or a successful Protect blocks it.
         if (!move->inflictsStatus.empty() && defender.c.status.empty() &&
             !defender.substitute && defenderProtectChance < 0.5 &&
-            !statusImmune(defender, move->inflictsStatus) && move->accuracyFraction() >= 0.7) {
+            !statusImmune(defender, *move, move->inflictsStatus, dex) &&
+            move->accuracyFraction() >= 0.7) {
             defender.c.status = move->inflictsStatus;
         }
         // Hazards / removal / screens / key volatiles.
@@ -342,9 +367,12 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     // High-probability secondary statuses stick in the simulation (blocked by
     // a Substitute, even one this hit just broke, and by a successful Protect;
     // the act chance discounts them like everything else the move does).
+    // est.maxDamage > 0: a move the target is outright immune to (Nuzzle into
+    // a Ground type) delivers no secondary either.
     if (!move->secondaryStatus.empty() && move->secondaryChance * actChance >= 0.5 &&
-        !hadSub && defenderProtectChance < 0.5 && defender.c.status.empty() &&
-        !statusImmune(defender, move->secondaryStatus)) {
+        est.maxDamage > 0 && !hadSub && defenderProtectChance < 0.5 &&
+        defender.c.status.empty() &&
+        !statusImmune(defender, *move, move->secondaryStatus, dex)) {
         defender.c.status = move->secondaryStatus;
     }
     // Phazing hits: Dragon Tail / Circle Throw drag the survivor out (blocked
@@ -430,14 +458,28 @@ void replaceFainted(SimSide& side, const SimSide& other, const std::string& weat
 void endOfTurn(SimSide& side, SimSide& other) {
     SimMon& m = side.mons[side.active];
     if (m.fainted()) return;
-    if (m.c.status == "brn" || m.c.status == "psn") m.c.hpPercent -= 6;
-    if (m.c.status == "tox") {
-        // Real toxic ramp: 6.25% x turns served. Switching out resets the
-        // counter, so the sim can discover switching as a cure.
-        ++m.toxCounter;
-        m.c.hpPercent -= static_cast<int>(6.25 * m.toxCounter);
+    // Magic Guard takes no residual damage at all (status, Leech Seed);
+    // Poison Heal turns its poison into 12.5%/turn RECOVERY — the audited
+    // sign error charged a tox'd Poison Heal mon residual damage instead and
+    // the sim fed it kills all game (a 6-0).
+    const bool magicGuard = m.c.ability == "magicguard";
+    const bool poisonHeal =
+        m.c.ability == "poisonheal" && (m.c.status == "psn" || m.c.status == "tox");
+    if (poisonHeal) {
+        m.c.hpPercent = std::min(100, m.c.hpPercent + 12);
+        if (m.c.status == "tox") ++m.toxCounter;  // the ramp still ticks silently
+    } else {
+        if ((m.c.status == "brn" || m.c.status == "psn") && !magicGuard) {
+            m.c.hpPercent -= 6;
+        }
+        if (m.c.status == "tox") {
+            // Real toxic ramp: 6.25% x turns served. Switching out resets the
+            // counter, so the sim can discover switching as a cure.
+            ++m.toxCounter;
+            if (!magicGuard) m.c.hpPercent -= static_cast<int>(6.25 * m.toxCounter);
+        }
     }
-    if (m.leechSeed) {
+    if (m.leechSeed && !magicGuard) {
         m.c.hpPercent -= 12;
         // The seed drain feeds the other side's active (audit: ignoring the
         // heal made Leech Seed stall look beatable by staying in).
@@ -446,6 +488,11 @@ void endOfTurn(SimSide& side, SimSide& other) {
     }
     if (m.c.item == "leftovers" || m.c.item == "blacksludge") {
         m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
+    }
+    // Speed Boost: +1 Spe at every end of turn (capped +6). The sim priced
+    // Blaziken/Yanmega-class sweepers at their base speed tier forever.
+    if (m.c.ability == "speedboost") {
+        m.c.boosts.spe = std::min(6, m.c.boosts.spe + 1);
     }
 }
 
@@ -617,11 +664,20 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     // Powder moves: Grass-types, Overcoat, and Safety Goggles are immune
     // (audit: Spored a Grass-type twice in one loss).
     if (m->isPowder) {
-        const std::vector<std::string>& tTypes =
-            target.c.teraType.empty() ? target.c.types
-                                      : std::vector<std::string>{target.c.teraType};
+        const std::vector<std::string> tTypes = effectiveTypes(target.c);
         if (hasType(tTypes, "Grass") || target.c.ability == "overcoat" ||
             target.c.item == "safetygoggles") {
+            return true;
+        }
+    }
+
+    // Foe-targeted status clicks that provably fail: Good as Gold blanks
+    // them, Soundproof blocks sound-flag ones, and a Prankster user's status
+    // moves fail into Dark types (tera included).
+    if (m->targetsFoe) {
+        if (battle::calc::defenderImmuneToMove(target.c, *m, m->type)) return true;
+        if (user.c.ability == "prankster" &&
+            hasType(effectiveTypes(target.c), "Dark")) {
             return true;
         }
     }
@@ -661,7 +717,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
         // A known Lum Berry cures anything the same turn; Chesto wakes sleep.
         if (target.c.item == "lumberry") return true;
         if (target.c.item == "chestoberry" && m->inflictsStatus == "slp") return true;
-        return !target.c.status.empty() || statusImmune(target, m->inflictsStatus);
+        return !target.c.status.empty() ||
+               statusImmune(target, *m, m->inflictsStatus, dex);
     }
     if (m->selfBoostSum > 0) {
         // Boost shelf-life vs a phazer: stacking a SECOND-plus stage into a
@@ -985,14 +1042,20 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         const double ourBest =
             bestMoveDamage(ourActive, oppActive, ourActive.moves, &s.them.cond);
         bool oppHeals = oppActive.healThreat;
+        // Drain-as-recovery: a >=2-offensive-stage attacker's drain moves
+        // sustain it at Roost pace (the +3 SpA Draining Kiss sweep).
+        const auto& obNow = oppActive.c.boosts;
+        const int oppOffNow = std::max(0, obNow.atk) + std::max(0, obNow.spa);
         for (const auto& mid : oppActive.moves) {
-            // Allowlist, not md->heals: drain moves are damage, not recovery.
+            // Allowlist, not md->heals: drain moves are damage, not recovery
+            // (unless boosted — see isDrainSustainedRecovery above).
             // SUSTAINED list: Wish lands a turn late but is Roost-pace for
             // the attrition math here. 50/turn is correct for Wish: all 11
             // randbats Wish carriers also run Protect, and a Wish+Protect
             // cycle is +50 per 2 turns with chip landing once per 2 turns —
             // the same 50%/turn break-even as Roost.
             if (isSustainedRecoveryId(mid) && mid != "painsplit") oppHeals = true;
+            if (isDrainSustainedRecovery(dex.move(mid), oppOffNow)) oppHeals = true;
         }
         const double recovery = oppHeals ? 50.0 : 6.0;  // heal move, else Leftovers pace
         // Attrition: residual damage on OUR active (poison, toxic ramp, Leech
@@ -1124,7 +1187,7 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             }
             const data::MoveData* md = dex.move(mid);
             if (md && !md->inflictsStatus.empty() && enemy.c.status.empty() &&
-                !statusImmune(enemy, md->inflictsStatus) &&
+                !statusImmune(enemy, *md, md->inflictsStatus, dex) &&
                 dex.effectiveness(md->type,
                                   enemy.c.teraType.empty()
                                       ? enemy.c.types
@@ -1223,12 +1286,18 @@ SimState simulateTurn(const SimState& s, const Action& ours, const Action& their
         SimSide& atk = turn.us ? next.us : next.them;
         SimSide& def = turn.us ? next.them : next.us;
         if (atk.mons[atk.active].fainted()) continue;  // died before moving: move cancelled
-        // Sucker Punch only works if the target chose a damaging move.
+        // Sucker Punch only works if the target chose a damaging move — and a
+        // sleeping/frozen target can't be readying an attack, so it fails
+        // there too (audit: Sucker Punch clicked into a sleeper repeatedly).
         const Action* defAct = turn.us ? &theirs : &ours;
         if (turn.action->moveId == "suckerpunch") {
             const data::MoveData* dm =
                 defAct->kind == Action::Move ? dex.move(defAct->moveId) : nullptr;
-            if (!dm || dm->category == data::MoveCategory::Status) continue;  // fails
+            const SimMon& tgt = def.mons[def.active];
+            if (!dm || dm->category == data::MoveCategory::Status ||
+                tgt.c.status == "slp" || tgt.c.status == "frz") {
+                continue;  // fails
+            }
         }
         applyMove(atk, def, turn.action->moveId, next.weather, next.terrain, dex,
                   /*defenderSwitchedIn=*/defAct->kind == Action::Switch,

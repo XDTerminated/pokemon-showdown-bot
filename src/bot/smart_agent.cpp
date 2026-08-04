@@ -358,9 +358,14 @@ double SmartAgent::sweepPenalty(const battle::ObservedPokemon& opp,
     // census — charge 0.45x the living team stake (a Cosmic Power Deoxys
     // registered zero census in a 6-0).
     bool oppHeals = false, oppPainSplit = false;
+    const int drainOffStages = std::max(0, boosts.atk) + std::max(0, boosts.spa);
     for (const auto& mid : predicted.possibleMoves) {
-        // Allowlist, not md->heals: drain moves are damage, not recovery.
-        // SUSTAINED list: Wish is Roost-pace for attrition win-cons.
+        // Allowlist, not md->heals: drain moves are damage, not recovery —
+        // EXCEPT at >=2 offensive stages, where a drain hit heals Roost-class
+        // amounts every turn (the +3 SpA Draining Kiss sweep).
+        if (search::isDrainSustainedRecovery(dex_.move(mid), drainOffStages)) {
+            oppHeals = true;
+        }
         if (!search::isSustainedRecoveryId(mid)) continue;
         if (mid == "painsplit") oppPainSplit = true;
         else oppHeals = true;
@@ -384,6 +389,72 @@ bool SmartAgent::teraFlipsDefenseFor(const battle::ObservedPokemon& opp,
             return true;
         }
     }
+    return false;
+}
+
+bool SmartAgent::teraSweepDenial(const battle::ObservedPokemon& opp,
+                                 const battle::Request& req,
+                                 const battle::BattleState& state) const {
+    if (req.teraType.empty() || !opp.active) return false;
+    // Offensive stages, same shape as the sweep census: best of Atk/SpA
+    // (Body Press promotes Def when the union carries it), +1 per 2 Spe
+    // stages (a DD sweeper is +1 Atk/+1 Spe = 2).
+    const battle::Boosts& b = state.opponentBoosts();
+    const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
+    int offStages = std::max(b.atk, b.spa);
+    if (contains(predicted.possibleMoves, "bodypress")) {
+        offStages = std::max(offStages, b.def);
+    }
+    if (b.spe > 0) offStages += std::max(1, b.spe / 2);
+    if (offStages < 2) return false;
+    // Sweep census: how many of our remaining mons does it beat (2HKO on
+    // typical damage or better)?
+    int beaten = 0;
+    for (const auto& slot : req.team) {
+        if (slot.fainted()) continue;
+        const Threat t = opponentThreat(opp, slot, state);
+        if (2.0 * t.typicalPercent >= slotHpPercent(slot)) ++beaten;
+    }
+    return beaten >= 2;
+}
+
+bool SmartAgent::teraDiscipline(const data::MoveData& md,
+                                const battle::calc::DamageEstimate& dmg,
+                                const battle::calc::DamageEstimate& teraDmg,
+                                int oppHp, bool flipsDefense, bool breaks2HKO,
+                                bool sweepDenial, bool gateBlocked) {
+    const bool damaging = md.category != data::MoveCategory::Status;
+    // Never spend tera on a move that already guarantees the KO — the extra
+    // damage is wasted and the resource is gone (audited: tera burned on
+    // gKOs that needed nothing). This outranks even sweep denial: killing
+    // the boosted sweeper IS the denial.
+    if (damaging && dmg.guaranteedKO(oppHp)) {
+        lastTeraClause_ = "alreadyKO";
+        return false;
+    }
+    // Sweep denial: defensive spend vs a boosted multi-kill sweeper —
+    // independent of the damage/2HKO thresholds, the status-move
+    // suppression, and the P(win) gate.
+    if (sweepDenial) {
+        lastTeraClause_ = "sweepDenial";
+        return true;
+    }
+    if (gateBlocked) {
+        lastTeraClause_ = "gate";
+        return false;
+    }
+    if (!damaging) {
+        lastTeraClause_ = "status";
+        return false;
+    }
+    const bool convertsKO = teraDmg.guaranteedKO(oppHp);
+    if (convertsKO || flipsDefense || breaks2HKO) {
+        lastTeraClause_ = convertsKO      ? "convertsKO"
+                          : flipsDefense  ? "flipsDefense"
+                                          : "breaks2HKO";
+        return true;
+    }
+    lastTeraClause_ = "noBenefit";
     return false;
 }
 
@@ -455,13 +526,45 @@ bool SmartAgent::unbreakableWall(const battle::ObservedPokemon& opp,
     // A wall must actually survive the hit: a 30%-HP Roost-carrier that dies
     // to one attack is not a wall, whatever its recovery says.
     if (bestChip >= opp.hpPercent()) return false;
+
+    // Observed trigger, no moveset enumeration needed: their active's HP has
+    // not net-decreased over our last 3 ATTACKING turns against this same
+    // mon — whatever sustains it (Poison Heal, drain, Regenerator cycling,
+    // an unrevealed heal), it IS out-healing us. The enumerated path below
+    // covered only 1 of 12 audited stall loops.
+    if (recentTurns_.size() >= 3) {
+        const std::string oppId = util::toId(opp.species);
+        bool observedWall = true;
+        for (size_t i = recentTurns_.size() - 3; i < recentTurns_.size(); ++i) {
+            const TurnRecord& r = recentTurns_[i];
+            const data::MoveData* md = r.move.empty() ? nullptr : dex_.move(r.move);
+            if (!md || md->category == data::MoveCategory::Status ||
+                r.oppSpecies != oppId) {
+                observedWall = false;
+                break;
+            }
+        }
+        if (observedWall &&
+            recentTurns_.back().oppHp >=
+                recentTurns_[recentTurns_.size() - 3].oppHp) {
+            return true;
+        }
+    }
+
     const battle::PredictedSet p = battle::predictSet(opp, dex_);
     // True recovery only (allowlist): md->heals also flags drain moves and
     // sacrifice heals, which misclassified 45 species as walls. SUSTAINED
     // list: a Wish wall out-heals chip exactly like a Roost wall, one turn
     // offset (Alomomola/Umbreon-class walls were priced at Leftovers pace).
+    // Drain moves DO count once the threat carries >=2 offensive stages —
+    // a boosted Draining Kiss heals Roost-class amounts every turn.
+    const battle::Boosts wallBoosts =
+        opp.active ? state.opponentBoosts() : battle::Boosts{};
+    const int wallOffStages =
+        std::max(0, wallBoosts.atk) + std::max(0, wallBoosts.spa);
     bool heal = false, painSplit = false;
     for (const auto& mid : p.possibleMoves) {
+        if (search::isDrainSustainedRecovery(dex_.move(mid), wallOffStages)) heal = true;
         if (!search::isSustainedRecoveryId(mid)) continue;
         if (mid == "painsplit") painSplit = true;
         else heal = true;
@@ -975,6 +1078,25 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
     }
 
+    // Failed-move evidence: our last click produced |-fail| or |-immune| —
+    // instant no-progress evidence (no 3-turn wait), and the SECOND fail of
+    // the same row drops it for the rest of the battle. Sucker Punch is
+    // tracked per target species: its fails are conditional (status click,
+    // sleeping target), so a new target starts clean — but two fails vs the
+    // SAME target veto it there (audit request).
+    if (state.ourLastMoveFailed() && !state.ourLastMove().empty()) {
+        const std::string failKey =
+            state.ourLastMove() == "suckerpunch"
+                ? "suckerpunch|" + util::toId(opp->species)
+                : state.ourLastMove();
+        if (state.turn() != lastFailCountedTurn_) {
+            lastFailCountedTurn_ = state.turn();
+            ++moveFailCounts_[failKey];
+        }
+        noProgress = true;  // the click provably did nothing
+        if (moveFailCounts_[failKey] >= 2) stuckMove = state.ourLastMove();
+    }
+
     // Evaluate all usable moves (pessimistic over their hidden ability/item).
     const battle::SideConditions oppCond = state.opponentConditions();
     std::vector<MoveEval> evals;
@@ -1004,6 +1126,17 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // Retreat / Belly Drum / Fillet Away / Clangorous Soul).
         if (search::isOncePerStayMove(option.id) && usedOnceThisStay_.count(option.id)) {
             continue;
+        }
+        // Evidence-driven drop: this row -failed/-immuned twice (Sucker Punch:
+        // twice vs THIS target). The evals-empty fallback below re-admits
+        // everything if this vetoes the whole set.
+        {
+            const std::string failKey =
+                option.id == "suckerpunch"
+                    ? "suckerpunch|" + util::toId(opp->species)
+                    : option.id;
+            const auto fit = moveFailCounts_.find(failKey);
+            if (fit != moveFailCounts_.end() && fit->second >= 2) continue;
         }
         const data::MoveData* m = dex_.move(option.id);
         if (!m) continue;
@@ -1165,32 +1298,21 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         teraBreaks2HKO = 2.0 * incNow >= ourHp && 3.0 * incTera < ourHp;
     }
 
+    // Sweep denial (clause "sweepDenial"): their active is >=2 offensive
+    // stages up AND the census says it beats >=2 of our remaining mons — a
+    // defensive tera is allowed independent of every other threshold.
+    const bool sweepDenial = teraAvailable && teraSweepDenial(*opp, req, state);
+
     auto withTera = [&](const MoveEval& e) {
         std::string choice = "move " + std::to_string(e.index + 1);
         if (!teraAvailable) return choice;
-        if (e.data->category == data::MoveCategory::Status) {
-            lastTeraClause_ = "status";
-            return choice;
-        }
-        // Never spend tera on a move that already guarantees the KO — the
-        // extra damage is wasted and the resource is gone (audited: tera
-        // burned on gKOs that needed nothing).
-        if (e.damage.guaranteedKO(oppHp)) {
-            lastTeraClause_ = "alreadyKO";
-            return choice;
-        }
         Combatant teraUs = us;
         teraUs.teraType = req.teraType;
         const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
-        const bool killsOnlyWithTera = teraDmg.guaranteedKO(oppHp);
-        if (killsOnlyWithTera || teraFlipsDefense || teraBreaks2HKO) {
+        if (teraDiscipline(*e.data, e.damage, teraDmg, oppHp, teraFlipsDefense,
+                           teraBreaks2HKO, sweepDenial, /*gateBlocked=*/false)) {
             lastTeraProposed_ = true;
-            lastTeraClause_ = killsOnlyWithTera ? "convertsKO"
-                              : teraFlipsDefense ? "flipsDefense"
-                                                 : "breaks2HKO";
             choice += " terastallize";
-        } else {
-            lastTeraClause_ = "noBenefit";
         }
         return choice;
     };
@@ -1629,13 +1751,23 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // From the possible-move UNION: survives world sampling replacing m.moves
         // with a concrete 4-move set (evaluate() fears Def stages either way).
         m.bodyPressThreat = contains(p.possibleMoves, "bodypress");
+        // Drain-as-recovery: their ACTIVE's live boosts make union drain
+        // moves Roost-pace recovery (the evaluator re-checks concrete sets
+        // per sim state; this flag covers worlds that sample the drain out).
+        const battle::Boosts liveBoosts =
+            mon.active ? state.opponentBoosts() : battle::Boosts{};
+        const int liveOffStages =
+            std::max(0, liveBoosts.atk) + std::max(0, liveBoosts.spa);
         for (const auto& mid : p.possibleMoves) {
             if (search::isPhazeMove(mid)) m.phazeThreat = true;  // boost stacking stays vetoed
             if (mid == "painsplit") m.painSplitThreat = true;  // race term's 25-pt proxy
             // No-progress term sees union recovery — allowlist (sustained:
             // Wish counts), not md->heals (drain moves are damage, not
-            // recovery).
+            // recovery) — plus drain moves once the user is >=2 stages up.
             if (search::isSustainedRecoveryId(mid) && mid != "painsplit") {
+                m.healThreat = true;
+            }
+            if (search::isDrainSustainedRecovery(dex_.move(mid), liveOffStages)) {
                 m.healThreat = true;
             }
             const data::MoveData* md = dex_.move(mid);
@@ -1800,48 +1932,28 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         fallbackReason = "root move not usable";
         for (const auto& e : evals) {
             if (e.option->id == best.action.moveId) {
-                // The search decides tera, but with discipline gates on top:
-                // never burn it when the calibrated P(win) at this decision
-                // says the game is nearly lost (< 0.10 — the fitted win_prob
-                // replaces the raw delta < -60 proxy), and not before any
-                // opponent mon has been revealed — unless we're the last mon.
-                bool tera = best.action.tera && teraAvailable;
+                // The search decides tera, then the unified discipline chain
+                // (teraDiscipline) rules on the spend: alreadyKO > sweep
+                // denial (bypasses gate/status/thresholds) > the calibrated
+                // P(win) gate (< 0.10 = nearly lost, or nothing revealed) >
+                // status > convertsKO/flipsDefense/breaks2HKO > noBenefit.
+                // Each decision records WHICH clause decided it for the log.
+                // Sweep denial also FORCES the proposal onto a move row the
+                // search left un-tera'd: the audited games with a 4+-kill
+                // sweeper ended with tera unspent because no row proposed it.
+                bool tera = (best.action.tera || sweepDenial) && teraAvailable;
                 if (tera) lastTeraProposed_ = true;
-                if (tera && teraGateBlocks(contextPWin(req, state, best.value),
-                                           state.opponentTeam().size(), lastMon)) {
-                    tera = false;
-                    lastTeraClause_ = "gate";
-                }
-                // Tera discipline (mirrors withTera): damaging move that
-                // converts a non-KO into a KO or flips a union SE hit —
-                // and never on a move that already KOs without it. Each
-                // decision records WHICH clause decided the spend/suppression
-                // so the gates can be audited from the decision log.
                 if (tera) {
-                    if (e.data->category == data::MoveCategory::Status) {
-                        tera = false;
-                        lastTeraClause_ = "status";
-                    } else if (e.damage.guaranteedKO(oppHp)) {
-                        tera = false;
-                        lastTeraClause_ = "alreadyKO";
-                    } else {
-                        Combatant teraUs = us;
-                        teraUs.teraType = req.teraType;
-                        const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
-                        const bool convertsKO = teraDmg.guaranteedKO(oppHp);
-                        // Defensive spend allowed too: an incoming 2HKO
-                        // converted into a 3HKO+ justifies the resource.
-                        if (convertsKO) {
-                            lastTeraClause_ = "convertsKO";
-                        } else if (teraFlipsDefense) {
-                            lastTeraClause_ = "flipsDefense";
-                        } else if (teraBreaks2HKO) {
-                            lastTeraClause_ = "breaks2HKO";
-                        } else {
-                            tera = false;
-                            lastTeraClause_ = "noBenefit";
-                        }
-                    }
+                    const bool gateBlocked =
+                        teraGateBlocks(contextPWin(req, state, best.value),
+                                       state.opponentTeam().size(), lastMon);
+                    Combatant teraUs = us;
+                    teraUs.teraType = req.teraType;
+                    const DamageEstimate teraDmg =
+                        ourDamage(teraUs, *opp, state, *e.data);
+                    tera = teraDiscipline(*e.data, e.damage, teraDmg, oppHp,
+                                          teraFlipsDefense, teraBreaks2HKO,
+                                          sweepDenial, gateBlocked);
                 }
                 std::string choice = "move " + std::to_string(e.index + 1);
                 if (tera) choice += " terastallize";

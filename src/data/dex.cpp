@@ -93,6 +93,24 @@ Dex Dex::load(const std::string& dataDir) {
             m.isSlicing = f.contains("slicing");
             m.isPulse = f.contains("pulse");
             m.isPowder = f.contains("powder");
+            m.isBullet = f.contains("bullet");
+            m.isSound = f.contains("sound");
+        }
+        // Foe-targeting: single-target and spread moves aimed at the other
+        // side (Good as Gold / Prankster-vs-Dark checks); "self"/"allySide"/
+        // "foeSide" (hazards) and field moves are not blocked by those.
+        {
+            const std::string tgt = entry.value("target", "normal");
+            m.targetsFoe = tgt == "normal" || tgt == "adjacentFoe" ||
+                           tgt == "allAdjacent" || tgt == "allAdjacentFoes" ||
+                           tgt == "any" || tgt == "randomNormal" || tgt == "scripted";
+        }
+        // Status moves ignore type immunity UNLESS the data says otherwise
+        // (Thunder Wave ships "ignoreImmunity": false).
+        if (m.category == MoveCategory::Status && entry.contains("ignoreImmunity") &&
+            entry["ignoreImmunity"].is_boolean() &&
+            !entry["ignoreImmunity"].get<bool>()) {
+            m.respectsTypeImmunity = true;
         }
         // Self stat changes: status moves with target "self" (Swords Dance)
         // carry top-level boosts; damaging moves carry them under "self"

@@ -48,6 +48,13 @@ struct MoveData {
     bool makesContact = false;    // Rocky Helmet / Rough Skin punishment
     bool isBite = false, isPunch = false, isSlicing = false, isPulse = false;
     bool isPowder = false;        // flags.powder: blocked by Grass / Overcoat / Goggles
+    bool isBullet = false;        // flags.bullet: blocked by Bulletproof
+    bool isSound = false;         // flags.sound: blocked by Soundproof
+    bool targetsFoe = false;      // targets an opposing mon (not self/side/field)
+    // Status move that RESPECTS type immunity ("ignoreImmunity": false —
+    // Thunder Wave is Electric and can't touch Ground types). Status moves
+    // otherwise ignore the type chart (Glare paralyzes Ghosts).
+    bool respectsTypeImmunity = false;
     bool hasSecondaryEffect() const {
         return secondaryChance > 0 || flinchChance > 0 || targetDropChance > 0;
     }

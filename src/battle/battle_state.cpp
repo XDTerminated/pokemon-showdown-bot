@@ -138,8 +138,17 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
     }
 
     if (!isOpponent(args[0])) {
-        if (msg.type == "move" && args.size() > 1) ourLastMove_ = util::toId(args[1]);
-        if (msg.type == "switch" || msg.type == "drag") ourLastMove_.clear();
+        if (msg.type == "move" && args.size() > 1) {
+            ourLastMove_ = util::toId(args[1]);
+            ourLastMoveFailed_ = false;  // fresh click: no verdict yet
+        }
+        // |-fail|p1a: Us[|...]: our own action fizzled (once-per-stay repeat,
+        // Sucker Punch into no attack, blocked status...).
+        if (msg.type == "-fail") ourLastMoveFailed_ = true;
+        if (msg.type == "switch" || msg.type == "drag") {
+            ourLastMove_.clear();
+            ourLastMoveFailed_ = false;
+        }
         return;
     }
 
@@ -181,6 +190,8 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
                 mon->ability = util::toId(args[1].substr(kPrefix.size()));
             }
         }
+        // Immunity on THEIR mon means OUR click was blanked.
+        ourLastMoveFailed_ = true;
     } else if (msg.type == "-ability") {
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
             mon->ability = util::toId(args[1]);

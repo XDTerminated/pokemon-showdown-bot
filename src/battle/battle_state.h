@@ -75,6 +75,10 @@ public:
     int ourActiveTurnsOnField() const { return ourTurnsOnField_; }
     // Our own last used move id (consecutive Protect/Wish fail otherwise).
     const std::string& ourLastMove() const { return ourLastMove_; }
+    // ourLastMove() produced |-fail| (on our mon) or |-immune| (on theirs):
+    // the click provably did nothing — instant no-progress evidence for the
+    // agent, cleared by our next move/switch.
+    bool ourLastMoveFailed() const { return ourLastMoveFailed_; }
     bool ourSubstitute() const { return ourSubstitute_; }
     bool ourLeechSeed() const { return ourLeechSeed_; }
     bool ourConfused() const { return ourConfused_; }
@@ -107,6 +111,7 @@ private:
     int ourTurnsOnField_ = 0;
     int turn_ = 0;
     std::string ourLastMove_;
+    bool ourLastMoveFailed_ = false;
 };
 
 }  // namespace battle

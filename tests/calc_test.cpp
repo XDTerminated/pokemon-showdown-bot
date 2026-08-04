@@ -525,6 +525,44 @@ int main(int argc, char** argv) {
     fast.boosts.spe = 0;
     CHECK(battle::calc::effectiveSpeed(fast, true) == 418);  // tailwind
 
+    // --- Ability immunities: Earth Eater (Ground), Bulletproof (ballistic
+    // flag), Soundproof (sound flag), Good as Gold (foe-targeted STATUS only
+    // — damaging moves still connect). Mutation controls flip the ability
+    // off or use a non-flagged move and expect damage. ---
+    {
+        Combatant chomp = makeMon(dex, "Garchomp", 80);
+        Combatant tran = makeMon(dex, "Heatran", 80);
+        const data::MoveData* eq = dex.move("earthquake");
+        tran.ability = "eartheater";
+        CHECK(battle::calc::estimateDamage(chomp, tran, *eq, dex).maxDamage == 0);
+        tran.ability = "";
+        CHECK(battle::calc::estimateDamage(chomp, tran, *eq, dex).maxDamage > 0);
+
+        Combatant gren = makeMon(dex, "Greninja", 80);
+        const data::MoveData* shadowball = dex.move("shadowball");
+        const data::MoveData* icebeam = dex.move("icebeam");
+        const data::MoveData* hypervoice = dex.move("hypervoice");
+        CHECK(shadowball && shadowball->isBullet && !shadowball->isSound);
+        CHECK(hypervoice && hypervoice->isSound && !hypervoice->isBullet);
+
+        tran.ability = "bulletproof";
+        CHECK(battle::calc::estimateDamage(gren, tran, *shadowball, dex).maxDamage == 0);
+        CHECK(battle::calc::estimateDamage(gren, tran, *icebeam, dex).maxDamage > 0);
+
+        tran.ability = "soundproof";
+        CHECK(battle::calc::estimateDamage(gren, tran, *hypervoice, dex).maxDamage == 0);
+        CHECK(battle::calc::estimateDamage(gren, tran, *shadowball, dex).maxDamage > 0);
+
+        tran.ability = "goodasgold";
+        // Damaging moves are NOT blocked...
+        CHECK(battle::calc::estimateDamage(gren, tran, *shadowball, dex).maxDamage > 0);
+        // ...foe-targeted status moves are; side-targeted hazards are not.
+        CHECK(battle::calc::defenderImmuneToMove(tran, *dex.move("thunderwave"),
+                                                 "Electric"));
+        CHECK(!battle::calc::defenderImmuneToMove(tran, *dex.move("stealthrock"),
+                                                  "Rock"));
+    }
+
     if (failures == 0) {
         std::printf("OK: all damage-calc vectors passed\n");
         return 0;

@@ -108,6 +108,46 @@ public:
                              const std::vector<std::string>& ourTypes,
                              const std::string& teraType) const;
 
+    // Tera sweep-denial (public for tests): the opponent's ACTIVE carries >=2
+    // offensive boost stages AND the sweep census says it beats (2HKOs on
+    // typical damage) at least 2 of our remaining mons. A defensive tera
+    // spend is then allowed INDEPENDENT of the damage/2HKO clauses and the
+    // P(win) gate — 3 of 4 audited games against a 4+-kill sweeper ended
+    // with our tera unspent. Logged as clause "sweepDenial".
+    bool teraSweepDenial(const battle::ObservedPokemon& opp, const battle::Request& req,
+                         const battle::BattleState& state) const;
+
+    // The tera discipline clause chain, unified for the search path and the
+    // fallback path (public for tests): decides whether a proposed tera is
+    // actually spent and records lastTeraClause_. `dmg`/`teraDmg` are the
+    // chosen move's damage without/with tera; `gateBlocked` is
+    // teraGateBlocks(...) at the current context (false on the fallback
+    // path, which has no gate). Precedence: alreadyKO (never burn tera on a
+    // move that KOs without it) > sweepDenial (which bypasses the gate, the
+    // status-move suppression, and the benefit thresholds) > gate > status >
+    // convertsKO/flipsDefense/breaks2HKO > noBenefit.
+    bool teraDiscipline(const data::MoveData& md,
+                        const battle::calc::DamageEstimate& dmg,
+                        const battle::calc::DamageEstimate& teraDmg, int oppHp,
+                        bool flipsDefense, bool breaks2HKO, bool sweepDenial,
+                        bool gateBlocked);
+
+    // Breakability gate for the sack branches (public for tests): best
+    // expected chip per turn from ANY living mon vs `opp` minus its per-turn
+    // recovery (50 for a union SUSTAINED recovery move incl. Wish — and incl.
+    // drain moves once the threat carries >=2 offensive stages — +25 Pain
+    // Split proxy, +6 Leftovers-class item) is <= 0, OR the OBSERVED trigger
+    // fires: their active's HP has not net-decreased over our last 3
+    // attacking turns (covers Poison Heal / drain / Regenerator loops the
+    // moveset enumeration can't see — it caught 1 of 12 audited stall
+    // loops). The threat is an unbreakable wall: every sack into it is pure
+    // donation. pickSwitch() holds outright with the best survival-margin
+    // candidate; choose()'s all-doomed branch skips the scored sack, vetoes
+    // all but the best-surviving row(s), and keeps those vetoes through the
+    // no-progress veto-clear.
+    bool unbreakableWall(const battle::ObservedPokemon& opp, const battle::Request& req,
+                         const battle::BattleState& state) const;
+
 private:
     struct MoveEval {
         size_t index = 0;
@@ -165,18 +205,6 @@ private:
     // old raw sweepPenalty > 80 trigger for the sack/withdraw branches.
     bool sweepCostsPWin(const battle::ObservedPokemon& opp, const battle::Request& req,
                         const battle::BattleState& state, double v) const;
-    // Breakability gate for the sack branches: best expected chip per turn
-    // from ANY living mon vs `opp` minus its per-turn recovery (50 for a
-    // union SUSTAINED recovery move incl. Wish, +25 Pain Split proxy, +6
-    // Leftovers-class item) is <= 0 — the threat is an unbreakable wall and
-    // every sack into it is pure donation (a 3v1 0.92-pwin game fed 4 mons
-    // into a 0%/6%/19% Pain Split wall). pickSwitch() holds outright with
-    // the best survival-margin candidate; choose()'s all-doomed branch skips
-    // the scored sack, vetoes all but the best-surviving row(s), and keeps
-    // those vetoes through the no-progress veto-clear.
-    bool unbreakableWall(const battle::ObservedPokemon& opp, const battle::Request& req,
-                         const battle::BattleState& state) const;
-
     const data::Dex& dex_;
     std::mt19937 rng_;
     int searchDepth_;
@@ -211,6 +239,13 @@ private:
     // Once-per-stay moves (No Retreat class) our active has already used this
     // stay, tracked from ourLastMove(); cleared on every fresh switch-in.
     std::set<std::string> usedOnceThisStay_;
+    // Failed-move evidence (|-fail|/|-immune| on our own clicks, observed via
+    // BattleState::ourLastMoveFailed): one fail is instant no-progress
+    // evidence; the SECOND permanently drops the row for this battle. Keyed
+    // by move id — except Sucker Punch, keyed "suckerpunch|<species>": its
+    // fails are conditional on the target, so a new target starts clean.
+    std::map<std::string, int> moveFailCounts_;
+    int lastFailCountedTurn_ = -1;  // one count per battle turn
     // Sack memory: bench feeds already made against each enemy mon (species
     // id). After ONE sack vs the same mon, the next candidate must earn the
     // feed (chip >= 15% or outspeed-and-threaten) or the best revenge

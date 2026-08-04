@@ -974,6 +974,164 @@ int main(int argc, char** argv) {
         CHECK(ms < 8000);
     }
 
+    // --- Poison Heal GAINS 12.5%/turn under tox/psn (audited sign error: the
+    // sim charged residual damage instead and fed a Gliscor kills all game);
+    // Magic Guard takes no residual at all. ---
+    {
+        SimState s;
+        SimMon glis = makeMon(dex, "Gliscor", 76, {"earthquake"});
+        glis.c.ability = "poisonheal";
+        glis.c.status = "tox";
+        glis.c.hpPercent = 50;
+        s.us.mons.push_back(glis);
+        SimMon foe = makeMon(dex, "Blissey", 80, {"seismictoss"});
+        foe.c.hpPercent = 90;
+        s.them.mons.push_back(foe);
+        const Action noop{Action::Move, "", 0, false};
+        SimState after = simulateTurn(s, noop, noop, dex);
+        CHECK(after.us.mons[0].c.hpPercent == 62);  // +12, never -6
+
+        s.us.mons[0].c.status = "psn";
+        after = simulateTurn(s, noop, noop, dex);
+        CHECK(after.us.mons[0].c.hpPercent == 62);  // plain poison heals too
+
+        s.us.mons[0].c.status = "tox";
+        s.us.mons[0].c.ability = "";  // mutation control: the tox ramp bites
+        after = simulateTurn(s, noop, noop, dex);
+        CHECK(after.us.mons[0].c.hpPercent == 44);
+
+        s.us.mons[0].c.ability = "magicguard";  // no residual, no seed drain
+        s.us.mons[0].leechSeed = true;
+        after = simulateTurn(s, noop, noop, dex);
+        CHECK(after.us.mons[0].c.hpPercent == 50);
+        CHECK(after.them.mons[0].c.hpPercent == 90);  // seeder got no heal
+    }
+
+    // --- Speed Boost: +1 Spe each end of turn, capped at +6. ---
+    {
+        SimState s;
+        SimMon blaz = makeMon(dex, "Blaziken", 76, {"flareblitz"});
+        blaz.c.ability = "speedboost";
+        s.us.mons.push_back(blaz);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        const Action noop{Action::Move, "", 0, false};
+        SimState after = simulateTurn(s, noop, noop, dex);
+        CHECK(after.us.mons[0].c.boosts.spe == 1);
+        after = simulateTurn(after, noop, noop, dex);
+        CHECK(after.us.mons[0].c.boosts.spe == 2);
+        s.us.mons[0].c.boosts.spe = 6;
+        after = simulateTurn(s, noop, noop, dex);
+        CHECK(after.us.mons[0].c.boosts.spe == 6);  // capped
+    }
+
+    // --- Sucker Punch fails when the target is asleep/frozen (it can't be
+    // readying an attack), even if its queued row is a damaging move. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Kingambit", 76, {"suckerpunch"}));
+        SimMon foe = makeMon(dex, "Volcarona", 77, {"flamethrower"});
+        foe.c.status = "slp";
+        s.them.mons.push_back(foe);
+        const Action sucker{Action::Move, "suckerpunch", 0, false};
+        const Action flame{Action::Move, "flamethrower", 0, false};
+        SimState after = simulateTurn(s, sucker, flame, dex);
+        CHECK(after.them.mons[0].c.hpPercent == 100);  // failed vs the sleeper
+
+        s.them.mons[0].c.status = "frz";
+        after = simulateTurn(s, sucker, flame, dex);
+        CHECK(after.them.mons[0].c.hpPercent == 100);  // failed vs the frozen mon
+
+        s.them.mons[0].c.status = "";  // mutation control: works vs an awake attacker
+        after = simulateTurn(s, sucker, flame, dex);
+        CHECK(after.them.mons[0].c.hpPercent < 100);
+    }
+
+    // --- Thunder Wave respects the type chart for its OWN type: a (tera-)
+    // Ground target can't be hit — the status must not land in the sim and
+    // the row must be vetoed as a provable no-op. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"thunderwave", "seismictoss"}));
+        SimMon foe = makeMon(dex, "Azumarill", 82, {"playrough"});
+        foe.c.teraType = "Ground";
+        s.them.mons.push_back(foe);
+        const Action twave{Action::Move, "thunderwave", 0, false};
+        const Action noop{Action::Move, "", 0, false};
+        SimState after = simulateTurn(s, twave, noop, dex);
+        CHECK(after.them.mons[0].c.status.empty());
+
+        std::vector<Action> acts = legalActionsFor(s.us, false, dex);
+        filterUselessMoves(acts, s, true, dex);
+        bool hasTWave = false;
+        for (const auto& a : acts) hasTWave = hasTWave || a.moveId == "thunderwave";
+        CHECK(!hasTWave);
+
+        s.them.mons[0].c.teraType.clear();  // mutation control: no tera -> lands
+        after = simulateTurn(s, twave, noop, dex);
+        CHECK(after.them.mons[0].c.status == "par");
+        acts = legalActionsFor(s.us, false, dex);
+        filterUselessMoves(acts, s, true, dex);
+        hasTWave = false;
+        for (const auto& a : acts) hasTWave = hasTWave || a.moveId == "thunderwave";
+        CHECK(hasTWave);
+    }
+
+    // --- Prankster status moves fail into Dark types; Good as Gold blanks
+    // every foe-targeted status move: sim no-op + row vetoed. ---
+    {
+        SimState s;
+        SimMon pr = makeMon(dex, "Grafaiai", 85, {"thunderwave", "gunkshot"});
+        pr.c.ability = "prankster";
+        s.us.mons.push_back(pr);
+        s.them.mons.push_back(makeMon(dex, "Umbreon", 84, {"foulplay"}));
+        const Action twave{Action::Move, "thunderwave", 0, false};
+        const Action noop{Action::Move, "", 0, false};
+        SimState after = simulateTurn(s, twave, noop, dex);
+        CHECK(after.them.mons[0].c.status.empty());
+        std::vector<Action> acts = legalActionsFor(s.us, false, dex);
+        filterUselessMoves(acts, s, true, dex);
+        bool hasTWave = false;
+        for (const auto& a : acts) hasTWave = hasTWave || a.moveId == "thunderwave";
+        CHECK(!hasTWave);
+
+        s.us.mons[0].c.ability = "";  // mutation control: no Prankster -> lands
+        after = simulateTurn(s, twave, noop, dex);
+        CHECK(after.them.mons[0].c.status == "par");
+    }
+    {
+        SimState s;
+        // Ice Beam as the companion row: Seismic Toss would be Ghost-immune
+        // into Gholdengo, empty the kept list, and disable the filter.
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"thunderwave", "icebeam"}));
+        SimMon gold = makeMon(dex, "Gholdengo", 78, {"makeitrain"});
+        gold.c.ability = "goodasgold";
+        s.them.mons.push_back(gold);
+        const Action twave{Action::Move, "thunderwave", 0, false};
+        const Action noop{Action::Move, "", 0, false};
+        SimState after = simulateTurn(s, twave, noop, dex);
+        CHECK(after.them.mons[0].c.status.empty());
+        std::vector<Action> acts = legalActionsFor(s.us, false, dex);
+        filterUselessMoves(acts, s, true, dex);
+        bool hasTWave = false;
+        for (const auto& a : acts) hasTWave = hasTWave || a.moveId == "thunderwave";
+        CHECK(!hasTWave);
+
+        s.them.mons[0].c.ability = "";  // mutation control
+        after = simulateTurn(s, twave, noop, dex);
+        CHECK(after.them.mons[0].c.status == "par");
+    }
+
+    // --- Drain moves count as sustained recovery only at >=2 offensive
+    // stages (the +3 SpA Draining Kiss sweep); never below, never for
+    // non-drain moves. ---
+    {
+        CHECK(isDrainSustainedRecovery(dex.move("drainingkiss"), 2));
+        CHECK(isDrainSustainedRecovery(dex.move("gigadrain"), 3));
+        CHECK(!isDrainSustainedRecovery(dex.move("drainingkiss"), 1));
+        CHECK(!isDrainSustainedRecovery(dex.move("tackle"), 6));
+        CHECK(!isDrainSustainedRecovery(nullptr, 6));
+    }
+
     if (failures == 0) {
         std::printf("OK: all search checks passed\n");
         return 0;

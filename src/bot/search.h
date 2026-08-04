@@ -50,6 +50,16 @@ inline bool isSustainedRecoveryId(const std::string& id) {
     return id == "wish" || isImmediateRecoveryId(id);
 }
 
+// Drain moves become sustained recovery once their user is meaningfully
+// boosted: at >=2 offensive stages a STAB drain hit heals Roost-class amounts
+// every single turn while also dealing damage (audit: a +3 SpA Draining Kiss
+// Eviolite Misdreavus swept 5 mons from pwin 0.90 because every recovery bar
+// priced it at Leftovers pace). Below 2 stages drain stays what the allowlists
+// say it is: damage, not recovery. offensiveStages = positive Atk + SpA stages.
+inline bool isDrainSustainedRecovery(const data::MoveData* md, int offensiveStages) {
+    return md != nullptr && md->drainFraction > 0 && offensiveStages >= 2;
+}
+
 // One Pokémon inside the simulated battle.
 struct SimMon {
     battle::calc::Combatant c;       // stats/types/tera/status/hp/boosts/ability/item

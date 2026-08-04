@@ -82,4 +82,12 @@ double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& we
 double effectivenessVs(const std::string& moveType, const Combatant& defender,
                        const data::Dex& dex);
 
+// Defender ability/item grants full immunity to this move: type absorbers
+// (Levitate/Earth Eater/Volt Absorb...), Bulletproof (ballistic flag),
+// Soundproof (sound flag), and Good as Gold (foe-targeted status moves).
+// estimateDamage consults it for damaging moves; the sim's status-move path
+// must call it directly (estimateDamage returns early on Status category).
+bool defenderImmuneToMove(const Combatant& defender, const data::MoveData& move,
+                          const std::string& moveType);
+
 }  // namespace battle::calc

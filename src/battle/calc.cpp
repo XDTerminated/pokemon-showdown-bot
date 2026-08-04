@@ -147,11 +147,18 @@ std::string resolveMoveType(const data::MoveData& move, const Combatant& attacke
     return move.type;
 }
 
-// Defender ability/item grants full immunity to this move type.
-bool defenderImmune(const Combatant& defender, const std::string& moveType) {
+}  // namespace
+
+// Defender ability/item grants full immunity to this move. Type absorbers
+// (heal/boost instead of damage — Earth Eater included), flag-based blockers
+// (Bulletproof vs ballistic, Soundproof vs sound), and Good as Gold, which
+// blanks every STATUS move aimed at the holder. Public: estimateDamage covers
+// the damaging cases, but the sim's status-move path must consult this too.
+bool defenderImmuneToMove(const Combatant& defender, const data::MoveData& move,
+                          const std::string& moveType) {
     const std::string& a = defender.ability;
     if (moveType == "Ground" &&
-        (a == "levitate" || defender.item == "airballoon")) {
+        (a == "levitate" || a == "eartheater" || defender.item == "airballoon")) {
         return true;
     }
     if (moveType == "Fire" && (a == "flashfire" || a == "wellbakedbody")) return true;
@@ -164,10 +171,14 @@ bool defenderImmune(const Combatant& defender, const std::string& moveType) {
         return true;
     }
     if (moveType == "Grass" && a == "sapsipper") return true;
+    if (a == "bulletproof" && move.isBullet) return true;
+    if (a == "soundproof" && move.isSound) return true;
+    if (a == "goodasgold" && move.category == data::MoveCategory::Status &&
+        move.targetsFoe) {
+        return true;
+    }
     return false;
 }
-
-}  // namespace
 
 bool weatherNegated(const Combatant& a, const Combatant& b) {
     const auto negates = [](const std::string& ab) {
@@ -198,7 +209,7 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     const std::string moveType = resolveMoveType(move, attacker, weather);
     const int steps = typeModSteps(moveType, defender, dex);
     if (steps == kImmune) return out;
-    if (defenderImmune(defender, moveType)) return out;
+    if (defenderImmuneToMove(defender, move, moveType)) return out;
     if (defender.ability == "wonderguard" && steps <= 0) return out;
     // Psychic Terrain blocks priority moves against grounded targets.
     if (move.priority > 0 && ctx.terrain == "psychicterrain" && isGroundedMon(defender)) {

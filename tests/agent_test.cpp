@@ -1164,6 +1164,220 @@ int main(int argc, char** argv) {
         fs::remove(logPath, ec);
     }
 
+    // --- Failed-move evidence: a row that produced |-fail|/|-immune| twice is
+    // dropped for the rest of the battle. Mutation control: a fresh agent
+    // seeing only ONE counted fail may still click the row. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-20\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Rotom-Heat, L84|100/100\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100\n"
+            "|turn|1\n";
+        const std::string fail1 =
+            "|move|p1a: Us|Will-O-Wisp|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n";
+        const std::string fail2 =
+            "|move|p1a: Us|Will-O-Wisp|p2a: Foe\n|-fail|p1a: Us\n|turn|3\n";
+        battle::Request req;
+        req.moves.push_back({"willowisp", "Will-O-Wisp", 16, false});
+        req.moves.push_back({"splash", "Splash", 16, false});
+        req.team.push_back(
+            makeSlot(dex, "Rotom-Heat", 84, {"willowisp", "splash"}, 100, true));
+
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, makeState(base + fail1));  // fail #1 counted
+        for (int i = 0; i < 5; ++i) {                // fail #2: row dropped now
+            CHECK(agent.choose(req, makeState(base + fail1 + fail2)) == "move 2");
+        }
+        // (Mutation coverage: with the >=2 drop disabled, the checks above
+        // fail — a one-fail "still allowed" control is deliberately absent
+        // because maximin ties between Will-O-Wisp and Splash randomize.)
+    }
+
+    // --- Sucker Punch: two -fails vs the SAME target veto it there; a new
+    // target starts with a clean slate. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-21\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Kingambit, L76|100/100\n"
+            "|switch|p2a: Foe|Slowking, L82|100/100\n"
+            "|turn|1\n";
+        const std::string fail1 =
+            "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n";
+        const std::string fail2 =
+            "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|3\n";
+        battle::Request req;
+        req.moves.push_back({"suckerpunch", "Sucker Punch", 8, false});
+        req.moves.push_back({"splash", "Splash", 16, false});
+        req.team.push_back(
+            makeSlot(dex, "Kingambit", 76, {"suckerpunch", "splash"}, 100, true));
+
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, makeState(base + fail1));
+        for (int i = 0; i < 5; ++i) {
+            CHECK(agent.choose(req, makeState(base + fail1 + fail2)) == "move 2");
+        }
+        // New target: the per-target key starts clean, the row is usable again.
+        const battle::BattleState fresh = makeState(
+            base + fail1 + fail2 +
+            "|switch|p2a: Other|Hydreigon, L79|100/100\n|turn|4\n");
+        bool pickedSucker = false;
+        for (int i = 0; i < 5; ++i) {
+            pickedSucker = pickedSucker || agent.choose(req, fresh) == "move 1";
+        }
+        CHECK(pickedSucker);
+    }
+
+    // --- Observed unbreakable-wall trigger: their active's HP not net-
+    // decreased over our last 3 ATTACKING turns => wall, regardless of the
+    // predicted moveset (Floatzel's union has zero recovery, so only the
+    // observed trigger can fire). Two turns must NOT trigger it. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-22\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Foe|Floatzel, L86|100/100\n"
+            "|turn|1\n";
+        battle::Request req;
+        req.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
+        req.team.push_back(
+            makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
+
+        bot::SmartAgent agent(dex, 2);
+        std::string frame = base;
+        for (int t = 2; t <= 4; ++t) {
+            frame += "|move|p1a: Us|Seismic Toss|p2a: Foe\n|turn|" +
+                     std::to_string(t) + "\n";
+            const battle::BattleState st = makeState(frame);
+            if (t == 3) {  // only 2 attacking turns recorded: not a wall yet
+                CHECK(!agent.unbreakableWall(*st.opponentActive(), req, st));
+            }
+            agent.choose(req, st);
+        }
+        const battle::BattleState st = makeState(frame);
+        CHECK(agent.unbreakableWall(*st.opponentActive(), req, st));
+    }
+
+    // --- Drain-as-recovery: Misdreavus (union: Calm Mind / Draining Kiss /
+    // Shadow Ball / Will-O-Wisp, no true recovery) becomes an unbreakable
+    // wall for a sub-50% chipper only once it carries >=2 offensive stages. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-23\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Pikachu, L93|100/100\n"
+            "|switch|p2a: Foe|Misdreavus, L90|100/100\n"
+            "|turn|1\n";
+        battle::Request req;
+        req.moves.push_back({"shadowball", "Shadow Ball", 16, false});
+        req.team.push_back(makeSlot(dex, "Pikachu", 93, {"shadowball"}, 100, true));
+
+        bot::SmartAgent agent(dex, 2);
+        const battle::BattleState calm = makeState(base);
+        CHECK(!agent.unbreakableWall(*calm.opponentActive(), req, calm));
+
+        const battle::BattleState boosted =
+            makeState(base + "|-boost|p2a: Foe|spa|2\n");
+        CHECK(agent.unbreakableWall(*boosted.opponentActive(), req, boosted));
+    }
+
+    // --- Tera sweep denial: >=2 offensive stages AND census beats >=2 of our
+    // remaining mons. Mutation controls: unboosted opponent, and a 1-mon team
+    // (census can never reach 2). ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-24\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Pikachu, L93|100/100\n"
+            "|switch|p2a: Foe|Haxorus, L77|100/100\n";
+        battle::Request req;
+        req.teraType = "Water";
+        req.team.push_back(makeSlot(dex, "Pikachu", 93, {"thunderbolt"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Weavile", 88, {"iceshard"}, 100, false));
+
+        bot::SmartAgent agent(dex, 2);
+        const battle::BattleState calm = makeState(base);
+        CHECK(!agent.teraSweepDenial(*calm.opponentActive(), req, calm));
+
+        const battle::BattleState boosted =
+            makeState(base + "|-boost|p2a: Foe|atk|2\n|-boost|p2a: Foe|spe|2\n");
+        CHECK(agent.teraSweepDenial(*boosted.opponentActive(), req, boosted));
+
+        battle::Request solo;  // census cannot reach 2 beaten mons
+        solo.teraType = "Water";
+        solo.team.push_back(makeSlot(dex, "Pikachu", 93, {"thunderbolt"}, 100, true));
+        CHECK(!agent.teraSweepDenial(*boosted.opponentActive(), solo, boosted));
+
+        battle::Request noTera = req;  // no tera available -> never
+        noTera.teraType.clear();
+        CHECK(!agent.teraSweepDenial(*boosted.opponentActive(), noTera, boosted));
+    }
+
+    // --- End-to-end: the sweepDenial clause actually SPENDS tera on the
+    // chosen move row (trapped, so the final choice must be a move) even
+    // though the search's own tera economics never proposed it. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-25\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Pikachu, L93|100/100\n"
+            "|switch|p2a: Foe|Haxorus, L77|100/100\n"
+            "|-boost|p2a: Foe|atk|2\n"
+            "|-boost|p2a: Foe|spe|2\n"
+            "|turn|2\n";
+        battle::Request req;
+        req.trapped = true;
+        req.teraType = "Water";
+        req.moves.push_back({"thunderbolt", "Thunderbolt", 16, false});
+        req.team.push_back(makeSlot(dex, "Pikachu", 93, {"thunderbolt"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Weavile", 88, {"iceshard"}, 100, false));
+
+        bot::SmartAgent agent(dex, 2);
+        const std::string choice = agent.choose(req, makeState(base));
+        CHECK(choice.find("terastallize") != std::string::npos);
+        CHECK(agent.lastTeraClause() == "sweepDenial");
+    }
+
+    // --- Tera discipline clause chain: sweepDenial bypasses the gate, the
+    // status suppression, and the benefit thresholds; alreadyKO outranks it;
+    // the pre-existing clauses still fire in order. ---
+    {
+        bot::SmartAgent agent(dex, 2);
+        const data::MoveData* twave = dex.move("thunderwave");
+        const data::MoveData* tbolt = dex.move("thunderbolt");
+        battle::calc::DamageEstimate none;
+        battle::calc::DamageEstimate weak;
+        weak.minPercent = 30;
+        weak.maxPercent = 40;
+        battle::calc::DamageEstimate kills;
+        kills.minPercent = 120;
+        kills.maxPercent = 130;
+
+        CHECK(agent.teraDiscipline(*twave, none, none, 100, false, false,
+                                   /*sweepDenial=*/true, /*gateBlocked=*/true));
+        CHECK(agent.lastTeraClause() == "sweepDenial");
+
+        CHECK(!agent.teraDiscipline(*twave, none, none, 100, false, false, false, true));
+        CHECK(agent.lastTeraClause() == "gate");
+
+        CHECK(!agent.teraDiscipline(*twave, none, none, 100, false, false, false, false));
+        CHECK(agent.lastTeraClause() == "status");
+
+        CHECK(!agent.teraDiscipline(*tbolt, kills, kills, 100, false, false, true, false));
+        CHECK(agent.lastTeraClause() == "alreadyKO");
+
+        CHECK(agent.teraDiscipline(*tbolt, weak, kills, 100, false, false, false, false));
+        CHECK(agent.lastTeraClause() == "convertsKO");
+
+        CHECK(agent.teraDiscipline(*tbolt, weak, weak, 100, false, true, false, false));
+        CHECK(agent.lastTeraClause() == "breaks2HKO");
+
+        CHECK(!agent.teraDiscipline(*tbolt, weak, weak, 100, false, false, false, false));
+        CHECK(agent.lastTeraClause() == "noBenefit");
+    }
+
     if (failures == 0) {
         std::printf("OK: all agent checks passed\n");
         return 0;
