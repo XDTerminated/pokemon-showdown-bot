@@ -1345,6 +1345,7 @@ double activeSweepCensus(const SimState& s, const data::Dex& dex) {
 SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
                       const data::Dex& dex, std::mt19937* rng) {
     SimState next = s;
+    next.turn = s.turn + 1;  // policy prior's turn feature tracks sim depth
 
     applySwitch(next.us, next.them, ours, dex);
     applySwitch(next.them, next.us, theirs, dex);

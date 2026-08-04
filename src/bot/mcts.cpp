@@ -1,7 +1,10 @@
 #include "bot/mcts.h"
 
+#include "bot/policy_prior.h"
+
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -24,17 +27,25 @@ struct SideStats {
     std::vector<Action> actions;
     std::vector<double> visits;
     std::vector<double> total;  // accumulated score (our-side perspective per side)
+    // Imitation-model action prior (THEM side only; empty = uniform): PUCT
+    // spends their simulation budget where a human would actually click.
+    std::vector<double> priors;
 
-    size_t pickUcb(double parentVisits, std::mt19937& rng) {
-        // Try unvisited first (random order breaks ties).
+    // Random unvisited action, or SIZE_MAX once every action has a visit.
+    size_t pickUnvisited(std::mt19937& rng) const {
         std::vector<size_t> unvisited;
         for (size_t i = 0; i < actions.size(); ++i) {
             if (visits[i] == 0) unvisited.push_back(i);
         }
-        if (!unvisited.empty()) {
-            return unvisited[std::uniform_int_distribution<size_t>(
-                0, unvisited.size() - 1)(rng)];
-        }
+        if (unvisited.empty()) return SIZE_MAX;
+        return unvisited[std::uniform_int_distribution<size_t>(
+            0, unvisited.size() - 1)(rng)];
+    }
+
+    size_t pickUcb(double parentVisits, std::mt19937& rng) {
+        // Try unvisited first (random order breaks ties).
+        const size_t u = pickUnvisited(rng);
+        if (u != SIZE_MAX) return u;
         double best = -1e18;
         size_t bestIdx = 0;
         const double logN = std::log(std::max(1.0, parentVisits));
@@ -43,6 +54,27 @@ struct SideStats {
                 total[i] / visits[i] + std::sqrt(2.0 * logN / visits[i]);
             if (ucb > best) {
                 best = ucb;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
+    }
+
+    // PUCT with the imitation prior (AlphaZero form, c_puct = 1.25): same
+    // unvisited-first policy, then Q + c * P * sqrt(N) / (1 + n).
+    size_t pickPuct(double parentVisits, std::mt19937& rng) {
+        const size_t u = pickUnvisited(rng);
+        if (u != SIZE_MAX) return u;
+        double best = -1e18;
+        size_t bestIdx = 0;
+        const double sqrtN = std::sqrt(parentVisits);
+        const double flatP = 1.0 / static_cast<double>(actions.size());
+        for (size_t i = 0; i < actions.size(); ++i) {
+            const double p = priors.empty() ? flatP : priors[i];
+            const double puct =
+                total[i] / visits[i] + 1.25 * p * sqrtN / (1.0 + visits[i]);
+            if (puct > best) {
+                best = puct;
                 bestIdx = i;
             }
         }
@@ -72,6 +104,8 @@ void initNode(Node& node, const SimState& s, const data::Dex& dex) {
     node.us.total.assign(node.us.actions.size(), 0);
     node.them.visits.assign(node.them.actions.size(), 0);
     node.them.total.assign(node.them.actions.size(), 0);
+    // Imitation prior over THEIR actions, once per node (our side stays UCB1).
+    node.them.priors = policy::opponentActionPriors(s, node.them.actions, dex);
 }
 
 bool sideAlive(const search::SimSide& side) {
@@ -93,7 +127,7 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootE
     if (node.us.actions.empty()) initNode(node, s, dex);
 
     const size_t ui = node.us.pickUcb(node.visits, rng);
-    const size_t ti = node.them.pickUcb(node.visits, rng);
+    const size_t ti = node.them.pickPuct(node.visits, rng);
     const auto key = std::make_pair(ui, ti);
 
     // Re-simulate this joint action with sampled chance events — every visit

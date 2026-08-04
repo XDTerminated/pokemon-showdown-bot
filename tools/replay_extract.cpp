@@ -176,11 +176,25 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
                 }
 
                 json ourBench = json::array();
+                json ourBenchDetail = json::array();
                 for (const auto& mon : theirs.opponentTeam()) {
-                    if (!mon.active && !mon.fainted) ourBench.push_back(mon.species);
+                    if (!mon.active && !mon.fainted) {
+                        ourBench.push_back(mon.species);
+                        ourBenchDetail.push_back({{"species", mon.species},
+                                                  {"hpPct", mon.hpPercent()},
+                                                  {"status", mon.status}});
+                    }
                 }
                 json oppRevealed = json::array();
-                for (const auto& mon : mine.opponentTeam()) oppRevealed.push_back(mon.species);
+                json oppRevealedDetail = json::array();
+                for (const auto& mon : mine.opponentTeam()) {
+                    oppRevealed.push_back(mon.species);
+                    if (!mon.active && !mon.fainted) {
+                        oppRevealedDetail.push_back({{"species", mon.species},
+                                                     {"hpPct", mon.hpPercent()},
+                                                     {"status", mon.status}});
+                    }
+                }
 
                 std::string oppLastMove;
                 if (const auto* opp = mine.opponentActive()) oppLastMove = opp->lastMove;
@@ -191,7 +205,9 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
                     {"ourAlive", aliveCount(theirs, teamSize[a])},
                     {"oppAlive", aliveCount(mine, teamSize[o])},
                     {"ourBench", std::move(ourBench)},
+                    {"ourBenchDetail", std::move(ourBenchDetail)},
                     {"oppRevealed", std::move(oppRevealed)},
+                    {"oppRevealedDetail", std::move(oppRevealedDetail)},
                     {"hazOur", bot::hazardScore(mine.ourConditions())},
                     {"hazOpp", bot::hazardScore(mine.opponentConditions())},
                     {"weather", mine.weather()},
@@ -200,6 +216,7 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
                 };
 
                 json row = {
+                    {"schema", 2},
                     {"replay", replayId},
                     {"player", a == sideToPlayer[0] ? "p1" : "p2"},
                     {"rating", 0},  // patched below once |player| ratings settle

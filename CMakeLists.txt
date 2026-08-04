@@ -18,6 +18,7 @@ add_executable(showdown-bot
     src/bot/decision_log.cpp
     src/bot/effective_agent.cpp
     src/bot/mcts.cpp
+    src/bot/policy_prior.cpp
     src/bot/random_agent.cpp
     src/bot/search.cpp
     src/bot/smart_agent.cpp
@@ -109,6 +110,7 @@ add_executable(agent-test
     tests/agent_test.cpp
     src/bot/decision_log.cpp
     src/bot/mcts.cpp
+    src/bot/policy_prior.cpp
     src/bot/search.cpp
     src/bot/smart_agent.cpp
     src/battle/battle_state.cpp
@@ -140,6 +142,7 @@ add_test(NAME send-queue-test COMMAND send-queue-test)
 add_executable(mcts-test
     tests/mcts_test.cpp
     src/bot/mcts.cpp
+    src/bot/policy_prior.cpp
     src/bot/search.cpp
     src/battle/battle_state.cpp
     src/battle/calc.cpp
@@ -152,6 +155,21 @@ if(MINGW)
 endif()
 add_test(NAME mcts-test
          COMMAND mcts-test
+         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(policy-prior-test
+    tests/policy_prior_test.cpp
+    src/bot/policy_prior.cpp
+    src/battle/calc.cpp
+    src/data/dex.cpp
+)
+target_include_directories(policy-prior-test PRIVATE src)
+target_link_libraries(policy-prior-test PRIVATE nlohmann_json::nlohmann_json)
+if(MINGW)
+    target_link_options(policy-prior-test PRIVATE -static)
+endif()
+add_test(NAME policy-prior-test
+         COMMAND policy-prior-test
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 add_executable(replay-extract

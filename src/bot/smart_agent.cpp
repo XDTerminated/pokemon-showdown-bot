@@ -1579,6 +1579,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
 
     // --- Deep decision: depth-N maximin over simulated turns ---
     search::SimState sim;
+    sim.turn = state.turn();
     sim.weather = state.weather();
     sim.terrain = state.terrain();
     sim.us.cond = state.ourConditions();

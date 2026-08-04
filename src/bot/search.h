@@ -118,6 +118,9 @@ struct SimState {
     SimSide us, them;
     std::string weather;
     std::string terrain;  // "psychicterrain", "" for none
+    // Battle turn number: set from BattleState at the root, +1 per simulated
+    // turn. Only consumed by the imitation policy prior's turn feature.
+    int turn = 0;
 };
 
 struct Action {
