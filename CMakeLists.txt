@@ -153,3 +153,14 @@ endif()
 add_test(NAME mcts-test
          COMMAND mcts-test
          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+add_executable(replay-extract
+    tools/replay_extract.cpp
+    src/battle/battle_state.cpp
+    src/protocol/message.cpp
+)
+target_include_directories(replay-extract PRIVATE src)
+target_link_libraries(replay-extract PRIVATE nlohmann_json::nlohmann_json)
+if(MINGW)
+    target_link_options(replay-extract PRIVATE -static)
+endif()

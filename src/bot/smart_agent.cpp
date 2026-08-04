@@ -8,7 +8,6 @@
 #include "bot/mcts.h"
 #include "bot/search.h"
 #include "bot/win_prob.h"
-#include "bot/win_prob_net.h"
 #include "util/ids.h"
 
 // Heuristic thresholds and weights come from the strategy research (see
@@ -530,57 +529,14 @@ double SmartAgent::contextPWinLogistic(const battle::Request& req,
 
 double SmartAgent::contextPWin(const battle::Request& req,
                                const battle::BattleState& state, double v) const {
-    int ourAlive = 0;
-    double ourHp = 0;
-    for (const auto& slot : req.team) {
-        if (!slot.fainted()) ++ourAlive;
-        if (slot.active && !slot.fainted()) ourHp = slotHpPercent(slot);
-    }
-    // Mirrors the decision log's convention (the calibration's training data):
-    // unrevealed opponent slots are alive by definition.
-    const int hidden = std::max(0, 6 - static_cast<int>(state.opponentTeam().size()));
-    int oppAlive = hidden;
-    for (const auto& mon : state.opponentTeam()) {
-        if (!mon.fainted) ++oppAlive;
-    }
-    const battle::ObservedPokemon* opp = state.opponentActive();
-    const double oppHp = opp ? opp->hpPercent() : 100.0;
-    const double hazOur = hazardScore(state.ourConditions());
-    const double hazOpp = hazardScore(state.opponentConditions());
-    // The logistic calibration stays as a FEATURE of the value head (stage 2):
-    // the 17-64-32-1 net corrects exactly where it is systematically wrong
-    // (opp >=+3 boosts: calib said 0.36, truth 0.18, net 0.13; grouped
-    // held-out AUC 0.738 vs 0.62). Same probability-unit consumers as before.
-    const double pwinOld =
-        winProbability(v, ourAlive, oppAlive, ourHp, oppHp, state.turn(), hidden,
-                       hazOur, hazOpp);
-    const battle::Boosts ob =
-        opp && opp->active ? state.opponentBoosts() : battle::Boosts{};
-    const battle::Boosts ub = state.ourBoosts();
-    const auto posSum = [](const battle::Boosts& b) {
-        return std::max(0, b.atk) + std::max(0, b.def) + std::max(0, b.spa) +
-               std::max(0, b.spd) + std::max(0, b.spe);
-    };
-    bool ourStatus = false, ourTera = false;
-    for (const auto& slot : req.team) {
-        if (slot.active && !slot.fainted()) {
-            ourStatus = !slot.statusToken().empty();
-        }
-        if (slot.terastallized) ourTera = true;
-    }
-    bool oppTera = false;
-    for (const auto& mon : state.opponentTeam()) {
-        if (!mon.teraType.empty()) oppTera = true;
-    }
-    const double feat[vh::kFeatures] = {
-        v, pwinOld, static_cast<double>(ourAlive - oppAlive),
-        static_cast<double>(ourAlive), static_cast<double>(oppAlive), ourHp, oppHp,
-        static_cast<double>(state.turn()), static_cast<double>(hidden),
-        static_cast<double>(posSum(ub)), static_cast<double>(posSum(ob)),
-        ourStatus ? 1.0 : 0.0,
-        opp && !opp->status.empty() ? 1.0 : 0.0,
-        ourTera ? 1.0 : 0.0, oppTera ? 1.0 : 0.0, hazOur, hazOpp};
-    return vh::winProbabilityNet(feat);
+    // Value-head v1 REVERTED (2026-08-04): its headline win over the logistic
+    // (AUC 0.741 vs 0.624) was an artifact — pre-S21 rows never logged pwin,
+    // so the baseline feature defaulted to 0.5 on ~15k of 26.6k rows. With
+    // pwin_old recomputed from the fitted formula, the logistic scores 0.774
+    // (old era) / 0.796 (session 25) and the net never beats it. The net
+    // (win_prob_net.h) stays out of the decision path until a candidate beats
+    // the RECOMPUTED baseline on grouped held-out data.
+    return contextPWinLogistic(req, state, v);
 }
 
 bool SmartAgent::sweepCostsPWin(const battle::ObservedPokemon& opp,
@@ -1059,6 +1015,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     for (size_t i = 0; i < req.moves.size(); ++i) {
         if (req.moves[i].id == "recharge" && !req.moves[i].disabled) {
             lastDecision_ = "bailout: recharge turn";
+            // Forced turn, but log a real pwin instead of the -1 sentinel
+            // (it polluted the training rows and every pwin-trace audit).
+            lastPWin_ = contextPWin(req, state, 0.0);
             return "move " + std::to_string(i + 1);
         }
     }
@@ -1587,9 +1546,13 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // accuracy, recoil) are unchanged.
         // Slower + KO-able back is a 0-for-1 donation, not a trade: our move
         // never executes. Only shortcut when we plausibly move first or they
-        // can't kill us.
+        // can't kill us — and "can't kill us" needs 15% HEADROOM when we're
+        // slower, because the threat number is an estimate: a +2 Fillet Away
+        // tera Veluza it under-read OHKO'd the "safe" clicker first (S25
+        // seq230). Being wrong while slower is a free death.
         if (bestKO.e && !immuneSwitchIn &&
-            ((outspeedMaybe && !theyCanPriorityKOUs) || !theyCanKOUs)) {
+            ((outspeedMaybe && !theyCanPriorityKOUs) ||
+             threat.maxPercent < ourHp - 15)) {
             lastDecision_ = "guaranteed KO";
             return withTera(*bestKO.e);
         }
@@ -1600,6 +1563,13 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // "guaranteed" number about it fiction — let the search price the mirror.
     if (!outspeedMaybe && theyCanKOUs && !dittoTarget) {
         for (const auto& e : evals) {
+            // Sucker Punch is NEVER a guaranteed finisher: it fails outright
+            // if the target picks a status move — which is exactly what a
+            // setup mon does with its free turn (S25 seq233: seven straight
+            // fast-path Sucker Punches, two -fails, a Nasty Plot Gengar set
+            // up on them and swept 4). The search models that failure mode;
+            // let it price the click instead.
+            if (e.option->id == "suckerpunch") continue;
             if (e.data->priority > 0 && e.damage.guaranteedKO(oppHp)) {
                 lastDecision_ = "priority finisher";
                 return withTera(e);
