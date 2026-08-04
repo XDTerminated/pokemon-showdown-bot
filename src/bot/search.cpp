@@ -164,14 +164,33 @@ bool contains(const std::vector<std::string>& list, const std::string& v) {
 // Apply one side's move to the state. Returns true if the defender fainted.
 // defenderProtectChance: probability the defender's Protect blocks this move
 // (1.0 fresh, 1/3 consecutive) — damage is EV-scaled, target effects gated.
+// rng: non-null switches chance events from EV-smearing to sampling (see the
+// simulateTurn contract in search.h).
 bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
                const std::string& weather, const std::string& terrain, const data::Dex& dex,
-               bool defenderSwitchedIn = false, double defenderProtectChance = 0.0) {
+               bool defenderSwitchedIn = false, double defenderProtectChance = 0.0,
+               std::mt19937* rng = nullptr) {
     SimMon& attacker = atkSide.mons[atkSide.active];
     SimMon& defender = defSide.mons[defSide.active];
     const data::MoveData* move = dex.move(moveId);
     if (!move || attacker.fainted() || defender.fainted()) return false;
     attacker.lastMove = moveId;
+    const auto chance = [&](double p) {
+        return std::uniform_real_distribution<double>(0.0, 1.0)(*rng) < p;
+    };
+
+    // Delayed-move locks: a Future Sight / Doom Desire / Wish click while one
+    // is already pending FAILS outright (audit: Future Sight clicked twice in
+    // a row — the second click did nothing). uselessMove vetoes the re-click
+    // at action generation; this is the backstop for callers that bypass it.
+    // The hit/heal itself stays immediate in the sim (TODO: true delay).
+    if (moveId == "futuresight" || moveId == "doomdesire") {
+        if (atkSide.futureSightPending > 0) return false;
+        atkSide.futureSightPending = 3;  // legal again on the 3rd turn after
+    } else if (moveId == "wish") {
+        if (atkSide.wishPending > 0) return false;
+        atkSide.wishPending = 2;  // heals end of next turn; re-click then legal
+    }
 
     // Turn-loss modeling: a statused attacker only acts part of the time —
     // slp 0.45 (0.65 with Early Bird), frz 0.20, par 0.75. Damage and side
@@ -184,6 +203,12 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         actChance = 0.20;
     } else if (attacker.c.status == "par") {
         actChance = 0.75;
+    }
+    // Sampled mode: the status either eats the whole turn or it doesn't —
+    // no phantom fractional turns.
+    if (rng && actChance < 1.0) {
+        if (!chance(actChance)) return false;
+        actChance = 1.0;
     }
 
     // Confusion as expected value (no RNG): 33% of turns are a 40-BP typeless
@@ -198,8 +223,18 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
                                   atk / def) /
                        50.0) +
             2.0;
-        attacker.c.hpPercent -=
-            static_cast<int>(0.33 * selfHit * 100.0 / std::max(1, attacker.c.stats.hp));
+        if (rng) {
+            // Sampled: 33% the mon whacks itself for the FULL self-hit and the
+            // move is cancelled; otherwise it acts cleanly.
+            if (chance(0.33)) {
+                attacker.c.hpPercent -= static_cast<int>(
+                    selfHit * 100.0 / std::max(1, attacker.c.stats.hp));
+                return false;
+            }
+        } else {
+            attacker.c.hpPercent -=
+                static_cast<int>(0.33 * selfHit * 100.0 / std::max(1, attacker.c.stats.hp));
+        }
         if (attacker.fainted()) return false;
     }
 
@@ -257,12 +292,16 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
             attacker.c.hpPercent = std::min(
                 100, attacker.c.hpPercent + static_cast<int>(heal * actChance));
         }
-        // Status infliction (accuracy-scaled would be probabilistic; apply if
-        // likely). A Substitute or a successful Protect blocks it.
+        // Status infliction. EV mode: apply if likely (>=70% accuracy, no
+        // coin-flip Protect). Sampled mode: roll the accuracy and the Protect
+        // for real — a Will-O-Wisp is a live 15% whiff, not a certainty.
+        const bool inflictionLands =
+            rng ? chance(move->accuracyFraction()) &&
+                      !(defenderProtectChance > 0 && chance(defenderProtectChance))
+                : move->accuracyFraction() >= 0.7 && defenderProtectChance < 0.5;
         if (!move->inflictsStatus.empty() && defender.c.status.empty() &&
-            !defender.substitute && defenderProtectChance < 0.5 &&
-            !statusImmune(defender, *move, move->inflictsStatus, dex) &&
-            move->accuracyFraction() >= 0.7) {
+            !defender.substitute && inflictionLands &&
+            !statusImmune(defender, *move, move->inflictsStatus, dex)) {
             defender.c.status = move->inflictsStatus;
         }
         // Hazards / removal / screens / key volatiles.
@@ -319,12 +358,25 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     // snow), suppressed when an Air Lock / Cloud Nine active negates weather.
     const std::string effWeather =
         battle::calc::weatherNegated(attacker.c, defender.c) ? std::string() : weather;
-    double dealt = est.expected() * battle::calc::moveAccuracy(*move, effWeather);
-    dealt *= actChance;                    // slp/frz/par: the move may not happen
-    if (attacker.confused) dealt *= 0.67;  // the self-hit chance above
-    // Protect: a fresh Protect blanks the hit outright; a consecutive one only
-    // succeeds 1/3 of the time, so EV-scale instead of skipping.
-    if (defenderProtectChance > 0) dealt *= 1.0 - defenderProtectChance;
+    const double acc = battle::calc::moveAccuracy(*move, effWeather);
+    // `hit` is the sampled connect verdict (accuracy roll, then Protect roll);
+    // EV mode keeps it true and smears the probabilities into `dealt` instead.
+    bool hit = true;
+    double dealt;
+    if (rng) {
+        hit = chance(acc);
+        if (hit && defenderProtectChance > 0 && chance(defenderProtectChance)) hit = false;
+        dealt = hit ? std::uniform_real_distribution<double>(est.minPercent,
+                                                             est.maxPercent)(*rng)
+                    : 0.0;
+    } else {
+        dealt = est.expected() * acc;
+        dealt *= actChance;                    // slp/frz/par: the move may not happen
+        if (attacker.confused) dealt *= 0.67;  // the self-hit chance above
+        // Protect: a fresh Protect blanks the hit outright; a consecutive one
+        // only succeeds 1/3 of the time, so EV-scale instead of skipping.
+        if (defenderProtectChance > 0) dealt *= 1.0 - defenderProtectChance;
+    }
     // Substitute eats the hit before real HP (its body is 25% of max HP).
     const bool hadSub = defender.substitute;
     if (hadSub && dealt > 0) {
@@ -352,11 +404,14 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     }
     // Life Orb chips the attacker 10% max HP whenever the move connects
     // (EV-scaled with the act chance, like the damage it accompanies).
-    if (attacker.c.item == "lifeorb" && est.expected() > 0 && defenderProtectChance < 1.0) {
+    if (attacker.c.item == "lifeorb" && est.expected() > 0 &&
+        (rng ? hit : defenderProtectChance < 1.0)) {
         attacker.c.hpPercent -= static_cast<int>(10 * actChance);
     }
-    // Contact punishment (Rocky Helmet 1/6, Rough Skin / Iron Barbs 1/8).
-    if (move->makesContact && !attacker.fainted() && defenderProtectChance < 1.0) {
+    // Contact punishment (Rocky Helmet 1/6, Rough Skin / Iron Barbs 1/8);
+    // a sampled miss makes no contact.
+    if (move->makesContact && !attacker.fainted() &&
+        (rng ? hit : defenderProtectChance < 1.0)) {
         if (defender.c.item == "rockyhelmet") {
             attacker.c.hpPercent -= static_cast<int>(16 * actChance);
         }
@@ -369,16 +424,19 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     // the act chance discounts them like everything else the move does).
     // est.maxDamage > 0: a move the target is outright immune to (Nuzzle into
     // a Ground type) delivers no secondary either.
-    if (!move->secondaryStatus.empty() && move->secondaryChance * actChance >= 0.5 &&
-        est.maxDamage > 0 && !hadSub && defenderProtectChance < 0.5 &&
-        defender.c.status.empty() &&
+    const bool secondaryProcs =
+        rng ? hit && chance(move->secondaryChance)
+            : move->secondaryChance * actChance >= 0.5 && defenderProtectChance < 0.5;
+    if (!move->secondaryStatus.empty() && secondaryProcs && est.maxDamage > 0 &&
+        !hadSub && defender.c.status.empty() &&
         !statusImmune(defender, *move, move->secondaryStatus, dex)) {
         defender.c.status = move->secondaryStatus;
     }
     // Phazing hits: Dragon Tail / Circle Throw drag the survivor out (blocked
     // by a Substitute, even one this hit just broke); Clear Smog resets the
     // target's boosts. Both are gated like other boolean effects.
-    if (!defender.fainted() && actChance >= 0.5 && defenderProtectChance < 0.5) {
+    if (!defender.fainted() &&
+        (rng ? hit : actChance >= 0.5 && defenderProtectChance < 0.5)) {
         if ((moveId == "dragontail" || moveId == "circlethrow") && !hadSub &&
             !defender.substitute) {
             phazeOut(defSide, atkSide, dex);
@@ -452,10 +510,25 @@ void replaceFainted(SimSide& side, const SimSide& other, const std::string& weat
     if (bestIdx != side.active) {
         side.active = bestIdx;
         side.mons[side.active].c.boosts.reset();
+        // Impostor on the replacement too (same copy as applySwitch).
+        SimMon& in = side.mons[side.active];
+        const SimMon& mirror = other.mons[other.active];
+        if (in.c.ability == "imposter" && !mirror.fainted()) {
+            const int hpStat = in.c.stats.hp;
+            in.c.stats = mirror.c.stats;
+            in.c.stats.hp = hpStat;
+            in.c.types = mirror.c.types;
+            in.c.boosts = mirror.c.boosts;
+            in.moves = mirror.moves;
+            in.c.ability = mirror.c.ability;
+        }
     }
 }
 
 void endOfTurn(SimSide& side, SimSide& other) {
+    // Delayed-move locks tick down whether or not the active survived.
+    if (side.futureSightPending > 0) --side.futureSightPending;
+    if (side.wishPending > 0) --side.wishPending;
     SimMon& m = side.mons[side.active];
     if (m.fainted()) return;
     // Magic Guard takes no residual damage at all (status, Leech Seed);
@@ -518,6 +591,22 @@ void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data:
     }
     side.active = a.switchTo;
     side.mons[side.active].c.boosts.reset();
+    // Impostor: a Ditto entering copies the opposing active on arrival —
+    // stats (not HP), types, CURRENT boosts, moves, ability. Without this the
+    // search boosted freely with a revealed Ditto waiting to clone the sweep.
+    {
+        SimMon& in = side.mons[side.active];
+        const SimMon& mirror = otherSide.mons[otherSide.active];
+        if (in.c.ability == "imposter" && !mirror.fainted()) {
+            const int hpStat = in.c.stats.hp;  // Transform keeps the user's HP
+            in.c.stats = mirror.c.stats;
+            in.c.stats.hp = hpStat;
+            in.c.types = mirror.c.types;
+            in.c.boosts = mirror.c.boosts;
+            in.moves = mirror.moves;
+            in.c.ability = mirror.c.ability;
+        }
+    }
     // Entry hazards chip the incoming mon — same math as the evaluator.
     SimMon& m = side.mons[side.active];
     if (side.cond.stealthRock) {
@@ -629,6 +718,15 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     const SimSide& defSide = ours ? s.them : s.us;
     const SimMon& user = atkSide.mons[atkSide.active];
     const SimMon& target = defSide.mons[defSide.active];
+
+    // Delayed-move re-click while one is pending is a provable -fail (audit:
+    // Future Sight clicked twice in a row). Checked before the damage branch —
+    // Future Sight is a damaging move.
+    if ((moveId == "futuresight" || moveId == "doomdesire") &&
+        atkSide.futureSightPending > 0) {
+        return true;
+    }
+    if (moveId == "wish" && atkSide.wishPending > 0) return true;
 
     // Damaging move that provably does ZERO into the current target (type or
     // revealed-ability immunity): hard-veto. Observed: EQ into a Levitate
@@ -829,6 +927,17 @@ double sweepCensusOf(const SimState& s, const SimMon& threat, const SimSide& vic
         if (mid == "bodypress") bodyPress = true;
     }
     if (bodyPress) offStages = std::max(offStages, threat.c.boosts.def);
+    // Stored Power / Power Trip scale with EVERY positive stage: a CM +
+    // Stored Power Deoxys-D at +2/+2 hits like a +4 attacker while the
+    // atk/spa-only read said +2 (audit: defensive-boost sweeps evaded the
+    // census scale until unbreakable).
+    if (contains(threat.moves, "storedpower") || contains(threat.moves, "powertrip")) {
+        const auto& b = threat.c.boosts;
+        const int totalPos = std::max(0, b.atk) + std::max(0, b.def) +
+                             std::max(0, b.spa) + std::max(0, b.spd) +
+                             std::max(0, b.spe);
+        offStages = std::max(offStages, totalPos / 2);
+    }
     if (threat.c.boosts.spe > 0) {
         offStages += std::max(1, threat.c.boosts.spe / 2);
     }
@@ -1234,7 +1343,7 @@ double activeSweepCensus(const SimState& s, const data::Dex& dex) {
 }
 
 SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
-                      const data::Dex& dex) {
+                      const data::Dex& dex, std::mt19937* rng) {
     SimState next = s;
 
     applySwitch(next.us, next.them, ours, dex);
@@ -1301,7 +1410,7 @@ SimState simulateTurn(const SimState& s, const Action& ours, const Action& their
         }
         applyMove(atk, def, turn.action->moveId, next.weather, next.terrain, dex,
                   /*defenderSwitchedIn=*/defAct->kind == Action::Switch,
-                  /*defenderProtectChance=*/turn.us ? themProtected : usProtected);
+                  /*defenderProtectChance=*/turn.us ? themProtected : usProtected, rng);
         // Replacements happen at end of turn (replaceFainted below), so a
         // KO'd side's queued move stays cancelled.
     }

@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <random>
@@ -51,9 +53,12 @@ struct SideStats {
 struct Node {
     SideStats us, them;
     double visits = 0;
-    // Children keyed by the joint action pair chosen at this node.
+    // Children keyed by the joint action pair chosen at this node. No cached
+    // child STATES: the turn is re-simulated with sampled chance events on
+    // every visit (open-loop MCTS), so a node's statistics average over the
+    // real outcome distribution — an 80%-accurate lethal hit shows up as ~80%
+    // losses instead of one frozen "expected damage" state that survives it.
     std::map<std::pair<size_t, size_t>, std::unique_ptr<Node>> children;
-    std::map<std::pair<size_t, size_t>, SimState> childStates;
 };
 
 void initNode(Node& node, const SimState& s, const data::Dex& dex) {
@@ -91,22 +96,23 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootE
     const size_t ti = node.them.pickUcb(node.visits, rng);
     const auto key = std::make_pair(ui, ti);
 
+    // Re-simulate this joint action with sampled chance events — every visit
+    // draws a fresh outcome (hit/miss, damage roll, full-turn status loss).
+    const SimState next = search::simulateTurn(s, node.us.actions[ui],
+                                               node.them.actions[ti], dex, &rng);
     double value;
     auto child = node.children.find(key);
     if (child == node.children.end()) {
-        // Expand: simulate this joint action once and evaluate the leaf.
-        SimState next = search::simulateTurn(s, node.us.actions[ui],
-                                             node.them.actions[ti], dex);
+        // Expand: evaluate this sampled outcome as the leaf.
         value = !sideAlive(next.us) ? 0.0
                 : (!sideAlive(next.them) && next.them.hiddenCount == 0)
                     ? 1.0
                     : sigmoid(search::evaluate(next, dex) - rootEval);
-        auto fresh = std::make_unique<Node>();
-        node.childStates.emplace(key, std::move(next));
-        node.children.emplace(key, std::move(fresh));
+        node.children.emplace(key, std::make_unique<Node>());
     } else {
-        value = iterate(*child->second, node.childStates.at(key), dex, rootEval,
-                        depthLeft - 1, rng);
+        // Descend into the child with THIS visit's sampled state (iterate's
+        // entry checks handle a sample that ended the game).
+        value = iterate(*child->second, next, dex, rootEval, depthLeft - 1, rng);
     }
 
     node.visits += 1;
@@ -137,6 +143,11 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
             if (ms >= timeBudgetMs) break;
         }
         if (iterations >= 200000) break;  // runaway backstop
+    }
+    // Throughput instrumentation (benchmarks only; off in normal runs).
+    if (std::getenv("MCTS_ITER_LOG")) {
+        std::fprintf(stderr, "[mcts] iterations=%d budget=%dms\n", iterations,
+                     timeBudgetMs);
     }
 
     std::vector<PolicyEntry> policy;

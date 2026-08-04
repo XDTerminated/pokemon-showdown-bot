@@ -5,6 +5,7 @@
 #include <string>
 
 #include "bot/search.h"
+#include "bot/win_prob_net.h"
 #include "data/dex.h"
 
 static int failures = 0;
@@ -1130,6 +1131,194 @@ int main(int argc, char** argv) {
         CHECK(!isDrainSustainedRecovery(dex.move("drainingkiss"), 1));
         CHECK(!isDrainSustainedRecovery(dex.move("tackle"), 6));
         CHECK(!isDrainSustainedRecovery(nullptr, 6));
+    }
+
+    // --- Sampled chance mode: an 80%-accurate lethal hit kills ~80% of
+    // sampled turns, NOT 0% (EV mode smeared Hydro Pump vs a 58% HP
+    // Typhlosion-Hisui into ~46% "guaranteed" damage — the bot burn-stalled a
+    // last-mon endgame it was 80% to lose on the spot). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Golduck", 90, {"hydropump"}));
+        s.them.mons.push_back(makeMon(dex, "Typhlosion-Hisui", 83, {"shadowball"}));
+        // Place the defender's HP inside the (EV-survives, min-roll-kills)
+        // window computed from the actual damage estimate, so the test can't
+        // rot when calc numbers shift: minPercent > hp > expected * accuracy.
+        battle::calc::DamageContext ctx;
+        const battle::calc::DamageEstimate est = battle::calc::estimateDamage(
+            s.us.mons[0].c, s.them.mons[0].c, *dex.move("hydropump"), dex, ctx);
+        const double evDealt = est.expected() * 0.80;  // Hydro Pump accuracy
+        const int hp = static_cast<int>((std::min(est.minPercent, 100.0) + evDealt) / 2.0);
+        CHECK(est.minPercent > hp && hp > evDealt && hp >= 1 && hp <= 100);
+        s.them.mons[0].c.hpPercent = hp;
+        const Action pump{Action::Move, "hydropump", 0, false};
+        const Action none{Action::Move, "", 0, false};
+
+        // EV mode: the smeared hit is sub-lethal — the documented limitation
+        // sampling exists to fix (this CHECK pins the EV contract, not the
+        // desired game outcome).
+        const SimState ev = simulateTurn(s, pump, none, dex);
+        CHECK(!ev.them.mons[0].fainted());
+
+        std::mt19937 rng(12345);
+        int faints = 0, survived = 0;
+        const int kSamples = 400;
+        for (int i = 0; i < kSamples; ++i) {
+            const SimState out = simulateTurn(s, pump, none, dex, &rng);
+            if (out.them.mons[0].fainted()) ++faints;
+            else ++survived;
+        }
+        // Hit chance is 0.80 and every connected roll is lethal at this HP:
+        // expect a faint MAJORITY but also a real miss tail.
+        CHECK(faints > kSamples * 0.45);
+        CHECK(survived > kSamples * 0.05);
+    }
+
+    // --- Sampled mode still respects immunities: no phantom faints. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        s.them.mons.push_back(makeMon(dex, "Corviknight", 80, {"bravebird"}));  // Flying
+        const Action eq{Action::Move, "earthquake", 0, false};
+        const Action none{Action::Move, "", 0, false};
+        std::mt19937 rng(7);
+        for (int i = 0; i < 50; ++i) {
+            const SimState out = simulateTurn(s, eq, none, dex, &rng);
+            CHECK(out.them.mons[0].c.hpPercent == 100);
+        }
+    }
+
+    // --- Future Sight pending lock: the click sets a 3-turn lock (2 after
+    // the click turn's own end-of-turn tick), re-clicks are vetoed and do
+    // nothing, and the lock expiring re-legalizes the move. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Slowking", 85, {"futuresight", "scald"}));
+        s.them.mons.push_back(makeMon(dex, "Blissey", 85, {"seismictoss"}));
+        const Action fs{Action::Move, "futuresight", 0, false};
+        const Action none{Action::Move, "", 0, false};
+
+        const SimState t1 = simulateTurn(s, fs, none, dex);
+        CHECK(t1.us.futureSightPending == 2);
+        const int hpAfterFirst = t1.them.mons[0].c.hpPercent;
+        CHECK(hpAfterFirst < 100);  // sim's immediate-damage approximation
+
+        // While pending: the useless-move filter drops the re-click...
+        std::vector<Action> acts{fs, {Action::Move, "scald", 0, false}};
+        filterUselessMoves(acts, t1, true, dex);
+        bool hasFs = false;
+        for (const auto& a : acts) hasFs = hasFs || a.moveId == "futuresight";
+        CHECK(!hasFs);
+        // ...and the applyMove backstop makes a forced re-click a no-op.
+        const SimState t2 = simulateTurn(t1, fs, none, dex);
+        CHECK(t2.them.mons[0].c.hpPercent == hpAfterFirst);
+        CHECK(t2.us.futureSightPending == 1);
+
+        // Lock expired: legal again.
+        const SimState t3 = simulateTurn(t2, none, none, dex);
+        CHECK(t3.us.futureSightPending == 0);
+        std::vector<Action> acts3{fs, {Action::Move, "scald", 0, false}};
+        filterUselessMoves(acts3, t3, true, dex);
+        bool hasFs3 = false;
+        for (const auto& a : acts3) hasFs3 = hasFs3 || a.moveId == "futuresight";
+        CHECK(hasFs3);
+    }
+
+    // --- Wish pending lock: 2-turn cycle (1 after the click turn ends). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Alomomola", 85, {"wish", "scald"}));
+        s.us.mons[0].c.hpPercent = 40;
+        s.them.mons.push_back(makeMon(dex, "Blissey", 85, {"seismictoss"}));
+        const Action wish{Action::Move, "wish", 0, false};
+        const Action none{Action::Move, "", 0, false};
+
+        const SimState t1 = simulateTurn(s, wish, none, dex);
+        CHECK(t1.us.wishPending == 1);
+        // Filter at LOW HP vs a harmless target so the heal-attrition branch
+        // can't be the thing that drops Wish — only the pending lock can
+        // (keeps this check meaningful under mutation).
+        SimState t1low = t1;
+        t1low.us.mons[0].c.hpPercent = 40;
+        t1low.them.mons[0].moves.clear();
+        std::vector<Action> acts{wish, {Action::Move, "scald", 0, false}};
+        filterUselessMoves(acts, t1low, true, dex);
+        bool hasWish = false;
+        for (const auto& a : acts) hasWish = hasWish || a.moveId == "wish";
+        CHECK(!hasWish);
+        // Same position with the lock cleared: Wish must survive the filter.
+        SimState clear = t1low;
+        clear.us.wishPending = 0;
+        std::vector<Action> acts2{wish, {Action::Move, "scald", 0, false}};
+        filterUselessMoves(acts2, clear, true, dex);
+        bool hasWish2 = false;
+        for (const auto& a : acts2) hasWish2 = hasWish2 || a.moveId == "wish";
+        CHECK(hasWish2);
+
+        const SimState t2 = simulateTurn(t1, none, none, dex);
+        CHECK(t2.us.wishPending == 0);
+    }
+
+    // --- Impostor: a Ditto switching in copies the opposing active's stats,
+    // types, moves and CURRENT boosts (audit: unmodeled Transform fed scarf
+    // Dittos 3-4 mons of our own boosted attacker). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "swordsdance"}));
+        s.us.mons[0].c.boosts.atk = 2;
+        s.them.mons.push_back(makeMon(dex, "Blissey", 85, {"seismictoss"}));
+        SimMon ditto = makeMon(dex, "Ditto", 86, {"transform"});
+        ditto.c.ability = "imposter";
+        ditto.c.item = "choicescarf";
+        s.them.mons.push_back(ditto);
+        const Action none{Action::Move, "", 0, false};
+        const Action toDitto{Action::Switch, "", 1, false};
+
+        const SimState after = simulateTurn(s, none, toDitto, dex);
+        const SimMon& d = after.them.mons[1];
+        CHECK(after.them.active == 1);
+        CHECK(d.c.boosts.atk == 2);                       // copied our +2
+        CHECK(d.c.stats.atk == s.us.mons[0].c.stats.atk); // copied stats
+        CHECK(d.moves == s.us.mons[0].moves);             // copied moves
+        CHECK(d.c.item == "choicescarf");                 // keeps its own item
+        // A non-Impostor switch-in must NOT copy.
+        SimState s2 = s;
+        s2.them.mons[1].c.ability = "";
+        const SimState after2 = simulateTurn(s2, none, toDitto, dex);
+        CHECK(after2.them.mons[1].c.boosts.atk == 0);
+    }
+
+    // --- Stored Power census: defensive boosts count as offensive stages for
+    // a Stored Power carrier, so the sweep census SCALE grows with CM/ID
+    // chains (audit: defensive-boost sweeps were invisible to it). Isolated
+    // from Stored Power's own BP growth: the victim is Dark (immune to it)
+    // and the damage comes from fixed-damage Seismic Toss either way, so ONLY
+    // the scale can differ between the two variants.
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Umbreon", 85, {"foulplay"}));
+        s.us.mons[0].c.hpPercent = 50;  // Seismic Toss 2HKOs at this HP
+        s.them.mons.push_back(
+            makeMon(dex, "Deoxys-Defense", 85, {"seismictoss", "storedpower"}));
+        s.them.mons[0].c.boosts.def = 4;
+        s.them.mons[0].c.boosts.spd = 4;
+        const double withSP = activeSweepCensus(s, dex);
+        SimState noSP = s;
+        noSP.them.mons[0].moves = {"seismictoss", "tackle"};
+        const double withoutSP = activeSweepCensus(noSP, dex);
+        CHECK(withoutSP > 0);            // the 2HKO registers at all
+        CHECK(withSP > withoutSP * 1.5); // scale 1.0 vs 0.45, damage identical
+    }
+
+    // --- Value-head parity: the exported net reproduces sklearn's outputs on
+    // its embedded reference vectors (guards transpose/scaler export bugs). ---
+    {
+        for (int i = 0; i < 5; ++i) {
+            const double got = bot::vh::winProbabilityNet(
+                &bot::vh::kTestInputs[i * bot::vh::kFeatures]);
+            CHECK(std::abs(got - bot::vh::kTestOutputs[i]) < 1e-6);
+            CHECK(got > 0.0 && got < 1.0);
+        }
     }
 
     if (failures == 0) {

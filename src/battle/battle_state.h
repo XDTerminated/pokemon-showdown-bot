@@ -24,6 +24,14 @@ struct ObservedPokemon {
     bool active = false;
     bool fainted = false;
     std::string lastMove;                 // last move id used (choice-lock tracking)
+    // Transform (Impostor Ditto): the species OF OURS it copied and the level
+    // that species' stats should be computed at (our mon's level — Transform
+    // copies the target's actual stats). Empty = not transformed; cleared on
+    // switch-out. Audit: unmodeled Transform cost 2 of 8 worst losses in one
+    // session — the search kept reading 0.77 into a scarf Ditto wielding our
+    // own boosted attacker.
+    std::string transformedInto;
+    int transformedLevel = 0;
     bool enteredWithHazards = false;      // switched in while our hazards were up
     bool tookEntryHazardDamage = false;   // ever chipped by SR/Spikes (rules out Boots)
     bool substitute = false;              // behind a Substitute right now
@@ -83,6 +91,11 @@ public:
     bool ourLeechSeed() const { return ourLeechSeed_; }
     bool ourConfused() const { return ourConfused_; }
     bool ourEncored() const { return ourEncored_; }
+    // Turns until OUR Future Sight / Wish click is legal again (re-clicking
+    // while one is pending -fails; observed: Future Sight twice in a row).
+    // Set on our |move|, decremented on each |turn|.
+    int ourFutureSightPending() const { return ourFutureSightPending_; }
+    int ourWishPending() const { return ourWishPending_; }
 
     // Manager-driven inference (e.g. Choice Scarf from turn order).
     ObservedPokemon* opponentActiveMutable();
@@ -110,6 +123,12 @@ private:
     bool ourEncored_ = false;
     int ourTurnsOnField_ = 0;
     int turn_ = 0;
+    int ourFutureSightPending_ = 0;
+    int ourWishPending_ = 0;
+    // Our active's species/level (from our own |switch| details): the
+    // -transform handler snapshots these into the transformed opponent.
+    std::string ourActiveSpecies_;
+    int ourActiveLevel_ = 100;
     std::string ourLastMove_;
     bool ourLastMoveFailed_ = false;
 };

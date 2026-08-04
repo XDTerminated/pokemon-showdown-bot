@@ -118,6 +118,51 @@ int main() {
         // A successful move with no -fail/-immune must never flag.
         st = feed("|move|p1a: Us|Surf|p2a: Foe\n|-damage|p2a: Foe|60/100\n");
         CHECK(!st.ourLastMoveFailed());
+
+        // --- Delayed-move locks: our Future Sight click is illegal for the
+        // two turns it is pending (set 3 on |move|, -1 per |turn|; the first
+        // |turn| after the click leaves 2). Wish runs the same cycle at 2.
+        st = feed("|move|p1a: Us|Future Sight|p2a: Foe\n");
+        CHECK(st.ourFutureSightPending() == 3);
+        st = feed("|move|p1a: Us|Future Sight|p2a: Foe\n|turn|2\n");
+        CHECK(st.ourFutureSightPending() == 2);
+        st = feed("|move|p1a: Us|Future Sight|p2a: Foe\n|turn|2\n|turn|3\n|turn|4\n");
+        CHECK(st.ourFutureSightPending() == 0);
+        // A -failed re-click while pending must NOT extend the lock.
+        st = feed(
+            "|move|p1a: Us|Future Sight|p2a: Foe\n|turn|2\n"
+            "|move|p1a: Us|Future Sight|p2a: Foe\n|-fail|p1a: Us\n|turn|3\n");
+        CHECK(st.ourFutureSightPending() == 1);
+        st = feed("|move|p1a: Us|Wish|p1a: Us\n|turn|2\n");
+        CHECK(st.ourWishPending() == 1);
+        st = feed("|move|p1a: Us|Wish|p1a: Us\n|turn|2\n|turn|3\n");
+        CHECK(st.ourWishPending() == 0);
+        // The opponent's Future Sight must not lock OUR side.
+        st = feed("|move|p2a: Foe|Future Sight|p1a: Us\n");
+        CHECK(st.ourFutureSightPending() == 0);
+
+        // --- Transform tracking: an opponent Ditto's -transform records WHICH
+        // of our mons it copied (species + level) and mirrors our boosts onto
+        // it; switching out clears the copy. ---
+        st = feed(
+            "|-boost|p1a: Us|atk|2\n"
+            "|switch|p2a: Blob|Ditto, L86|100/100\n"
+            "|-transform|p2a: Blob|p1a: Us\n");
+        {
+            const auto& blob = st.opponentTeam().back();
+            CHECK(blob.transformedInto == "Pikachu");
+            CHECK(blob.transformedLevel == 93);
+            CHECK(st.opponentBoosts().atk == 2);  // copied our +2
+        }
+        st = feed(
+            "|-boost|p1a: Us|atk|2\n"
+            "|switch|p2a: Blob|Ditto, L86|100/100\n"
+            "|-transform|p2a: Blob|p1a: Us\n"
+            "|switch|p2a: Foe|Great Tusk, L77|100/100\n");
+        {
+            const auto& blob = st.opponentTeam().back();  // Blob stays last in reveal order
+            CHECK(blob.transformedInto.empty());          // ended on switch-out
+        }
     }
 
     if (failures == 0) {

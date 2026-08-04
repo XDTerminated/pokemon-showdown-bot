@@ -55,6 +55,8 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
     if (msg.type == "turn") {
         ++ourTurnsOnField_;
         turn_ = args.empty() ? turn_ + 1 : std::atoi(args[0].c_str());
+        if (ourFutureSightPending_ > 0) --ourFutureSightPending_;
+        if (ourWishPending_ > 0) --ourWishPending_;
         return;
     }
     if (msg.type == "-weather") {
@@ -114,6 +116,27 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         if (!isOpponent(args[0])) {
             ourSubstitute_ = ourLeechSeed_ = ourConfused_ = ourEncored_ = false;
             ourTurnsOnField_ = 0;
+            if (args.size() > 1) {  // -transform snapshots these
+                ourActiveSpecies_ = speciesFromDetails(args[1]);
+                size_t pos = args[1].find(", L");
+                ourActiveLevel_ =
+                    pos == std::string::npos ? 100 : std::atoi(args[1].c_str() + pos + 3);
+            }
+        }
+    }
+
+    // Transform (Impostor): |-transform|p2a: Ditto|p1a: OurMon — the
+    // transformer copies the target's stats, types, moves AND CURRENT BOOSTS
+    // (no |-boost| messages are emitted for the copy, so mirror them here).
+    if (msg.type == "-transform" && args.size() > 1) {
+        if (isOpponent(args[0])) {
+            if (ObservedPokemon* mon = findOpponent(args[0])) {
+                mon->transformedInto = ourActiveSpecies_;
+                mon->transformedLevel = ourActiveLevel_;
+            }
+            oppBoosts_ = ourBoosts_;
+        } else {
+            ourBoosts_ = oppBoosts_;
         }
     }
 
@@ -141,6 +164,15 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         if (msg.type == "move" && args.size() > 1) {
             ourLastMove_ = util::toId(args[1]);
             ourLastMoveFailed_ = false;  // fresh click: no verdict yet
+            // Delayed-move locks: legal again on the 3rd (FS) / 2nd (Wish)
+            // |turn| after the click. Don't extend on a re-click that -failed
+            // against an existing pending (would push the window out).
+            if ((ourLastMove_ == "futuresight" || ourLastMove_ == "doomdesire") &&
+                ourFutureSightPending_ == 0) {
+                ourFutureSightPending_ = 3;
+            } else if (ourLastMove_ == "wish" && ourWishPending_ == 0) {
+                ourWishPending_ = 2;
+            }
         }
         // |-fail|p1a: Us[|...]: our own action fizzled (once-per-stay repeat,
         // Sucker Punch into no attack, blocked status...).
@@ -157,6 +189,8 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         for (auto& mon : opponents_) {
             mon.active = false;
             mon.substitute = mon.leechSeed = mon.confused = mon.encored = false;
+            mon.transformedInto.clear();  // Transform ends on switch-out
+            mon.transformedLevel = 0;
         }
         ObservedPokemon* mon = upsertOpponent(args[0], args.size() > 1 ? args[1] : "");
         if (args.size() > 2) mon->condition = args[2];

@@ -8,6 +8,7 @@
 #include "bot/mcts.h"
 #include "bot/search.h"
 #include "bot/win_prob.h"
+#include "bot/win_prob_net.h"
 #include "util/ids.h"
 
 // Heuristic thresholds and weights come from the strategy research (see
@@ -143,6 +144,22 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
                  : (predicted.possibleItems.size() == 1 ? predicted.possibleItems[0] : "");
     // Disguise approximation: any HP loss means the disguise is gone.
     if (c.hpPercent < 100) c.disguiseBusted = true;
+    // Transformed Ditto IS our mon: stats (not HP), types, weight copied at
+    // our mon's level; its item stays its own (Scarf) and its boosts are
+    // already mirrored by battle_state on |-transform|. Audit: the unmodeled
+    // copy cost 2 of 8 worst losses in one session — search read 0.77 into a
+    // scarf Ditto wielding our own boosted attacker and fed it 4 mons.
+    if (!mon.transformedInto.empty()) {
+        if (const data::Species* ts = dex_.species(mon.transformedInto)) {
+            const int hpStat = c.stats.hp;  // Transform keeps the user's HP
+            c.stats = battle::calc::estimateRandbatsStats(
+                ts->baseStats, mon.transformedLevel > 0 ? mon.transformedLevel : c.level);
+            c.stats.hp = hpStat;
+            c.types = ts->types;
+            c.weightKg = ts->weightkg;
+            c.ability = "";  // copied ability unknown-safe (it is NOT Imposter)
+        }
+    }
     return c;
 }
 
@@ -484,6 +501,33 @@ double SmartAgent::hazardEntryCost(const battle::TeamSlot& slot,
     return cost;
 }
 
+// The logistic calibration, kept for COUNTERFACTUAL deltas: gates that
+// compare P(win|v) against P(win|v - penalty) need a curve that responds
+// smoothly and monotonically to v alone. The net spreads its weight across
+// 17 features, so a pure v-shift barely moves it — swapping it into the
+// delta gates silently disarmed the sack/churn/sweep thresholds (14 agent
+// checks caught it). Absolute reads use the net (contextPWin below).
+double SmartAgent::contextPWinLogistic(const battle::Request& req,
+                                       const battle::BattleState& state,
+                                       double v) const {
+    int ourAlive = 0;
+    double ourHp = 0;
+    for (const auto& slot : req.team) {
+        if (!slot.fainted()) ++ourAlive;
+        if (slot.active && !slot.fainted()) ourHp = slotHpPercent(slot);
+    }
+    const int hidden = std::max(0, 6 - static_cast<int>(state.opponentTeam().size()));
+    int oppAlive = hidden;
+    for (const auto& mon : state.opponentTeam()) {
+        if (!mon.fainted) ++oppAlive;
+    }
+    const battle::ObservedPokemon* opp = state.opponentActive();
+    const double oppHp = opp ? opp->hpPercent() : 100.0;
+    return winProbability(v, ourAlive, oppAlive, ourHp, oppHp, state.turn(), hidden,
+                          hazardScore(state.ourConditions()),
+                          hazardScore(state.opponentConditions()));
+}
+
 double SmartAgent::contextPWin(const battle::Request& req,
                                const battle::BattleState& state, double v) const {
     int ourAlive = 0;
@@ -501,9 +545,42 @@ double SmartAgent::contextPWin(const battle::Request& req,
     }
     const battle::ObservedPokemon* opp = state.opponentActive();
     const double oppHp = opp ? opp->hpPercent() : 100.0;
-    return winProbability(v, ourAlive, oppAlive, ourHp, oppHp, state.turn(), hidden,
-                          hazardScore(state.ourConditions()),
-                          hazardScore(state.opponentConditions()));
+    const double hazOur = hazardScore(state.ourConditions());
+    const double hazOpp = hazardScore(state.opponentConditions());
+    // The logistic calibration stays as a FEATURE of the value head (stage 2):
+    // the 17-64-32-1 net corrects exactly where it is systematically wrong
+    // (opp >=+3 boosts: calib said 0.36, truth 0.18, net 0.13; grouped
+    // held-out AUC 0.738 vs 0.62). Same probability-unit consumers as before.
+    const double pwinOld =
+        winProbability(v, ourAlive, oppAlive, ourHp, oppHp, state.turn(), hidden,
+                       hazOur, hazOpp);
+    const battle::Boosts ob =
+        opp && opp->active ? state.opponentBoosts() : battle::Boosts{};
+    const battle::Boosts ub = state.ourBoosts();
+    const auto posSum = [](const battle::Boosts& b) {
+        return std::max(0, b.atk) + std::max(0, b.def) + std::max(0, b.spa) +
+               std::max(0, b.spd) + std::max(0, b.spe);
+    };
+    bool ourStatus = false, ourTera = false;
+    for (const auto& slot : req.team) {
+        if (slot.active && !slot.fainted()) {
+            ourStatus = !slot.statusToken().empty();
+        }
+        if (slot.terastallized) ourTera = true;
+    }
+    bool oppTera = false;
+    for (const auto& mon : state.opponentTeam()) {
+        if (!mon.teraType.empty()) oppTera = true;
+    }
+    const double feat[vh::kFeatures] = {
+        v, pwinOld, static_cast<double>(ourAlive - oppAlive),
+        static_cast<double>(ourAlive), static_cast<double>(oppAlive), ourHp, oppHp,
+        static_cast<double>(state.turn()), static_cast<double>(hidden),
+        static_cast<double>(posSum(ub)), static_cast<double>(posSum(ob)),
+        ourStatus ? 1.0 : 0.0,
+        opp && !opp->status.empty() ? 1.0 : 0.0,
+        ourTera ? 1.0 : 0.0, oppTera ? 1.0 : 0.0, hazOur, hazOpp};
+    return vh::winProbabilityNet(feat);
 }
 
 bool SmartAgent::sweepCostsPWin(const battle::ObservedPokemon& opp,
@@ -511,7 +588,8 @@ bool SmartAgent::sweepCostsPWin(const battle::ObservedPokemon& opp,
                                 const battle::BattleState& state, double v) const {
     const double pen = sweepPenalty(opp, req.team, state);
     if (pen <= 0) return false;
-    const double deltaP = contextPWin(req, state, v) - contextPWin(req, state, v - pen);
+    const double deltaP = contextPWinLogistic(req, state, v) -
+                          contextPWinLogistic(req, state, v - pen);
     return deltaP > 0.08;
 }
 
@@ -1071,7 +1149,16 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                                     newest.oppSpecies == middle.oppSpecies;
             const bool theyGain = sameOppMon && (newest.oppBoosts > oldest.oppBoosts ||
                                                  newest.oppHp > oldest.oppHp);
-            if (weBleed || theyGain) {
+            // Net-zero stalemate: the same DAMAGING move three times into the
+            // same mon whose HP never net-dropped is no progress even when
+            // nobody is bleeding — the out-heal loop the gain/bleed tests
+            // can't see (audit: 8 turns of EQ into Morning Sun, pwin bled
+            // 0.53->0.05 with no single-turn alarm while our HP stayed full).
+            // Status clicks are excluded: repeating setup is not a stall.
+            const data::MoveData* clickMd = dex_.move(newest.move);
+            const bool stalemate = sameOppMon && clickMd &&
+                                   clickMd->category != data::MoveCategory::Status;
+            if (weBleed || theyGain || stalemate) {
                 noProgress = true;
                 stuckMove = newest.move;
             }
@@ -1555,6 +1642,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     }
     sim.us.active = activeIdx;
     sim.us.teraAvailable = teraAvailable && !sim.us.teraUsed;
+    // Delayed-move locks observed from the protocol: the sim's uselessMove
+    // veto drops the illegal re-click at the root, not just in lookahead.
+    sim.us.futureSightPending = state.ourFutureSightPending();
+    sim.us.wishPending = state.ourWishPending();
 
     // Root switch veto: never generate a switch into a bench mon the opponent's
     // EXPECTED best hit kills on arrival. If every candidate is doomed and
@@ -1748,6 +1839,18 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
         }
         m.moves = p.possibleMoves;
+        // A transformed Ditto's real moves are OUR copied mon's moves, not
+        // its predicted set ({transform}). Matched by species off our team.
+        if (!mon.transformedInto.empty()) {
+            for (const auto& slot : req.team) {
+                const std::string slotSpecies =
+                    slot.details.substr(0, slot.details.find(','));
+                if (slotSpecies == mon.transformedInto) {
+                    m.moves = slot.moves;
+                    break;
+                }
+            }
+        }
         // From the possible-move UNION: survives world sampling replacing m.moves
         // with a concrete 4-move set (evaluate() fears Def stages either way).
         m.bodyPressThreat = contains(p.possibleMoves, "bodypress");
@@ -1884,8 +1987,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // loop IS the churn.
         const bool clearEdge =
             best.hasBestMove &&
-            contextPWin(req, state, best.value) -
-                    contextPWin(req, state, best.bestMoveValue) >
+            contextPWinLogistic(req, state, best.value) -
+                    contextPWinLogistic(req, state, best.bestMoveValue) >
                 0.04;
         const bool stayingLethal = threat.maxPercent >= ourHp;
         // Never voluntarily withdraw the ONLY mon whose best attack covers

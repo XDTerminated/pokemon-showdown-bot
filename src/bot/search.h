@@ -1,5 +1,6 @@
 #pragma once
 
+#include <random>
 #include <string>
 #include <vector>
 
@@ -104,6 +105,13 @@ struct SimSide {
     int hiddenCount = 0;       // opponent mons not yet revealed (count into the eval)
     bool teraAvailable = false;  // may still terastallize (generates tera actions)
     bool teraUsed = false;       // -75 eval once spent (poke-engine USED_TERA)
+    // Delayed-move locks: re-clicking Future Sight / Doom Desire / Wish while
+    // one is pending FAILS in the real game. Counters are turns until the
+    // click becomes legal again (FS: 3, Wish: 2), decremented in endOfTurn;
+    // uselessMove vetoes the re-click while > 0. Side-scoped: Future Sight
+    // stays pending across the user switching out.
+    int futureSightPending = 0;
+    int wishPending = 0;
 };
 
 struct SimState {
@@ -130,9 +138,16 @@ double evaluate(const SimState& s, const data::Dex& dex);
 double activeSweepCensus(const SimState& s, const data::Dex& dex);
 
 // Simultaneous-turn resolution: switches first, then moves by priority/speed.
-// Damage uses expected rolls; faints trigger a greedy replacement.
+// Faints trigger a greedy replacement. With rng == nullptr, chance events are
+// EV-smeared (expected damage roll x accuracy, fractional act chances) — the
+// mode the deterministic maximin and every threat-sizing helper want. With an
+// rng, chance events are SAMPLED (hit/miss, damage roll, full turn loss,
+// confusion self-hit, Protect): the MCTS playout mode, where averaging over
+// visits prices risk correctly. EV mode read an 80%-accurate lethal hit as a
+// guaranteed sub-lethal one (~46% "expected") — the bot burn-stalled a last-mon
+// endgame it was 80% to lose on the spot instead of racing.
 SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
-                      const data::Dex& dex);
+                      const data::Dex& dex, std::mt19937* rng = nullptr);
 
 // Depth-limited maximin: our action maximizing the worst case over their
 // actions, recursing `depth` simulated turns. Prunes to the top candidate
