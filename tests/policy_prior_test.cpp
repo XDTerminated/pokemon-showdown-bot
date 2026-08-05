@@ -82,6 +82,49 @@ int main(int argc, char** argv) {
         CHECK(p[0] > 0.0 && p[1] > 0.0);
     }
 
+    // (c) Live-profile tendency reweight: the SAME position priced twice —
+    // once with a heavy-pivot profile (observed 0.6 over 20 decisions;
+    // shrunk = (8*0.152 + 0.6*20)/28 = 0.472, ratio 3.1 clamps to the 2.0
+    // cap), once unprofiled. The switch rows must gain strictly more total
+    // mass under the profile, and the 0.65/n uniform floor (applied AFTER
+    // the reweight) must survive on every row.
+    {
+        search::SimState s;
+        s.us.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));
+        s.them.mons.push_back(makeMon(dex, "Weavile", 80, {"iceshard", "swordsdance"}));
+        s.them.mons.push_back(makeMon(dex, "Rotom-Wash", 80, {"hydropump"}));
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        std::vector<search::Action> theirs = {
+            {search::Action::Move, "iceshard", 0, false},
+            {search::Action::Move, "swordsdance", 0, false},
+            {search::Action::Switch, "", 1, false},
+            {search::Action::Switch, "", 2, false},
+        };
+        const auto base = policy::opponentActionPriors(s, theirs, dex);
+        s.themProfile.pivotRate = 0.6;
+        s.themProfile.decisions = 20;
+        const auto prof = policy::opponentActionPriors(s, theirs, dex);
+        CHECK(base.size() == 4 && prof.size() == 4);
+        CHECK(std::abs(base[0] + base[1] + base[2] + base[3] - 1.0) < 1e-9);
+        CHECK(std::abs(prof[0] + prof[1] + prof[2] + prof[3] - 1.0) < 1e-9);
+        // Switch mass strictly up, move mass strictly down (mass conserves).
+        CHECK(prof[2] + prof[3] > base[2] + base[3] + 1e-9);
+        CHECK(prof[0] + prof[1] < base[0] + base[1] - 1e-9);
+        // The blend floor: 0.65 uniform share of n=4 rows, reweight or not.
+        for (int i = 0; i < 4; ++i) {
+            CHECK(prof[i] >= 0.65 / 4.0 - 1e-12);
+            CHECK(base[i] >= 0.65 / 4.0 - 1e-12);
+        }
+        // Unknown rates (-1) leave the setup/status classes untouched: only
+        // pivotRate was set, so a profile with ALL rates unknown must
+        // reproduce the unprofiled numbers exactly.
+        search::SimState s2 = s;
+        s2.themProfile = search::OpponentProfile{};
+        s2.themProfile.decisions = 20;  // decisions without rates: still no-op
+        const auto same = policy::opponentActionPriors(s2, theirs, dex);
+        for (int i = 0; i < 4; ++i) CHECK(std::abs(same[i] - base[i]) < 1e-12);
+    }
+
     if (failures == 0) {
         std::printf("OK: policy prior checks passed\n");
         return 0;

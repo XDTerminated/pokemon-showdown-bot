@@ -104,6 +104,24 @@ double bestEffDamage(const ThreatTable& tt, const std::vector<std::string>& defT
     return best;
 }
 
+// Population base rates of the profiled action classes, measured over the
+// S27 live rows (share of all opponent decisions that were voluntary
+// switches, and of move clicks that were setup / non-setup status). The
+// per-opponent tendency reweight shrinks observed rates toward these.
+constexpr double kPopPivotRate = 0.152;
+constexpr double kPopSetupRate = 0.07;
+constexpr double kPopStatusRate = 0.18;
+
+// Multiplier for one action class from the live profile: Bayesian shrink of
+// the observed rate toward the population rate (8 pseudo-observations), then
+// the ratio to population, clamped — the profile may steer, never dominate.
+// rate < 0 = unknown: no reweight.
+double tendencyMultiplier(double observed, double pop, int decisions) {
+    if (observed < 0) return 1.0;
+    const double shrunk = (8.0 * pop + observed * decisions) / (8.0 + decisions);
+    return std::clamp(shrunk / pop, 0.5, 2.0);
+}
+
 // Positive stages of the five battle stats (the extractor's boostsSum).
 int positiveBoostSum(const battle::Boosts& b) {
     int s = 0;
@@ -265,8 +283,37 @@ std::vector<double> opponentActionPriors(const SimState& s,
         p[i] = std::exp(scores[i] - mx);
         z += p[i];
     }
+    for (size_t i = 0; i < n; ++i) p[i] /= z;
+
+    // Live per-opponent tendency reweight, on the softmax mass BEFORE the
+    // uniform blend (so the floor below survives untouched): each profiled
+    // class — switches, setup moves (selfBoostSum>0), non-setup status moves
+    // — gets its mass scaled by how much more/less often THIS opponent picks
+    // that class than the population, then renormalized. Unknown profile
+    // (rates -1, under 5 logged decisions) multiplies by exactly 1.
+    const search::OpponentProfile& prof = s.themProfile;
+    const double swMult =
+        tendencyMultiplier(prof.pivotRate, kPopPivotRate, prof.decisions);
+    const double setupMult =
+        tendencyMultiplier(prof.setupRate, kPopSetupRate, prof.decisions);
+    const double statusMult =
+        tendencyMultiplier(prof.statusRate, kPopStatusRate, prof.decisions);
+    double zr = 0.0;
     for (size_t i = 0; i < n; ++i) {
-        p[i] = 0.35 * (p[i] / z) + 0.65 * uniform;
+        const Action& a = theirActions[i];
+        if (a.kind == Action::Switch) {
+            p[i] *= swMult;
+        } else if (const data::MoveData* md = dex.move(a.moveId)) {
+            if (md->selfBoostSum > 0) {  // setup only — never double-counted
+                p[i] *= setupMult;
+            } else if (md->category == data::MoveCategory::Status) {
+                p[i] *= statusMult;
+            }
+        }
+        zr += p[i];
+    }
+    for (size_t i = 0; i < n; ++i) {
+        p[i] = 0.35 * (p[i] / zr) + 0.65 * uniform;
     }
     return p;
 }

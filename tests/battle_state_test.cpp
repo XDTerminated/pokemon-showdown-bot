@@ -165,6 +165,62 @@ int main() {
         }
     }
 
+    // --- Opponent action log: every |move| and every |switch| is one logged
+    // decision; |drag| is phaze-forced and must NOT log; a switch replacing
+    // their FAINTED active is flagged afterOwnFaint (rule-forced, not a
+    // pivot read). ---
+    {
+        const std::string script =
+            ">battle-gen9randombattle-3\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Pikachu, L93|100/100\n"
+            "|switch|p2a: A|Great Tusk, L77|100/100\n"      // 0: lead switch
+            "|turn|1\n"
+            "|move|p1a: Us|Surf|p2a: A\n"                   // ours: never logged
+            "|move|p2a: A|Headlong Rush|p1a: Us\n"          // 1: move
+            "|turn|2\n"
+            "|switch|p2a: B|Iron Valiant, L77|100/100\n"    // 2: voluntary (A stood)
+            "|turn|3\n"
+            "|move|p2a: B|Swords Dance|p2a: B\n"            // 3: move
+            "|turn|4\n"
+            "|switch|p2a: A|Great Tusk, L77|100/100\n"      // 4: voluntary (B stood)
+            "|turn|5\n"
+            "|move|p2a: A|Knock Off|p1a: Us\n"              // 5: move
+            "|faint|p2a: A\n"
+            "|switch|p2a: B|Iron Valiant, L77|100/100\n"    // 6: post-faint (forced)
+            "|turn|6\n"
+            "|move|p2a: B|Moonblast|p1a: Us\n"              // 7: move
+            "|faint|p2a: B\n"
+            "|switch|p2a: C|Skarmory, L80|100/100\n"        // 8: post-faint (forced)
+            "|turn|7\n"
+            "|drag|p2a: D|Corviknight, L80|100/100\n"       // phazed in: NOT logged
+            "|switch|p1a: Us|Blissey, L80|100/100\n";       // ours: never logged
+        battle::BattleState st;
+        for (const auto& msg : protocol::parseFrame(script)) {
+            st.observe(msg, "ourbot");
+        }
+        const auto& log = st.oppActionLog();
+        CHECK(log.size() == 9);  // 4 moves + 5 switches; drag and our lines absent
+        int voluntary = 0, postFaint = 0, moves = 0;
+        for (const auto& rec : log) {
+            if (!rec.isSwitch) ++moves;
+            else if (rec.afterOwnFaint) ++postFaint;
+            else ++voluntary;
+        }
+        CHECK(moves == 4);
+        CHECK(voluntary == 3);
+        CHECK(postFaint == 2);
+        // Per-record flags and payloads, in decision order.
+        CHECK(log[0].isSwitch && !log[0].afterOwnFaint && log[0].turn == 0);
+        CHECK(!log[1].isSwitch && log[1].moveId == "headlongrush" && log[1].turn == 1);
+        CHECK(log[2].isSwitch && !log[2].afterOwnFaint);
+        CHECK(!log[3].isSwitch && log[3].moveId == "swordsdance");
+        CHECK(log[4].isSwitch && !log[4].afterOwnFaint);
+        CHECK(log[6].isSwitch && log[6].afterOwnFaint);   // A fainted first
+        CHECK(!log[7].isSwitch && log[7].moveId == "moonblast");
+        CHECK(log[8].isSwitch && log[8].afterOwnFaint);   // B fainted first
+    }
+
     if (failures == 0) {
         std::printf("OK: all battle-state checks passed\n");
         return 0;

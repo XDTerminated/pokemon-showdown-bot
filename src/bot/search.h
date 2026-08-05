@@ -114,6 +114,18 @@ struct SimSide {
     int wishPending = 0;
 };
 
+// Live behavior profile of THIS opponent, derived by the agent from
+// BattleState::oppActionLog(): observed rates of voluntary switching, setup
+// clicks and status clicks over their logged decisions. -1 = unknown (too few
+// observations) — the policy prior applies no reweight then. Only consumed by
+// opponentActionPriors' tendency reweight.
+struct OpponentProfile {
+    double pivotRate = -1;   // voluntary switches / decisions
+    double setupRate = -1;   // selfBoostSum>0 moves / moves
+    double statusRate = -1;  // Status-category non-setup moves / moves
+    int decisions = 0;       // logged decisions backing the rates
+};
+
 struct SimState {
     SimSide us, them;
     std::string weather;
@@ -121,6 +133,9 @@ struct SimState {
     // Battle turn number: set from BattleState at the root, +1 per simulated
     // turn. Only consumed by the imitation policy prior's turn feature.
     int turn = 0;
+    // Their live profile: set at the root when enough decisions are logged,
+    // copied unchanged through sampling/simulation.
+    OpponentProfile themProfile;
 };
 
 struct Action {

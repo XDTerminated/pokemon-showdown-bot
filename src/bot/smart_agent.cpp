@@ -1860,6 +1860,35 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     sim.them.active = oppIdx;
     sim.them.hiddenCount = static_cast<int>(6 - state.opponentTeam().size());
 
+    // Live opponent profile: their logged decisions -> tendency rates the
+    // policy prior reweights toward (how THIS opponent actually plays, not
+    // the population average). Post-faint switches are rule-forced, never a
+    // read. Setup and status are exclusive classes (Swords Dance is setup,
+    // not status — matching the prior's reweight classification). Under 5
+    // decisions the profile stays at its -1 unknowns: too few observations.
+    {
+        const auto& log = state.oppActionLog();
+        const int decisions = static_cast<int>(log.size());
+        if (decisions >= 5) {
+            int voluntarySwitches = 0, moveCount = 0, setupMoves = 0, statusMoves = 0;
+            for (const auto& rec : log) {
+                if (rec.isSwitch) {
+                    if (!rec.afterOwnFaint) ++voluntarySwitches;
+                    continue;
+                }
+                ++moveCount;
+                const data::MoveData* md = dex_.move(rec.moveId);
+                if (!md) continue;
+                if (md->selfBoostSum > 0) ++setupMoves;
+                else if (md->category == data::MoveCategory::Status) ++statusMoves;
+            }
+            sim.themProfile.decisions = decisions;
+            sim.themProfile.pivotRate = voluntarySwitches / double(std::max(1, decisions));
+            sim.themProfile.setupRate = setupMoves / double(std::max(1, moveCount));
+            sim.themProfile.statusRate = statusMoves / double(std::max(1, moveCount));
+        }
+    }
+
     // Root eval BEFORE acting: log values as deltas so they're calibrated
     // (maximin's worst-casing gives absolute values a pessimistic offset).
     // For MCTS the root eval is computed PER SAMPLED WORLD, never on the

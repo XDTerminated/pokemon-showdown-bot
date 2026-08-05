@@ -186,6 +186,19 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
 
     if (msg.type == "switch" || msg.type == "drag" || msg.type == "replace") {
         // |switch|p2a: Nick|Great Tusk, L77|100/100
+        // Profile log: a |switch| is one of their decisions (|drag| is forced
+        // by a phaze, |replace| is Illusion bookkeeping — neither is). It's a
+        // pivot READ only if their previous active was still standing; a
+        // fainted previous active (its faint handler cleared the active flag,
+        // so nobody is active now) makes the switch rule-forced.
+        if (msg.type == "switch") {
+            bool hadActive = false;
+            for (const auto& mon : opponents_) {
+                if (mon.active) hadActive = true;
+            }
+            const bool afterOwnFaint = !hadActive && !opponents_.empty();
+            oppActions_.push_back({turn_, /*isSwitch=*/true, "", afterOwnFaint});
+        }
         for (auto& mon : opponents_) {
             mon.active = false;
             mon.substitute = mon.leechSeed = mon.confused = mon.encored = false;
@@ -209,6 +222,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         ObservedPokemon* mon = findOpponent(args[0]);
         if (mon && args.size() > 1) {
             const std::string moveId = util::toId(args[1]);
+            oppActions_.push_back({turn_, /*isSwitch=*/false, moveId, false});
             mon->lastMove = moveId;
             bool known = false;
             for (const auto& m : mon->moves) {

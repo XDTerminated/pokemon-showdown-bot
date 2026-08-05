@@ -54,6 +54,17 @@ struct Boosts {
     void reset() { *this = Boosts{}; }
 };
 
+// One opponent decision, logged raw (dex-free) for live per-opponent
+// profiling: the agent derives pivot/setup/status tendencies from this and
+// the policy prior reweights toward how THIS opponent actually plays.
+struct OppActionRecord {
+    int turn = 0;               // battle turn the action happened on
+    bool isSwitch = false;      // |switch| (voluntary or post-faint); else |move|
+    std::string moveId;         // move id for moves, "" for switches
+    bool afterOwnFaint = false; // switch replaced their FAINTED active: forced
+                                // by the rules, not a read — not a pivot
+};
+
 // Per-side field conditions that affect damage/switching.
 struct SideConditions {
     bool reflect = false, lightScreen = false, auroraVeil = false;
@@ -97,6 +108,11 @@ public:
     int ourFutureSightPending() const { return ourFutureSightPending_; }
     int ourWishPending() const { return ourWishPending_; }
 
+    // Every opponent decision in order: |move| lines and |switch| lines
+    // (|drag| and |replace| are not decisions). Raw material for the agent's
+    // live opponent profile.
+    const std::vector<OppActionRecord>& oppActionLog() const { return oppActions_; }
+
     // Manager-driven inference (e.g. Choice Scarf from turn order).
     ObservedPokemon* opponentActiveMutable();
     const SideConditions& ourConditions() const { return ourConditions_; }
@@ -113,6 +129,7 @@ private:
 
     std::string ourSide_;
     std::vector<ObservedPokemon> opponents_;                // reveal order
+    std::vector<OppActionRecord> oppActions_;               // their decisions in order
     std::unordered_map<std::string, size_t> byNickname_;    // ident nickname -> index
 
     Boosts ourBoosts_, oppBoosts_;                          // active mons only
