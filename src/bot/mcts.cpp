@@ -1,9 +1,7 @@
 #include "bot/mcts.h"
 
 #include "bot/policy_prior.h"
-#include "bot/win_prob.h"
 
-#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -20,27 +18,9 @@ namespace {
 using search::Action;
 using search::SimState;
 
-// Calibrated leaf value: winProbability() on the leaf state. Backing up TRUE
-// win probabilities makes averaging maximize P(win) by construction — the
-// search gambles when behind and consolidates when ahead with no explicit
-// risk knob. (The old sigmoid(eval - rootEval) squash averaged in EVAL
-// space, which is risk-neutral there: a guaranteed small chip outscored a
-// 25% chance to remove a sweeper even when the gamble maximized P(win).)
-double leafValue(const SimState& s, const data::Dex& dex) {
-    int ourAlive = 0, oppAlive = s.them.hiddenCount;
-    for (const auto& m : s.us.mons) {
-        if (!m.fainted()) ++ourAlive;
-    }
-    for (const auto& m : s.them.mons) {
-        if (!m.fainted()) ++oppAlive;
-    }
-    const double ourHp =
-        std::max(0.0, static_cast<double>(s.us.mons[s.us.active].c.hpPercent));
-    const double oppHp =
-        std::max(0.0, static_cast<double>(s.them.mons[s.them.active].c.hpPercent));
-    return winProbability(search::evaluate(s, dex), ourAlive, oppAlive, ourHp,
-                          oppHp, s.turn, s.them.hiddenCount,
-                          hazardScore(s.us.cond), hazardScore(s.them.cond));
+// ~200 eval points ~ certain win (poke-engine mcts.rs).
+double sigmoid(double x) {
+    return 1.0 / (1.0 + std::exp(-0.0125 * x));
 }
 
 struct SideStats {
@@ -137,12 +117,12 @@ bool sideAlive(const search::SimSide& side) {
 
 // One MCTS iteration: descend by decoupled UCB1, expand, evaluate, backprop.
 // Returns the leaf value from OUR perspective in [0,1].
-double iterate(Node& node, const SimState& s, const data::Dex& dex,
+double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootEval,
                int depthLeft, std::mt19937& rng) {
     // Terminal or depth cap.
     if (!sideAlive(s.us)) return 0.0;
     if (!sideAlive(s.them) && s.them.hiddenCount == 0) return 1.0;
-    if (depthLeft <= 0) return leafValue(s, dex);
+    if (depthLeft <= 0) return sigmoid(search::evaluate(s, dex) - rootEval);
 
     if (node.us.actions.empty()) initNode(node, s, dex);
 
@@ -161,12 +141,12 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex,
         value = !sideAlive(next.us) ? 0.0
                 : (!sideAlive(next.them) && next.them.hiddenCount == 0)
                     ? 1.0
-                    : leafValue(next, dex);
+                    : sigmoid(search::evaluate(next, dex) - rootEval);
         node.children.emplace(key, std::make_unique<Node>());
     } else {
         // Descend into the child with THIS visit's sampled state (iterate's
         // entry checks handle a sample that ended the game).
-        value = iterate(*child->second, next, dex, depthLeft - 1, rng);
+        value = iterate(*child->second, next, dex, rootEval, depthLeft - 1, rng);
     }
 
     node.visits += 1;
@@ -184,11 +164,12 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
     static thread_local std::mt19937 rng{std::random_device{}()};
     Node rootNode;
     initNode(rootNode, root, dex);
+    const double rootEval = search::evaluate(root, dex);
 
     const auto start = std::chrono::steady_clock::now();
     int iterations = 0;
     while (true) {
-        iterate(rootNode, root, dex, /*depthLeft=*/12, rng);
+        iterate(rootNode, root, dex, rootEval, /*depthLeft=*/12, rng);
         if (++iterations % 256 == 0) {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::steady_clock::now() - start)
