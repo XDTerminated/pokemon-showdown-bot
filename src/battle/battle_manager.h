@@ -130,6 +130,7 @@ private:
     int maxBattles_;
     int concurrent_;  // target number of simultaneous ladder games
     bool ladder_;
+    bool setTimer_;  // send /timer on at battle start (off for friendlies)
     std::string agentName_;  // "smart" (default), "effective", "random"
     int searchDepth_;        // SmartAgent ctor args, kept for per-room creation
     int searchTimeMs_;

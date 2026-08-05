@@ -92,6 +92,10 @@ struct SimMon {
     // Belly Drum / Fillet Away / Clangorous Soul fail on a repeat); cleared
     // when the mon switches out.
     std::vector<std::string> usedOnceMoves;
+    // Protean/Libero already fired this stay: the type change is ONCE per
+    // switch-in (gen 9), so later moves do NOT re-change the typing. Cleared
+    // when the mon switches out.
+    bool proteanUsed = false;
     // Root-only hard veto set by the agent: this bench mon dies on arrival to
     // the opponent's possible-move union, so never generate the switch.
     bool rootSwitchVeto = false;
@@ -124,6 +128,15 @@ struct OpponentProfile {
     double setupRate = -1;   // selfBoostSum>0 moves / moves
     double statusRate = -1;  // Status-category non-setup moves / moves
     int decisions = 0;       // logged decisions backing the rates
+    // CONDITIONAL pivot rate: voluntary switches among decisions made while
+    // their active was type-threatened by ours (policy::speciesThreatens —
+    // our pool holds a >=2x damaging move into their typing; HP ignored, the
+    // log never recorded it). The context-free pivotRate let a stayer keep
+    // its switch mass — we insured against pivots they never make (Mudsdale
+    // vs a staying Magnezone clicked coverage into thin air all game).
+    // -1 until >= 3 threatened decisions are logged.
+    double threatPivotRate = -1;
+    int threatDecisions = 0;  // threatened decisions backing threatPivotRate
 };
 
 struct SimState {

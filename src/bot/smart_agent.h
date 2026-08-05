@@ -255,7 +255,11 @@ private:
     // id). After ONE sack vs the same mon, the next candidate must earn the
     // feed (chip >= 15% or outspeed-and-threaten) or the best revenge
     // candidate goes instead — 4 consecutive sacks fed 4 mons to one
-    // Salazzle in the audit (30/34 sack firings were in losses).
+    // Salazzle in the audit (30/34 sack firings were in losses). After TWO
+    // sacks vs the same mon, the scored-sack branch is disabled outright for
+    // the rest of the battle (both pickSwitch and choose's root-veto mirror)
+    // and the hold/survival-margin logic takes over — the earn bar alone
+    // still fed 3-4 mons to one sweeper (S25 seq242, S26 g71).
     std::map<std::string, int> sacksAgainst_;
 };
 

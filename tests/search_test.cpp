@@ -1310,6 +1310,43 @@ int main(int argc, char** argv) {
         CHECK(withSP > withoutSP * 1.5); // scale 1.0 vs 0.45, damage identical
     }
 
+    // --- Protean: the user becomes the move's type as it uses it — fresh
+    // STAB (~1.5x) on a non-native-type move — but only ONCE per switch-in:
+    // a later different-type move does NOT re-change the typing. Switching
+    // out re-arms the change. ---
+    {
+        SimState s;
+        SimMon gren = makeMon(dex, "Greninja", 80, {"icebeam", "lowkick"});
+        gren.c.ability = "protean";  // Water/Dark natively: Ice Beam is non-STAB
+        s.us.mons.push_back(gren);
+        s.us.mons.push_back(makeMon(dex, "Corviknight", 80, {"bravebird"}));
+        s.them.mons.push_back(makeMon(dex, "Blissey", 85, {"seismictoss"}));  // neutral to Ice
+        const Action beam{Action::Move, "icebeam", 0, false};
+        const Action kick{Action::Move, "lowkick", 0, false};
+        const Action none{Action::Move, "", 0, false};
+
+        // Same turn without the ability: Protean's Ice Beam must land ~1.5x.
+        SimState plain = s;
+        plain.us.mons[0].c.ability = "";
+        const double dealtPlain =
+            100 - simulateTurn(plain, beam, none, dex).them.mons[0].c.hpPercent;
+        const SimState t1 = simulateTurn(s, beam, none, dex);
+        const double dealtProtean = 100 - t1.them.mons[0].c.hpPercent;
+        CHECK(dealtPlain > 0);
+        CHECK(dealtProtean > 1.35 * dealtPlain);  // STAB happened...
+        CHECK(dealtProtean < 1.65 * dealtPlain);  // ...and ONLY STAB
+        CHECK(t1.us.mons[0].c.types.size() == 1 && t1.us.mons[0].c.types[0] == "Ice");
+        CHECK(t1.us.mons[0].proteanUsed);
+
+        // Once per switch-in: the Low Kick click must NOT re-change the typing.
+        const SimState t2 = simulateTurn(t1, kick, none, dex);
+        CHECK(t2.us.mons[0].c.types.size() == 1 && t2.us.mons[0].c.types[0] == "Ice");
+
+        // Switching out re-arms the change for the next stay.
+        const SimState t3 = simulateTurn(t2, {Action::Switch, "", 1, false}, none, dex);
+        CHECK(!t3.us.mons[0].proteanUsed);
+    }
+
     // --- Value-head parity: the exported net reproduces sklearn's outputs on
     // its embedded reference vectors (guards transpose/scaler export bugs). ---
     {

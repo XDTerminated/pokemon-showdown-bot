@@ -6,6 +6,7 @@
 #include <map>
 
 #include "bot/mcts.h"
+#include "bot/policy_prior.h"
 #include "bot/search.h"
 #include "bot/win_prob.h"
 #include "util/ids.h"
@@ -55,6 +56,20 @@ void applyStickyWebOnEntry(Combatant& c, const battle::SideConditions& ourSide) 
         c.item != "heavydutyboots") {
         c.boosts.spe = std::max(-6, c.boosts.spe - 1);
     }
+}
+
+// Protean / Libero incoming worst-case: until the once-per-switch-in type
+// change is burned (no live typechange override yet), whichever move the user
+// clicks next arrives with fresh STAB — so each candidate move is priced with
+// the attacker typed as that move. No-op for other abilities, terastallized
+// attackers (tera locks the typing), and typeless moves.
+void applyProteanType(Combatant& attacker, const battle::ObservedPokemon& mon,
+                      const data::MoveData& move) {
+    if (attacker.ability != "protean" && attacker.ability != "libero") return;
+    if (!mon.typesOverride.empty() || !attacker.teraType.empty() || move.type.empty()) {
+        return;
+    }
+    attacker.types = {move.type};
 }
 
 // Abilities that block a non-volatile status.
@@ -159,6 +174,10 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
             c.ability = "";  // copied ability unknown-safe (it is NOT Imposter)
         }
     }
+    // Live typechange (Protean/Libero burn, Soak, ...) overrides everything
+    // above — including a Transform copy, since the typechange message
+    // arrived after the copy took its types.
+    if (!mon.typesOverride.empty()) c.types = mon.typesOverride;
     return c;
 }
 
@@ -210,6 +229,7 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
                 Combatant attacker = baseAttacker;
                 attacker.item = item;
                 attacker.ability = ability;
+                applyProteanType(attacker, opp, *move);  // fresh STAB worst case
                 const DamageEstimate est =
                     battle::calc::estimateDamage(attacker, defender, *move, dex_, ctx);
                 const double worst = est.maxPercent * move->accuracyFraction();
@@ -220,9 +240,12 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
             }
         }
         // Typical damage: expected roll with the base (known-only) config,
-        // discounted by the chance they even have the move.
+        // discounted by the chance they even have the move. A known
+        // Protean/Libero still STABs whichever move it clicks.
+        Combatant typicalAttacker = baseAttacker;
+        applyProteanType(typicalAttacker, opp, *move);
         const DamageEstimate typical =
-            battle::calc::estimateDamage(baseAttacker, defender, *move, dex_, ctx);
+            battle::calc::estimateDamage(typicalAttacker, defender, *move, dex_, ctx);
         const double weight = contains(opp.moves, moveId) ? 1.0 : pUnrevealed;
         threat.typicalPercent = std::max(
             threat.typicalPercent, typical.expected() * move->accuracyFraction() * weight);
@@ -752,7 +775,12 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
     // any revenge killer for the free turn after the sack unless it's the
     // only option, and never feeding a full-HP mon while a chipped
     // non-revenge candidate exists.
-    if (!anySafe && opp && sweepCostsPWin(*opp, req, state, 0.0)) {
+    // Sack-chain cap: TWO scored sacks already fed to this same enemy species
+    // is proof the chip line is not paying (audits: 3-4 mons fed one-per-turn
+    // to a single sweeper) — the scored-sack branch closes for the rest of
+    // the battle and the survival-margin ranking below holds instead.
+    const bool sackCapped = opp && sacksAgainst_[util::toId(opp->species)] >= 2;
+    if (!anySafe && opp && !sackCapped && sweepCostsPWin(*opp, req, state, 0.0)) {
         // Breakability gate: when no living mon's best chip per turn beats the
         // threat's per-turn recovery, every sack is pure donation into an
         // unbreakable wall — hold the line with the best survival-margin
@@ -1295,8 +1323,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             if (!pm || pm->priority <= 0 || pm->category == data::MoveCategory::Status) {
                 continue;
             }
+            Combatant prioAttacker = them;
+            applyProteanType(prioAttacker, *opp, *pm);  // priority click STABs too
             const DamageEstimate est =
-                battle::calc::estimateDamage(them, us, *pm, dex_, prioCtx);
+                battle::calc::estimateDamage(prioAttacker, us, *pm, dex_, prioCtx);
             if (est.maxPercent * pm->accuracyFraction() >= ourHp) {
                 theyCanPriorityKOUs = true;
                 break;
@@ -1332,14 +1362,16 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         for (const auto& mid : predicted.possibleMoves) {
             const data::MoveData* md = dex_.move(mid);
             if (!md || md->category == data::MoveCategory::Status) continue;
+            Combatant inAttacker = them;
+            applyProteanType(inAttacker, *opp, *md);  // incoming click STABs too
             incNow = std::max(incNow,
-                              battle::calc::estimateDamage(them, us, *md, dex_, inCtx)
+                              battle::calc::estimateDamage(inAttacker, us, *md, dex_, inCtx)
                                       .expected() *
                                   md->accuracyFraction());
-            incTera = std::max(incTera,
-                               battle::calc::estimateDamage(them, teraUs, *md, dex_, inCtx)
-                                       .expected() *
-                                   md->accuracyFraction());
+            incTera = std::max(
+                incTera, battle::calc::estimateDamage(inAttacker, teraUs, *md, dex_, inCtx)
+                                 .expected() *
+                             md->accuracyFraction());
         }
         teraBreaks2HKO = 2.0 * incNow >= ourHp && 3.0 * incTera < ourHp;
     }
@@ -1646,9 +1678,15 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 anySafe = true;
             }
         }
+        // Sack-chain cap (mirrors pickSwitch): TWO scored sacks already fed
+        // to this same enemy species close the scored-sack branch for the
+        // rest of the battle — the survival-margin else below holds instead
+        // of opening another donation row.
+        const bool sackCapped = sacksAgainst_[util::toId(opp->species)] >= 2;
         if (anySafe) {
             for (const auto& d : doomed) sim.us.mons[d.index].rootSwitchVeto = true;
-        } else if (!doomed.empty() && sweepCostsPWin(*opp, req, state, 0.0) &&
+        } else if (!doomed.empty() && !sackCapped &&
+                   sweepCostsPWin(*opp, req, state, 0.0) &&
                    !unbreakableWall(*opp, req, state)) {
             // (The unbreakable-wall case — no living mon out-chips the
             // threat's per-turn recovery — skips this scored-sack branch
@@ -1800,6 +1838,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         search::SimMon m;
         m.c = opponentCombatant(mon, state, p);
         if (mon.fainted) m.c.hpPercent = 0;
+        // A live typechange means the once-per-stay Protean/Libero change is
+        // already burned this stay — the sim must not fire it again.
+        m.proteanUsed = !mon.typesOverride.empty();
         // Pessimism: give an unknown-item attacker its scariest possible item.
         if (m.c.item.empty()) {
             for (const char* offensive : {"choiceband", "choicespecs", "lifeorb"}) {
@@ -1871,7 +1912,19 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         const int decisions = static_cast<int>(log.size());
         if (decisions >= 5) {
             int voluntarySwitches = 0, moveCount = 0, setupMoves = 0, statusMoves = 0;
+            int threatDecisions = 0, threatPivots = 0;
             for (const auto& rec : log) {
+                // Conditional context: was THEIR active type-threatened by
+                // ours when they decided? Both species must have been known
+                // (post-faint replacements log no outgoing active). Same
+                // speciesThreatens definition the prior's threatened-context
+                // check uses — type pressure only, HP was never logged.
+                if (!rec.ourActiveSpecies.empty() && !rec.theirActiveSpecies.empty() &&
+                    policy::speciesThreatens(rec.ourActiveSpecies,
+                                             rec.theirActiveSpecies, dex_)) {
+                    ++threatDecisions;
+                    if (rec.isSwitch && !rec.afterOwnFaint) ++threatPivots;
+                }
                 if (rec.isSwitch) {
                     if (!rec.afterOwnFaint) ++voluntarySwitches;
                     continue;
@@ -1886,6 +1939,13 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             sim.themProfile.pivotRate = voluntarySwitches / double(std::max(1, decisions));
             sim.themProfile.setupRate = setupMoves / double(std::max(1, moveCount));
             sim.themProfile.statusRate = statusMoves / double(std::max(1, moveCount));
+            // The conditional rate needs its own evidence bar: 3 threatened
+            // decisions before the prior may condition on it.
+            if (threatDecisions >= 3) {
+                sim.themProfile.threatDecisions = threatDecisions;
+                sim.themProfile.threatPivotRate =
+                    threatPivots / double(threatDecisions);
+            }
         }
     }
 

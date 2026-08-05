@@ -238,6 +238,17 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         if (attacker.fainted()) return false;
     }
 
+    // Protean / Libero: the user BECOMES the move's type as it uses it — the
+    // changed move gets fresh STAB and the user's DEFENSIVE typing is the new
+    // single type until switch-out — but only ONCE per switch-in (gen 9);
+    // later moves keep the first change's typing. Status moves change it too.
+    // Tera locks the typing, so a terastallized user never fires it.
+    if ((attacker.c.ability == "protean" || attacker.c.ability == "libero") &&
+        !attacker.proteanUsed && attacker.c.teraType.empty() && !move->type.empty()) {
+        attacker.c.types = {move->type};
+        attacker.proteanUsed = true;
+    }
+
     // Contrary inverts every stat change applied to its owner: Leaf Storm /
     // Superpower / Overheat users GAIN instead of dropping.
     const int selfBoostDir = attacker.c.ability == "contrary" ? -1 : 1;
@@ -583,6 +594,7 @@ void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data:
     out.toxCounter = 0;  // the toxic ramp restarts after a switch
     out.lastMove.clear();
     out.usedOnceMoves.clear();  // No Retreat-class moves work again next stay
+    out.proteanUsed = false;    // Protean/Libero re-arms for the next stay
     // Stat stages don't follow a mon to the bench: without this reset the
     // bench sweep census read phantom +N stages off previously-active mons.
     out.c.boosts.reset();

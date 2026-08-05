@@ -219,6 +219,56 @@ int main() {
         CHECK(log[6].isSwitch && log[6].afterOwnFaint);   // A fainted first
         CHECK(!log[7].isSwitch && log[7].moveId == "moonblast");
         CHECK(log[8].isSwitch && log[8].afterOwnFaint);   // B fainted first
+        // Decision context: both actives at record time. A switch records the
+        // OUTGOING mon (the one that decided to leave); post-faint records
+        // have no outgoing active (empty). Ours is tracked from our own
+        // |switch| details throughout.
+        CHECK(log[0].ourActiveSpecies == "Pikachu");
+        CHECK(log[0].theirActiveSpecies.empty());         // lead: nobody out yet
+        CHECK(log[1].ourActiveSpecies == "Pikachu" &&
+              log[1].theirActiveSpecies == "Great Tusk");
+        CHECK(log[2].theirActiveSpecies == "Great Tusk"); // A decided to leave
+        CHECK(log[3].theirActiveSpecies == "Iron Valiant");
+        CHECK(log[4].theirActiveSpecies == "Iron Valiant");
+        CHECK(log[6].theirActiveSpecies.empty());         // post-faint: no context
+        CHECK(log[7].ourActiveSpecies == "Pikachu" &&
+              log[7].theirActiveSpecies == "Iron Valiant");
+        CHECK(log[8].theirActiveSpecies.empty());
+    }
+
+    // --- typechange (Protean/Libero burn, Soak, ...): the live typing
+    // override is stored verbatim, splits dual-type payloads on the slash,
+    // and reverts when the mon switches out. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-4\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Pikachu, L93|100/100\n"
+            "|switch|p2a: Foe|Greninja, L80|100/100\n";
+        auto feed = [&](const std::string& extra) {
+            battle::BattleState st;
+            for (const auto& msg : protocol::parseFrame(base + extra)) {
+                st.observe(msg, "ourbot");
+            }
+            return st;
+        };
+        battle::BattleState st =
+            feed("|-start|p2a: Foe|typechange|Ice|[from] ability: Protean\n");
+        {
+            const auto& ov = st.opponentTeam()[0].typesOverride;
+            CHECK(ov.size() == 1 && ov[0] == "Ice");
+        }
+        // Switch-out clears the override (the typing reverts).
+        st = feed(
+            "|-start|p2a: Foe|typechange|Ice|[from] ability: Protean\n"
+            "|switch|p2a: Other|Great Tusk, L77|100/100\n");
+        CHECK(st.opponentTeam()[0].typesOverride.empty());
+        // Dual-type payloads (Ditto-style copies) split on the slash.
+        st = feed("|-start|p2a: Foe|typechange|Water/Flying\n");
+        {
+            const auto& ov = st.opponentTeam()[0].typesOverride;
+            CHECK(ov.size() == 2 && ov[0] == "Water" && ov[1] == "Flying");
+        }
     }
 
     if (failures == 0) {

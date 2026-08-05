@@ -20,6 +20,7 @@ struct Config {
     int max_battles = 1;         // exit after this many battles
     int concurrent_battles = 1;  // keep this many ladder games running at once
     bool ladder = true;          // search the ladder; false = idle and accept challenges
+    bool set_timer = true;       // send /timer on at battle start (off for friendlies)
     bool log_protocol = false;   // print every raw protocol line (noisy, great for debugging)
     bool insecure_tls = false;   // last-resort escape hatch if cert verification fails
     bool local = false;          // local server (--no-security): log in without an assertion

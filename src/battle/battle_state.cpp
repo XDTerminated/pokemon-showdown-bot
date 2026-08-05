@@ -154,6 +154,23 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         if (opponentSide) {
             if (ObservedPokemon* mon = findOpponent(args[0])) {
                 apply(mon->substitute, mon->leechSeed, mon->confused, mon->encored);
+                // Type change (Protean/Libero, Soak, ...): the server states
+                // the FULL new typing, slash-joined ("Water/Flying"). Every
+                // typechange start looks the same regardless of its [from].
+                if (what == "typechange") {
+                    mon->typesOverride.clear();
+                    if (start && args.size() > 2) {
+                        const std::string& joined = args[2];
+                        for (size_t pos = 0; pos < joined.size();) {
+                            size_t slash = joined.find('/', pos);
+                            if (slash == std::string::npos) slash = joined.size();
+                            if (slash > pos) {
+                                mon->typesOverride.push_back(joined.substr(pos, slash - pos));
+                            }
+                            pos = slash + 1;
+                        }
+                    }
+                }
             }
         } else {
             apply(ourSubstitute_, ourLeechSeed_, ourConfused_, ourEncored_);
@@ -193,17 +210,23 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // so nobody is active now) makes the switch rule-forced.
         if (msg.type == "switch") {
             bool hadActive = false;
+            std::string outgoingSpecies;  // the mon that DECIDED to leave
             for (const auto& mon : opponents_) {
-                if (mon.active) hadActive = true;
+                if (mon.active) {
+                    hadActive = true;
+                    outgoingSpecies = mon.species;
+                }
             }
             const bool afterOwnFaint = !hadActive && !opponents_.empty();
-            oppActions_.push_back({turn_, /*isSwitch=*/true, "", afterOwnFaint});
+            oppActions_.push_back({turn_, /*isSwitch=*/true, "", afterOwnFaint,
+                                   ourActiveSpecies_, outgoingSpecies});
         }
         for (auto& mon : opponents_) {
             mon.active = false;
             mon.substitute = mon.leechSeed = mon.confused = mon.encored = false;
             mon.transformedInto.clear();  // Transform ends on switch-out
             mon.transformedLevel = 0;
+            mon.typesOverride.clear();    // typechange reverts on switch-out
         }
         ObservedPokemon* mon = upsertOpponent(args[0], args.size() > 1 ? args[1] : "");
         if (args.size() > 2) mon->condition = args[2];
@@ -222,7 +245,8 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         ObservedPokemon* mon = findOpponent(args[0]);
         if (mon && args.size() > 1) {
             const std::string moveId = util::toId(args[1]);
-            oppActions_.push_back({turn_, /*isSwitch=*/false, moveId, false});
+            oppActions_.push_back({turn_, /*isSwitch=*/false, moveId, false,
+                                   ourActiveSpecies_, mon->species});
             mon->lastMove = moveId;
             bool known = false;
             for (const auto& m : mon->moves) {

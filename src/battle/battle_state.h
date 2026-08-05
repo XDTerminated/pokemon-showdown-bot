@@ -38,6 +38,11 @@ struct ObservedPokemon {
     bool leechSeed = false;
     bool confused = false;
     bool encored = false;                 // locked into lastMove by Encore
+    // |-start|...|typechange|<Type(s)>: the server-stated live typing
+    // (Protean/Libero burn, Soak, a transformed mon's copy, ...) that
+    // overrides the species types until switch-out. The arg is slash-joined
+    // ("Ice", "Water/Flying"); empty = no override.
+    std::vector<std::string> typesOverride;
 
     // 0..100, parsed from condition ("62/100 par" -> 62).
     int hpPercent() const;
@@ -63,6 +68,13 @@ struct OppActionRecord {
     std::string moveId;         // move id for moves, "" for switches
     bool afterOwnFaint = false; // switch replaced their FAINTED active: forced
                                 // by the rules, not a read — not a pivot
+    // Decision context, still dex-free: the two actives at record time. For a
+    // switch this is the OUTGOING mon (the one that decided to leave); empty
+    // when unknown (their lead before ours resolved, post-faint replacements
+    // where nobody is active). The agent conditions its threat-pivot rate on
+    // these ("do THEY stay when type-threatened?").
+    std::string ourActiveSpecies;
+    std::string theirActiveSpecies;
 };
 
 // Per-side field conditions that affect damage/switching.

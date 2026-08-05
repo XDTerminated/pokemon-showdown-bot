@@ -11,12 +11,13 @@ namespace bot::mcts {
 struct PolicyEntry {
     search::Action action;
     double weight = 0;  // visits (aggregated across sampled worlds)
-    double avgScore = 0;
+    double avgScore = 0;  // mean backed-up P(win) in [0,1]
 };
 
 // Decoupled-UCT MCTS over the turn simulator (research: foul-play/poke-engine).
 // Both sides independently maximize UCB1; simultaneous actions resolve through
-// simulateTurn; leaf values are sigmoid-normalized eval deltas vs the root.
+// simulateTurn; leaf values are calibrated win probabilities (win_prob.h), so
+// averaged backups maximize P(win) rather than expected eval.
 // Runs until timeBudgetMs elapses. Returns the root policy (visits per action).
 std::vector<PolicyEntry> runSearch(const search::SimState& root, const data::Dex& dex,
                                    int timeBudgetMs);

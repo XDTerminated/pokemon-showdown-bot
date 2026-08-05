@@ -24,6 +24,7 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
       maxBattles_(cfg.max_battles),
       concurrent_(std::max(1, cfg.concurrent_battles)),
       ladder_(cfg.ladder),
+      setTimer_(cfg.set_timer),
       agentName_(cfg.agent),
       searchDepth_(cfg.search_depth),
       searchTimeMs_(cfg.search_time_ms),
@@ -170,7 +171,9 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
             queueNext();                // top back up to the concurrency target
         }
         std::cout << "[battle] Started: " << msg.room << "\n";
-        client_.sendRoom(msg.room, "/timer on");  // don't let a stalling opponent hang us
+        if (setTimer_) {
+            client_.sendRoom(msg.room, "/timer on");  // don't let a stalling opponent hang us
+        }
     } else if (msg.type == "request") {
         // A new request supersedes whatever we chose for the previous one.
         state.pendingChoice.clear();

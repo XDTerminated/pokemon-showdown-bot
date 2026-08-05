@@ -112,14 +112,23 @@ constexpr double kPopPivotRate = 0.152;
 constexpr double kPopSetupRate = 0.07;
 constexpr double kPopStatusRate = 0.18;
 
+// P(voluntary switch | their active type-threatened by ours), measured over
+// the S27 live-ladder opponent rows (scratchpad threat_pivot_rate.py, same
+// speciesThreatens definition, forced rows dropped): 98/510 = 0.192
+// (non-threatened rows: 72/547 = 0.132). Baseline the CONDITIONAL
+// threat-pivot reweight shrinks toward.
+constexpr double kPopThreatPivotRate = 0.192;
+
 // Multiplier for one action class from the live profile: Bayesian shrink of
 // the observed rate toward the population rate (8 pseudo-observations), then
 // the ratio to population, clamped — the profile may steer, never dominate.
-// rate < 0 = unknown: no reweight.
-double tendencyMultiplier(double observed, double pop, int decisions) {
+// rate < 0 = unknown: no reweight. The clamp widens with evidence only for
+// the threat-conditional caller (see opponentActionPriors).
+double tendencyMultiplier(double observed, double pop, int decisions,
+                          double lo = 0.5, double hi = 2.0) {
     if (observed < 0) return 1.0;
     const double shrunk = (8.0 * pop + observed * decisions) / (8.0 + decisions);
-    return std::clamp(shrunk / pop, 0.5, 2.0);
+    return std::clamp(shrunk / pop, lo, hi);
 }
 
 // Positive stages of the five battle stats (the extractor's boostsSum).
@@ -139,6 +148,20 @@ int aliveCount(const SimSide& side) {
 }
 
 }  // namespace
+
+bool speciesThreatens(const std::string& attacker, const std::string& defender,
+                      const data::Dex& dex) {
+    const std::string atkSid = util::toId(attacker);
+    const std::string defSid = util::toId(defender);
+    if (atkSid.empty() || defSid.empty()) return false;
+    // threatTable's keys are exactly the types of the pool's damaging moves;
+    // the >= 2.0 bar is the same one the S27 baseline was measured under.
+    const std::vector<std::string>& defTypes = speciesTypes(defSid, dex);
+    for (const auto& [type, v] : threatTable(atkSid, dex)) {
+        if (dex.effectiveness(type, defTypes) >= 2.0) return true;
+    }
+    return false;
+}
 
 std::vector<double> opponentActionPriors(const SimState& s,
                                          const std::vector<Action>& theirActions,
@@ -292,8 +315,26 @@ std::vector<double> opponentActionPriors(const SimState& s,
     // that class than the population, then renormalized. Unknown profile
     // (rates -1, under 5 logged decisions) multiplies by exactly 1.
     const search::OpponentProfile& prof = s.themProfile;
-    const double swMult =
-        tendencyMultiplier(prof.pivotRate, kPopPivotRate, prof.decisions);
+    // Switch class: when the CURRENT actives are a threatened context (they
+    // are type-threatened by our active — the same definition the agent's
+    // conditional rate was logged under) and that conditional rate is known,
+    // use it instead of the context-free pivotRate, with an evidence-scaled
+    // clamp: [0.5, 2.0] at 3-9 threatened decisions, [0.3, 2.5] at >= 10 —
+    // a proven stayer (threatPivotRate 0 over 10+ threatened turns) may push
+    // switch mass below the v1 0.5 floor that kept us insuring against
+    // pivots they never make. Non-threatened context, or no conditional
+    // data: the v1 global-pivotRate path, unchanged.
+    const bool threatened =
+        speciesThreatens(opp.c.species, act.c.species, dex);
+    double swMult;
+    if (threatened && prof.threatPivotRate >= 0) {
+        const bool strong = prof.threatDecisions >= 10;
+        swMult = tendencyMultiplier(prof.threatPivotRate, kPopThreatPivotRate,
+                                    prof.threatDecisions, strong ? 0.3 : 0.5,
+                                    strong ? 2.5 : 2.0);
+    } else {
+        swMult = tendencyMultiplier(prof.pivotRate, kPopPivotRate, prof.decisions);
+    }
     const double setupMult =
         tendencyMultiplier(prof.setupRate, kPopSetupRate, prof.decisions);
     const double statusMult =
@@ -312,8 +353,14 @@ std::vector<double> opponentActionPriors(const SimState& s,
         }
         zr += p[i];
     }
+    // Blend weight scales with how much of THIS opponent we have seen: the
+    // default 0.35/0.65 model/uniform (50/50 first cut lost its fix5 pool
+    // leg), but at >= 15 logged decisions the reads are backed by real
+    // evidence — trust them at 0.5/0.5. The uniform floor still guarantees
+    // every action (1-model)/n mass.
+    const double modelW = prof.decisions >= 15 ? 0.5 : 0.35;
     for (size_t i = 0; i < n; ++i) {
-        p[i] = 0.35 * (p[i] / zr) + 0.65 * uniform;
+        p[i] = modelW * (p[i] / zr) + (1.0 - modelW) * uniform;
     }
     return p;
 }

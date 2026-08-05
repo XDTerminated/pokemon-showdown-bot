@@ -237,10 +237,10 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 80, false));
         req.team.push_back(makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 40, false));
-        bot::SmartAgent agent(dex, 2);
         for (int i = 0; i < 5; ++i) {  // the sack is a deterministic argmin
-            CHECK(agent.choose(req, state) == "switch 4");
-            CHECK(agent.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
+            bot::SmartAgent fresh(dex, 2);  // fresh sack memory each try
+            CHECK(fresh.choose(req, state) == "switch 4");
+            CHECK(fresh.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
         }
     }
 
@@ -759,6 +759,69 @@ int main(int argc, char** argv) {
         // A FRESH agent (no sack memory) would have fed Gengar instead.
         bot::SmartAgent fresh(dex, 2);
         CHECK(fresh.choose(second, state) == "switch 2");
+    }
+
+    // --- Sack-chain cap: after TWO scored sacks fed to the SAME enemy
+    // species, the scored-sack branch is disabled for the rest of the battle
+    // and the survival-margin ranking holds instead (the one-sack earn bar
+    // alone still fed 3-4 mons to one sweeper: S25 seq242 fed 3 to a 35%
+    // Salamence, S26 g71 fed 3 to +2 Plusle). Torkoal then Slowbro are fed
+    // (both earn: Lava Plume / Scald chip >= 15%); the THIRD forced switch
+    // must NOT feed low-HP Heatran — the sack argmin — but hold with
+    // Hippowdon, the best survival margin. ---
+    {
+        const std::string frame =
+            ">battle-gen9randombattle-18\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Down1|Sylveon, L84|100/100\n"
+            "|faint|p2a: Down1\n"
+            "|switch|p2a: Down2|Skarmory, L84|100/100\n"
+            "|faint|p2a: Down2\n"
+            "|switch|p2a: Down3|Corviknight, L84|100/100\n"
+            "|faint|p2a: Down3\n"
+            "|switch|p2a: Bench|Dunsparce, L84|100/100\n"
+            "|switch|p2a: Foe|Ursaring, L84|100/100\n"
+            "|-boost|p2a: Foe|atk|6\n"
+            "|-damage|p2a: Foe|60/100\n"
+            "|move|p2a: Foe|Facade|p1a: Us\n"
+            "|faint|p1a: Us\n"
+            "|turn|10\n";
+        const battle::BattleState state = makeState(frame);
+        bot::SmartAgent agent(dex, 2);
+
+        battle::Request first;
+        first.forceSwitch = true;
+        first.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, true));
+        first.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 40, false));
+        first.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 80, false));
+        first.team.push_back(
+            makeSlot(dex, "Hippowdon", 80, {"earthquake"}, 95, false));
+        CHECK(agent.choose(first, state) == "switch 2");  // sack 1: Torkoal
+        CHECK(agent.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
+
+        battle::Request second;
+        second.forceSwitch = true;
+        second.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 0, true));
+        second.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 80, false));
+        second.team.push_back(
+            makeSlot(dex, "Hippowdon", 80, {"earthquake"}, 95, false));
+        CHECK(agent.choose(second, state) == "switch 2");  // sack 2: Slowbro earns
+        CHECK(agent.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
+
+        battle::Request third;
+        third.forceSwitch = true;
+        third.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 0, true));
+        third.team.push_back(makeSlot(dex, "Heatran", 80, {"lavaplume"}, 35, false));
+        third.team.push_back(
+            makeSlot(dex, "Hippowdon", 80, {"earthquake"}, 95, false));
+        CHECK(agent.choose(third, state) == "switch 3");  // capped: hold, no feed
+        CHECK(agent.lastDecision().rfind("switch-pick", 0) == 0);
+
+        // A FRESH agent (no sack memory) would have fed Heatran instead.
+        bot::SmartAgent fresh18(dex, 2);
+        CHECK(fresh18.choose(third, state) == "switch 2");
+        CHECK(fresh18.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
     }
 
     // --- teraFlipsDefense fires from the possible-move UNION, not just the

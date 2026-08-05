@@ -101,28 +101,123 @@ int main(int argc, char** argv) {
             {search::Action::Switch, "", 2, false},
         };
         const auto base = policy::opponentActionPriors(s, theirs, dex);
-        s.themProfile.pivotRate = 0.6;
+        // Same softmax at the SAME >= 15-decision 0.5/0.5 blend, no rates:
+        // isolates the reweight from the blend shift below.
         s.themProfile.decisions = 20;
+        const auto base20 = policy::opponentActionPriors(s, theirs, dex);
+        s.themProfile.pivotRate = 0.6;
         const auto prof = policy::opponentActionPriors(s, theirs, dex);
         CHECK(base.size() == 4 && prof.size() == 4);
         CHECK(std::abs(base[0] + base[1] + base[2] + base[3] - 1.0) < 1e-9);
         CHECK(std::abs(prof[0] + prof[1] + prof[2] + prof[3] - 1.0) < 1e-9);
         // Switch mass strictly up, move mass strictly down (mass conserves).
-        CHECK(prof[2] + prof[3] > base[2] + base[3] + 1e-9);
-        CHECK(prof[0] + prof[1] < base[0] + base[1] - 1e-9);
-        // The blend floor: 0.65 uniform share of n=4 rows, reweight or not.
+        CHECK(prof[2] + prof[3] > base20[2] + base20[3] + 1e-9);
+        CHECK(prof[0] + prof[1] < base20[0] + base20[1] - 1e-9);
+        // The blend floors: 0.65 uniform share of n=4 rows unprofiled, 0.5
+        // share once >= 15 logged decisions shift the blend to 0.5/0.5.
         for (int i = 0; i < 4; ++i) {
-            CHECK(prof[i] >= 0.65 / 4.0 - 1e-12);
+            CHECK(prof[i] >= 0.5 / 4.0 - 1e-12);
+            CHECK(base20[i] >= 0.5 / 4.0 - 1e-12);
             CHECK(base[i] >= 0.65 / 4.0 - 1e-12);
         }
+        // The blend shift is EXACTLY a reweighting of the same softmax: undo
+        // the 0.35/0.65 blend on base, reapply 0.5/0.5, land on base20.
+        for (int i = 0; i < 4; ++i) {
+            const double q = (base[i] - 0.65 * 0.25) / 0.35;  // raw softmax mass
+            CHECK(std::abs(base20[i] - (0.5 * q + 0.5 * 0.25)) < 1e-9);
+        }
         // Unknown rates (-1) leave the setup/status classes untouched: only
-        // pivotRate was set, so a profile with ALL rates unknown must
-        // reproduce the unprofiled numbers exactly.
+        // pivotRate was set, so a profile with ALL rates unknown (and too few
+        // decisions for the blend shift) must reproduce the unprofiled
+        // numbers exactly.
         search::SimState s2 = s;
         s2.themProfile = search::OpponentProfile{};
-        s2.themProfile.decisions = 20;  // decisions without rates: still no-op
+        s2.themProfile.decisions = 10;  // rates unset, below the 15-decision blend bar
         const auto same = policy::opponentActionPriors(s2, theirs, dex);
         for (int i = 0; i < 4; ++i) CHECK(std::abs(same[i] - base[i]) < 1e-12);
+    }
+
+    // (d) Threatened-context conditional pivot (the Mudsdale/Magnezone
+    // exploit fix): a proven stayer-under-threat must lose MORE switch mass
+    // than the v1 context-free clamp ever allowed.
+    {
+        // The shared definition itself: Heatran's pool carries Fire coverage
+        // >= 2x into Ice/Dark; nothing in it is >= 2x into Dragon/Ground;
+        // unknown species never threaten.
+        CHECK(policy::speciesThreatens("Heatran", "Weavile", dex));
+        CHECK(!policy::speciesThreatens("Heatran", "Garchomp", dex));
+        CHECK(!policy::speciesThreatens("", "Weavile", dex));
+
+        search::SimState s;
+        s.us.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));
+        s.them.mons.push_back(makeMon(dex, "Weavile", 80, {"iceshard", "swordsdance"}));
+        s.them.mons.push_back(makeMon(dex, "Rotom-Wash", 80, {"hydropump"}));
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        std::vector<search::Action> theirs = {
+            {search::Action::Move, "iceshard", 0, false},
+            {search::Action::Move, "swordsdance", 0, false},
+            {search::Action::Switch, "", 1, false},
+            {search::Action::Switch, "", 2, false},
+        };
+        const auto base = policy::opponentActionPriors(s, theirs, dex);
+
+        // v1 exploit path: 0 voluntary switches over 12 decisions still keeps
+        // half the population switch mass — (8*0.152/20)/0.152 = 0.4 hits the
+        // context-free 0.5 clamp floor.
+        search::SimState v1 = s;
+        v1.themProfile.pivotRate = 0.0;
+        v1.themProfile.decisions = 12;
+        const auto pv1 = policy::opponentActionPriors(v1, theirs, dex);
+
+        // Conditional path: the same stayer observed UNDER THREAT 12 times
+        // gets the widened [0.3, 2.5] clamp — the shrunk ratio 8/(8+12) = 0.4
+        // passes through, BELOW the old floor.
+        search::SimState cond = v1;
+        cond.themProfile.threatPivotRate = 0.0;
+        cond.themProfile.threatDecisions = 12;
+        const auto pc = policy::opponentActionPriors(cond, theirs, dex);
+
+        CHECK(std::abs(pv1[0] + pv1[1] + pv1[2] + pv1[3] - 1.0) < 1e-9);
+        CHECK(std::abs(pc[0] + pc[1] + pc[2] + pc[3] - 1.0) < 1e-9);
+        const double swBase = base[2] + base[3];
+        const double swV1 = pv1[2] + pv1[3];
+        const double swCond = pc[2] + pc[3];
+        CHECK(swV1 < swBase - 1e-9);   // v1 already discounts the stayer...
+        CHECK(swCond < swV1 - 1e-9);   // ...the conditional read beats the old clamp
+        CHECK(swCond < swBase - 1e-9);
+        // decisions = 12 < 15: all three still on the 0.35/0.65 blend floor.
+        for (int i = 0; i < 4; ++i) {
+            CHECK(pc[i] >= 0.65 / 4.0 - 1e-12);
+            CHECK(pv1[i] >= 0.65 / 4.0 - 1e-12);
+        }
+
+        // Evidence scaling: the same conditional rate over only 5 threatened
+        // decisions keeps the narrow clamp and shallower shrink (8/13 = 0.62)
+        // — strictly milder discount than the 12-observation read.
+        search::SimState few = v1;
+        few.themProfile.threatPivotRate = 0.0;
+        few.themProfile.threatDecisions = 5;
+        const auto pf = policy::opponentActionPriors(few, theirs, dex);
+        CHECK(swCond < pf[2] + pf[3] - 1e-9);
+
+        // Non-threatened context (Garchomp is not threatened by Heatran)
+        // ignores the conditional rate entirely: global pivotRate unknown ->
+        // exact no-op vs unprofiled.
+        search::SimState nt;
+        nt.us.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));
+        nt.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "swordsdance"}));
+        nt.them.mons.push_back(makeMon(dex, "Rotom-Wash", 80, {"hydropump"}));
+        std::vector<search::Action> ntActs = {
+            {search::Action::Move, "earthquake", 0, false},
+            {search::Action::Move, "swordsdance", 0, false},
+            {search::Action::Switch, "", 1, false},
+        };
+        const auto ntBase = policy::opponentActionPriors(nt, ntActs, dex);
+        nt.themProfile.threatPivotRate = 0.0;
+        nt.themProfile.threatDecisions = 12;
+        nt.themProfile.decisions = 12;
+        const auto ntProf = policy::opponentActionPriors(nt, ntActs, dex);
+        for (int i = 0; i < 3; ++i) CHECK(std::abs(ntProf[i] - ntBase[i]) < 1e-12);
     }
 
     if (failures == 0) {
