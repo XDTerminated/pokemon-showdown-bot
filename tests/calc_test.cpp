@@ -4,6 +4,7 @@
 // 76.5 -> 76) that naive rounding gets wrong.
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include "battle/calc.h"
@@ -561,6 +562,36 @@ int main(int argc, char** argv) {
                                                  "Electric"));
         CHECK(!battle::calc::defenderImmuneToMove(tran, *dex.move("stealthrock"),
                                                   "Rock"));
+    }
+
+    // --- Damage memo: a repeated identical query is a memo hit returning
+    // the identical estimate; a query differing ONLY in a memoized-key field
+    // (attacker boosts) is NOT served the stale entry. Skipped under
+    // CALC_MEMO_OFF (the benchmarking switch). ---
+    if (!std::getenv("CALC_MEMO_OFF")) {
+        Combatant atk = makeMon(dex, "Garchomp", 80);
+        Combatant def = makeMon(dex, "Heatran", 80);
+        battle::calc::clearDamageMemo();
+        const auto first = battle::calc::estimateDamage(atk, def, *earthquake, dex);
+        const uint64_t hits0 = battle::calc::estimateDamageMemoHits();
+        const auto second = battle::calc::estimateDamage(atk, def, *earthquake, dex);
+        CHECK(battle::calc::estimateDamageMemoHits() == hits0 + 1);  // served from memo
+        CHECK(second.minDamage == first.minDamage &&
+              second.maxDamage == first.maxDamage &&
+              second.minPercent == first.minPercent &&
+              second.maxPercent == first.maxPercent);
+        // Boosts are part of the key: +2 Atk must MISS the memo and price
+        // bigger, not return the unboosted entry (the mutation this guards:
+        // dropping boosts from hashCombatant).
+        atk.boosts.atk = 2;
+        const auto boosted = battle::calc::estimateDamage(atk, def, *earthquake, dex);
+        CHECK(boosted.maxDamage > first.maxDamage);
+        // Same again for a defender-side key field: a burned attacker's
+        // physical hit halves — status must not collide with the clean entry.
+        atk.boosts.atk = 0;
+        atk.status = "brn";
+        const auto burned = battle::calc::estimateDamage(atk, def, *earthquake, dex);
+        CHECK(burned.maxDamage < first.maxDamage);
     }
 
     if (failures == 0) {

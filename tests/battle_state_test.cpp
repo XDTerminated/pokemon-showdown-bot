@@ -165,6 +165,40 @@ int main() {
         }
     }
 
+    // --- White Herb: -clearnegativeboost clears ONLY negative stages (the
+    // old catch-all wiped a Shell Smasher's +2/+2/+2 — S31: 8 of 9 hit games
+    // lost). Revival Blessing: a fainted mon re-switching in with live HP is
+    // alive again. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-4\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Pikachu, L93|100/100\n"
+            "|switch|p2a: Foe|Blastoise, L82|100/100\n";
+        auto feed = [&](const std::string& extra) {
+            battle::BattleState st;
+            for (const auto& msg : protocol::parseFrame(base + extra)) {
+                st.observe(msg, "ourbot");
+            }
+            return st;
+        };
+        battle::BattleState st = feed(
+            "|-boost|p2a: Foe|atk|2\n|-boost|p2a: Foe|spe|2\n"
+            "|-unboost|p2a: Foe|def|1\n"
+            "|-clearnegativeboost|p2a: Foe\n");
+        CHECK(st.opponentBoosts().atk == 2);   // positives survive White Herb
+        CHECK(st.opponentBoosts().spe == 2);
+        CHECK(st.opponentBoosts().def == 0);   // the negative is cleared
+
+        st = feed(
+            "|faint|p2a: Foe\n"
+            "|switch|p2a: Blob|Ditto, L86|100/100\n"
+            "|faint|p2a: Blob\n"
+            "|switch|p2a: Foe|Blastoise, L82|50/100\n");  // Revival Blessing
+        CHECK(!st.opponentTeam()[0].fainted);
+        CHECK(st.opponentTeam()[0].hpPercent() == 50);
+    }
+
     // --- Opponent action log: every |move| and every |switch| is one logged
     // decision; |drag| is phaze-forced and must NOT log; a switch replacing
     // their FAINTED active is flagged afterOwnFaint (rule-forced, not a

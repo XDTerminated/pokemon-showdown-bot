@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <string>
 
+#include "bot/endgame.h"
 #include "bot/search.h"
 #include "bot/win_prob_net.h"
 #include "data/dex.h"
@@ -1345,6 +1346,88 @@ int main(int argc, char** argv) {
         // Switching out re-arms the change for the next stay.
         const SimState t3 = simulateTurn(t2, {Action::Switch, "", 1, false}, none, dex);
         CHECK(!t3.us.mons[0].proteanUsed);
+    }
+
+    // --- Endgame solver: 1v1 heal-race where the guaranteed win exists ONLY
+    // via the non-obvious order. Garchomp {SD, EQ} vs a Recover wall whose
+    // Def (overridden to 250) makes unboosted EQ ~18%/turn and Seismic Toss
+    // kills us at the end of our 4th turn: four actions must total > 100%
+    // through the wall's healing, and only SD-FIRST lines clear that bar
+    // (SD,SD,EQ,EQ ~ 107; every EQ-first prefix maxes out around 90). The
+    // audits put the blown leads exactly here: heal-races misjudged in
+    // 1v1/2v2. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"swordsdance", "earthquake"}));
+        SimMon wall = makeMon(dex, "Blissey", 80, {"recover", "seismictoss"});
+        wall.c.stats.def = 250;
+        s.them.mons.push_back(wall);
+        const EndgameResult r = endgameSolve(s, dex, 14);
+        CHECK(r.solved);
+        CHECK(r.best.kind == Action::Move && r.best.moveId == "swordsdance");
+        CHECK(r.bestValue > 0.9);  // forced win found through the heal
+        for (const auto& e : r.entries) {
+            if (e.action.kind == Action::Move && e.action.moveId == "earthquake") {
+                CHECK(e.value < 0.5);  // greedy chip loses the race
+            }
+        }
+    }
+
+    // --- Mirrored: WE are the wall, they hold the setup + heal-race win —
+    // the position is lost and the solver must say so (near 0), not hide it
+    // behind a mid depth-cap eval. ---
+    {
+        SimState s;
+        SimMon wall = makeMon(dex, "Blissey", 80, {"recover", "seismictoss"});
+        wall.c.stats.def = 250;
+        s.us.mons.push_back(wall);
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"swordsdance", "earthquake"}));
+        const EndgameResult r = endgameSolve(s, dex, 14);
+        CHECK(r.solved);
+        CHECK(r.bestValue < 0.1);
+    }
+
+    // --- Endgame solver terminals: an already-decided position is exact. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));  // 4x EQ
+        const EndgameResult r = endgameSolve(s, dex, 6);
+        CHECK(r.solved);
+        CHECK(r.best.kind == Action::Move && r.best.moveId == "earthquake");
+        CHECK(r.bestValue > 0.95);  // EQ KOs before Magma Storm matters
+    }
+
+    // --- Provable-fail vetoes: Rest at full HP and Sleep Talk while awake
+    // always -fail (S31 g267 wasted ~22 turns on them in one loss). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Dondozo", 85, {"rest", "sleeptalk", "wavecrash"}));
+        s.them.mons.push_back(makeMon(dex, "Blissey", 85, {"seismictoss"}));
+        std::vector<Action> acts{{Action::Move, "rest", 0, false},
+                                 {Action::Move, "sleeptalk", 0, false},
+                                 {Action::Move, "wavecrash", 0, false}};
+        filterUselessMoves(acts, s, true, dex);
+        bool hasRest = false, hasTalk = false, hasWave = false;
+        for (const auto& a : acts) {
+            hasRest = hasRest || a.moveId == "rest";
+            hasTalk = hasTalk || a.moveId == "sleeptalk";
+            hasWave = hasWave || a.moveId == "wavecrash";
+        }
+        CHECK(!hasRest);   // full HP: Rest fails
+        CHECK(!hasTalk);   // awake: Sleep Talk fails
+        CHECK(hasWave);    // the real move survives the filter
+        // Asleep at low HP: Sleep Talk is legal (and Rest is dropped by the
+        // heal-attrition logic path, not this veto — only assert Sleep Talk).
+        SimState s2 = s;
+        s2.us.mons[0].c.hpPercent = 60;
+        s2.us.mons[0].c.status = "slp";
+        std::vector<Action> acts2{{Action::Move, "sleeptalk", 0, false},
+                                  {Action::Move, "wavecrash", 0, false}};
+        filterUselessMoves(acts2, s2, true, dex);
+        bool hasTalk2 = false;
+        for (const auto& a : acts2) hasTalk2 = hasTalk2 || a.moveId == "sleeptalk";
+        CHECK(hasTalk2);
     }
 
     // --- Value-head parity: the exported net reproduces sklearn's outputs on

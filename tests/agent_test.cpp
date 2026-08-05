@@ -1441,6 +1441,65 @@ int main(int argc, char** argv) {
         CHECK(agent.lastTeraClause() == "noBenefit");
     }
 
+    // --- Endgame solver gate: with both sides down to <= 2 living mons and
+    // EVERY opponent mon revealed, the MCTS agent must decide via the exact
+    // solver ("endgame solve" decision); with hidden opponent slots or 3+
+    // living mons on our side it must fall through to the normal search
+    // unchanged. ---
+    {
+        // Their whole team revealed, five fainted: 1v1 endgame vs Garchomp.
+        // Our side is the passive wall so no gKO/priority shortcut answers
+        // first and the solve tree stays small (their lines end quickly).
+        std::string frame =
+            ">battle-gen9randombattle-eg\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n";
+        const char* deadFoes[5] = {"Heatran", "Toxapex", "Corviknight", "Azumarill",
+                                   "Mienshao"};
+        for (int i = 0; i < 5; ++i) {
+            const std::string nick = "p2a: D" + std::to_string(i);
+            frame += "|switch|" + nick + "|" + deadFoes[i] + ", L80|100/100\n";
+            frame += "|faint|" + nick + "\n";
+        }
+        frame += "|switch|p2a: Foe|Garchomp, L80|100/100\n";
+        battle::Request req;
+        req.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
+        req.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+        req.team.push_back(
+            makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
+
+        {  // Qualifying 1v1: the exact solver decides.
+            const battle::BattleState state = makeState(frame);
+            bot::SmartAgent agent(dex, 2, /*useMcts=*/true, /*searchTimeMs=*/400,
+                                  /*sampleWorlds=*/2);
+            const std::string choice = agent.choose(req, state);
+            CHECK(choice.rfind("move", 0) == 0 || choice.rfind("switch", 0) == 0);
+            CHECK(agent.lastDecision().rfind("endgame solve", 0) == 0);
+        }
+        {  // 3 living mons on OUR side: not endgame-small — normal search.
+            battle::Request wideReq = req;
+            wideReq.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 100, false));
+            wideReq.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, false));
+            const battle::BattleState state = makeState(frame);
+            bot::SmartAgent agent(dex, 2, /*useMcts=*/true, /*searchTimeMs=*/400,
+                                  /*sampleWorlds=*/2);
+            agent.choose(wideReq, state);
+            CHECK(agent.lastDecision().rfind("endgame solve", 0) != 0);
+        }
+        {  // Hidden opponent slots (only their active revealed): no exact
+           // solve without full information — normal search.
+            const battle::BattleState state = makeState(
+                ">battle-gen9randombattle-eg2\n"
+                "|player|p1|OurBot|169|\n"
+                "|switch|p1a: Us|Blissey, L80|100/100\n"
+                "|switch|p2a: Foe|Garchomp, L80|100/100\n");
+            bot::SmartAgent agent(dex, 2, /*useMcts=*/true, /*searchTimeMs=*/400,
+                                  /*sampleWorlds=*/2);
+            agent.choose(req, state);
+            CHECK(agent.lastDecision().rfind("endgame solve", 0) != 0);
+        }
+    }
+
     if (failures == 0) {
         std::printf("OK: all agent checks passed\n");
         return 0;

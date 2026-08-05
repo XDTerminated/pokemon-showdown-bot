@@ -162,6 +162,11 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootE
 std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
                                    int timeBudgetMs) {
     static thread_local std::mt19937 rng{std::random_device{}()};
+    // Fresh damage memo per search (the memo is also size-capped; this just
+    // keeps the CALC_PROFILE hit rate a clean per-search number).
+    battle::calc::clearDamageMemo();
+    const uint64_t calcCalls0 = battle::calc::estimateDamageCalls();
+    const uint64_t calcHits0 = battle::calc::estimateDamageMemoHits();
     Node rootNode;
     initNode(rootNode, root, dex);
     const double rootEval = search::evaluate(root, dex);
@@ -176,12 +181,28 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
                                 .count();
             if (ms >= timeBudgetMs) break;
         }
-        if (iterations >= 200000) break;  // runaway backstop
+        // Runaway backstop. Was 200k, which the calc-memo speedup (+64%
+        // iters/sec) turned into the BINDING limit — a 6s production search
+        // would cap out well before its clock and throw the speedup away.
+        if (iterations >= 2000000) break;
     }
     // Throughput instrumentation (benchmarks only; off in normal runs).
     if (std::getenv("MCTS_ITER_LOG")) {
         std::fprintf(stderr, "[mcts] iterations=%d budget=%dms\n", iterations,
                      timeBudgetMs);
+    }
+    // Damage-calc profile (benchmarks only): estimateDamage volume and memo
+    // hit rate for THIS runSearch call.
+    if (std::getenv("CALC_PROFILE")) {
+        const uint64_t calls = battle::calc::estimateDamageCalls() - calcCalls0;
+        const uint64_t hits = battle::calc::estimateDamageMemoHits() - calcHits0;
+        std::fprintf(stderr,
+                     "[calc] estimateDamage calls=%llu perIter=%.1f memoHits=%llu "
+                     "hitRate=%.3f\n",
+                     static_cast<unsigned long long>(calls),
+                     iterations > 0 ? static_cast<double>(calls) / iterations : 0.0,
+                     static_cast<unsigned long long>(hits),
+                     calls > 0 ? static_cast<double>(hits) / calls : 0.0);
     }
 
     std::vector<PolicyEntry> policy;

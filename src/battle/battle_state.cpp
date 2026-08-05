@@ -95,8 +95,22 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         }
         return;
     }
-    if (msg.type == "-clearboost" || msg.type == "-clearallboost" ||
-        msg.type == "-clearnegativeboost") {
+    if (msg.type == "-clearnegativeboost") {
+        // White Herb / Lum-class: ONLY negative stages reset. The old
+        // catch-all cleared a Shell Smasher's +2/+2/+2 the instant its White
+        // Herb popped — 9 games hit in S31, 8 lost, incl. gKO clicks while
+        // "outspeeding" a +2 Blastoise the state showed boost-free.
+        auto clearNeg = [](Boosts& b) {
+            b.atk = std::max(0, b.atk);
+            b.def = std::max(0, b.def);
+            b.spa = std::max(0, b.spa);
+            b.spd = std::max(0, b.spd);
+            b.spe = std::max(0, b.spe);
+        };
+        if (!args.empty()) clearNeg(isOpponent(args[0]) ? oppBoosts_ : ourBoosts_);
+        return;
+    }
+    if (msg.type == "-clearboost" || msg.type == "-clearallboost") {
         // Rare enough that clearing everything for the affected side(s) is fine.
         if (msg.type == "-clearallboost") {
             ourBoosts_.reset();
@@ -230,6 +244,13 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         }
         ObservedPokemon* mon = upsertOpponent(args[0], args.size() > 1 ? args[1] : "");
         if (args.size() > 2) mon->condition = args[2];
+        // Revival Blessing: a previously-fainted mon can re-enter alive. The
+        // stale fainted flag made hpPercent() return 0 forever — the gKO
+        // fast-path fired "guaranteed" KOs into a phantom 0%-HP target (S31
+        // g154: Rampardos at 3% clicked Life Orb EQ and died to recoil).
+        if (mon->fainted && args.size() > 2 && args[2].rfind("0", 0) != 0) {
+            mon->fainted = false;
+        }
         mon->active = true;
         mon->lastMove.clear();  // switching breaks a choice lock
         if (oppConditions_.stealthRock || oppConditions_.spikes > 0) {

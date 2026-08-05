@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <unordered_map>
 
 // Mirrors Showdown's sim exactly (sim/battle-actions.ts getDamage/modifyDamage,
 // sim/battle.ts modify/randomizer, sim/pokemon.ts calculateStat). Two rounding
@@ -40,6 +43,128 @@ bool hasType(const std::vector<std::string>& types, const std::string& t) {
 }
 
 constexpr int kImmune = -100;
+
+// --- Damage memo (thread-local; see calc.h) ---
+//
+// estimateDamage is pure in its inputs, and the searches (MCTS playouts, the
+// endgame solver, maximin) recompute the same matchups thousands of times per
+// decision. The memo keys on EVERYTHING the function reads:
+//   - both Combatants, every field: level, species, stats, types, teraType,
+//     boosts, status, hpPercent, ability, item, nfe, weightKg, disguiseBusted
+//     (hashing the whole struct is cheaper than proving per-field relevance
+//     and can never go stale when the calc grows a new field READER — only a
+//     new Combatant FIELD needs a hasher update, flagged below)
+//   - the move's identity and every field the calc consults: name (drives all
+//     the name-special-cased moves), type, category, basePower, priority,
+//     fixedDamage, damageIsLevel, expectedHits, variableMultihit, contact/
+//     bite/punch/slicing/pulse/bullet/sound flags, targetsFoe, and the
+//     secondary-effect chances (Sheer Force's hasSecondaryEffect())
+//   - ctx: weather, terrain, defenderSwitchedIn, and the three screen
+//     booleans actually read off defenderSide
+// Deliberately EXCLUDED (documented, not oversight):
+//   - move.accuracy and the selfBoost*/inflictsStatus/heals/recoil/drain
+//     fields: estimateDamage never reads them (accuracy and side effects are
+//     applied by the callers)
+//   - the Dex: one dex per process; type chart and species data are static
+//   - SideConditions beyond reflect/lightScreen/auroraVeil: hazards never
+//     enter the damage formula
+// 64-bit FNV-1a; collisions are astronomically unlikely and accepted.
+thread_local uint64_t g_estimateCalls = 0;
+thread_local uint64_t g_estimateMemoHits = 0;
+thread_local std::unordered_map<uint64_t, DamageEstimate> g_damageMemo;
+constexpr size_t kDamageMemoCap = 1u << 20;  // hard bound; cleared per search too
+
+// Word-at-a-time mixer (boost::hash_combine's 64-bit form). Byte-wise FNV-1a
+// cost more than the calc it was saving on simple matchups — the key covers
+// ~250 bytes, so the hash must chew 8 bytes per step to stay profitable.
+struct Fnv1a {
+    uint64_t h = 1469598103934665603ull;
+    void word(uint64_t w) {
+        h ^= w + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    }
+    void bytes(const void* p, size_t n) {
+        const unsigned char* c = static_cast<const unsigned char*>(p);
+        uint64_t w;
+        while (n >= 8) {
+            std::memcpy(&w, c, 8);
+            word(w);
+            c += 8;
+            n -= 8;
+        }
+        if (n > 0) {
+            w = 0;
+            std::memcpy(&w, c, n);
+            word(w ^ (static_cast<uint64_t>(n) << 56));
+        }
+    }
+    void num(int64_t v) { word(static_cast<uint64_t>(v)); }
+    void real(double v) {
+        uint64_t w;
+        std::memcpy(&w, &v, sizeof w);
+        word(w);
+    }
+    void str(const std::string& s) {
+        bytes(s.data(), s.size());
+        num(0x1F);  // length/field separator: "ab","c" != "a","bc"
+    }
+};
+
+// NOTE: update when Combatant grows a field (see the memo contract above).
+void hashCombatant(Fnv1a& k, const Combatant& c) {
+    k.num(c.level);
+    k.str(c.species);
+    k.num(c.stats.hp);
+    k.num(c.stats.atk);
+    k.num(c.stats.def);
+    k.num(c.stats.spa);
+    k.num(c.stats.spd);
+    k.num(c.stats.spe);
+    for (const auto& t : c.types) k.str(t);
+    k.num(-2);  // types list terminator
+    k.str(c.teraType);
+    k.num(c.boosts.atk);
+    k.num(c.boosts.def);
+    k.num(c.boosts.spa);
+    k.num(c.boosts.spd);
+    k.num(c.boosts.spe);
+    k.str(c.status);
+    k.num(c.hpPercent);
+    k.str(c.ability);
+    k.str(c.item);
+    k.num(c.nfe);
+    k.real(c.weightKg);
+    k.num(c.disguiseBusted);
+}
+
+uint64_t damageKey(const Combatant& attacker, const Combatant& defender,
+                   const data::MoveData& move, const DamageContext& ctx) {
+    Fnv1a k;
+    hashCombatant(k, attacker);
+    hashCombatant(k, defender);
+    k.str(move.name);
+    k.str(move.type);
+    k.num(static_cast<int>(move.category));
+    k.num(move.basePower);
+    k.num(move.priority);
+    k.num(move.fixedDamage);
+    k.num(move.damageIsLevel);
+    k.real(move.expectedHits);
+    k.num((move.variableMultihit << 8) | (move.makesContact << 7) |
+          (move.isBite << 6) | (move.isPunch << 5) | (move.isSlicing << 4) |
+          (move.isPulse << 3) | (move.isBullet << 2) | (move.isSound << 1) |
+          move.targetsFoe);
+    k.real(move.secondaryChance);
+    k.real(move.flinchChance);
+    k.real(move.targetDropChance);
+    k.str(ctx.weather);
+    k.str(ctx.terrain);
+    const bool reflect = ctx.defenderSide && ctx.defenderSide->reflect;
+    const bool lightScreen = ctx.defenderSide && ctx.defenderSide->lightScreen;
+    const bool auroraVeil = ctx.defenderSide && ctx.defenderSide->auroraVeil;
+    k.num((ctx.defenderSwitchedIn << 3) | (reflect << 2) | (lightScreen << 1) |
+          auroraVeil);
+    return k.h;
+}
 
 // Type effectiveness as doubling steps: +1 per 2x, -1 per 0.5x, immune sentinel.
 int typeModSteps(const std::string& moveType, const Combatant& defender,
@@ -196,9 +321,25 @@ double moveAccuracy(const data::MoveData& move, const std::string& weather) {
     return move.accuracyFraction();
 }
 
-DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defender,
-                              const data::MoveData& move, const data::Dex& dex,
-                              const DamageContext& ctx) {
+uint64_t estimateDamageCalls() {
+    return g_estimateCalls;
+}
+
+uint64_t estimateDamageMemoHits() {
+    return g_estimateMemoHits;
+}
+
+void clearDamageMemo() {
+    g_damageMemo.clear();
+}
+
+namespace {
+
+// The full damage pipeline (uncached). Public estimateDamage wraps it with
+// the thread-local memo above.
+DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defender,
+                             const data::MoveData& move, const data::Dex& dex,
+                             const DamageContext& ctx) {
     DamageEstimate out;
     if (move.category == data::MoveCategory::Status) return out;
 
@@ -483,6 +624,30 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     out.minPercent = out.minDamage * 100.0 / maxHp;
     out.maxPercent = out.maxDamage * 100.0 / maxHp;
     return out;
+}
+
+}  // namespace
+
+DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defender,
+                              const data::MoveData& move, const data::Dex& dex,
+                              const DamageContext& ctx) {
+    ++g_estimateCalls;
+    // Status moves never reach the pipeline: skip the hash for the free path.
+    if (move.category == data::MoveCategory::Status) return {};
+    // CALC_MEMO_OFF: benchmarking switch so before/after A/Bs run on one
+    // binary (MCTS_ITER_LOG + CALC_PROFILE against the same scenario).
+    static const bool memoOff = std::getenv("CALC_MEMO_OFF") != nullptr;
+    if (memoOff) return computeDamage(attacker, defender, move, dex, ctx);
+    const uint64_t key = damageKey(attacker, defender, move, ctx);
+    const auto it = g_damageMemo.find(key);
+    if (it != g_damageMemo.end()) {
+        ++g_estimateMemoHits;
+        return it->second;
+    }
+    const DamageEstimate est = computeDamage(attacker, defender, move, dex, ctx);
+    if (g_damageMemo.size() >= kDamageMemoCap) g_damageMemo.clear();
+    g_damageMemo.emplace(key, est);
+    return est;
 }
 
 double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& weather) {

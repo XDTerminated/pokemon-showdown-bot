@@ -754,6 +754,11 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     // are provable no-ops (No Retreat was clicked 4x — 3 -fails — at v=+174).
     if (isOncePerStayMove(moveId) && contains(user.usedOnceMoves, moveId)) return true;
 
+    // Provable -fails the sim doesn't model (S31 g267: Rest clicked at full
+    // HP x7 and Sleep Talk clicked awake x15 inside one 65-turn loss).
+    if (moveId == "rest" && user.c.hpPercent >= 100) return true;
+    if (moveId == "sleeptalk" && user.c.status != "slp") return true;
+
     // What incoming damage does the user face this turn? Setup and recovery
     // while losing the race were clicked ~10 times across the audited games.
     double incoming = 0;         // worst case (max roll) — lethal-race checks

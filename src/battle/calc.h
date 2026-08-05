@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -65,6 +66,17 @@ struct DamageEstimate {
 DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defender,
                               const data::MoveData& move, const data::Dex& dex,
                               const DamageContext& ctx = {});
+
+// Damage-memo instrumentation (thread-local, cumulative on this thread):
+// total estimateDamage calls and how many were answered from the memo.
+// Readers (CALC_PROFILE in bot/mcts.cpp) diff around a search; the counters
+// themselves are always on — two increments are noise next to the calc.
+uint64_t estimateDamageCalls();
+uint64_t estimateDamageMemoHits();
+// Drop this thread's memoized damage entries. Called once per search
+// (runSearch / endgameSolve); a size cap also bounds the map, so skipping
+// this only costs memory, never correctness — the key covers every input.
+void clearDamageMemo();
 
 // True when either active's ability negates weather (Air Lock / Cloud Nine).
 bool weatherNegated(const Combatant& a, const Combatant& b);

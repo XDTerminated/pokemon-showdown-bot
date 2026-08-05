@@ -17,6 +17,7 @@ add_executable(showdown-bot
     src/battle/request.cpp
     src/bot/decision_log.cpp
     src/bot/effective_agent.cpp
+    src/bot/endgame.cpp
     src/bot/mcts.cpp
     src/bot/policy_prior.cpp
     src/bot/random_agent.cpp
@@ -91,6 +92,7 @@ add_test(NAME calc-test
 
 add_executable(search-test
     tests/search_test.cpp
+    src/bot/endgame.cpp
     src/bot/search.cpp
     src/battle/battle_state.cpp
     src/battle/calc.cpp
@@ -109,6 +111,7 @@ add_test(NAME search-test
 add_executable(agent-test
     tests/agent_test.cpp
     src/bot/decision_log.cpp
+    src/bot/endgame.cpp
     src/bot/mcts.cpp
     src/bot/policy_prior.cpp
     src/bot/search.cpp

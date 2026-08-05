@@ -5,6 +5,7 @@
 
 #include <map>
 
+#include "bot/endgame.h"
 #include "bot/mcts.h"
 #include "bot/policy_prior.h"
 #include "bot/search.h"
@@ -1959,7 +1960,82 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // phantom-populated worlds.
     double rootEval = 0;
     search::SearchResult best;
-    if (!useMcts_) {
+
+    // --- Exact endgame solve, BEFORE the MCTS path: both sides down to <= 2
+    // living mons and every opponent mon revealed — the game tree under a
+    // sampled world is small enough for exact simultaneous-move maximin,
+    // which is where the audited blown leads live (1v1/2v2 heal-races
+    // misjudged, speed-order errors). Each solved world contributes its
+    // per-action WORST-CASE values; the best cross-world average wins. A row
+    // a world's useless-filter dropped counts 0 there (it provably does
+    // nothing in that world — that IS its worst case). Falls through to MCTS
+    // unchanged when the position doesn't qualify or a solve blows its
+    // budget. ---
+    bool endgameDecided = false;
+    if (useMcts_) {
+        int ourAliveCount = 0, oppAliveCount = 0;
+        for (const auto& slot : req.team) {
+            if (!slot.fainted()) ++ourAliveCount;
+        }
+        for (const auto& mon : state.opponentTeam()) {
+            if (!mon.fainted) ++oppAliveCount;
+        }
+        if (ourAliveCount <= 2 && oppAliveCount <= 2 && sim.them.hiddenCount == 0) {
+            struct EgAgg {
+                double sum = 0;
+                search::Action action;
+            };
+            std::map<std::string, EgAgg> agg;
+            double rootEvalSum = 0;
+            int solvedWorlds = 0;
+            const int worlds = std::min(sampleWorlds_, 4);
+            for (int w = 0; w < worlds; ++w) {
+                const search::SimState world = sampleWorld(sim, state, w);
+                const search::EndgameResult res = search::endgameSolve(world, dex_);
+                if (!res.solved) continue;
+                ++solvedWorlds;
+                rootEvalSum += search::evaluate(world, dex_);
+                for (const auto& e : res.entries) {
+                    const std::string key =
+                        e.action.kind == search::Action::Switch
+                            ? "s" + std::to_string(e.action.switchTo)
+                            : "m" + e.action.moveId + (e.action.tera ? "T" : "");
+                    auto& slot = agg[key];
+                    slot.sum += e.value;
+                    slot.action = e.action;
+                }
+            }
+            if (solvedWorlds > 0 && !agg.empty()) {
+                rootEval = rootEvalSum / solvedWorlds;
+                const EgAgg* pick = nullptr;
+                const EgAgg* movePick = nullptr;
+                for (const auto& [k, v] : agg) {
+                    if (!pick || v.sum > pick->sum) pick = &v;
+                    if (v.action.kind != search::Action::Switch &&
+                        (!movePick || v.sum > movePick->sum)) {
+                        movePick = &v;
+                    }
+                }
+                // Same [0,1] -> eval-scale mapping the MCTS path uses (200
+                // pts ~ certain), so the pwin/tera/anti-churn plumbing below
+                // reads endgame values like any search value.
+                best.action = pick->action;
+                best.value = rootEval + (pick->sum / solvedWorlds - 0.5) * 400.0;
+                if (movePick) {
+                    best.hasBestMove = true;
+                    best.bestMove = movePick->action;
+                    best.bestMoveValue =
+                        rootEval + (movePick->sum / solvedWorlds - 0.5) * 400.0;
+                }
+                endgameDecided = true;
+            }
+        }
+    }
+
+    if (endgameDecided) {
+        // Decision already made above; the emission path below applies the
+        // usual anti-churn/tera discipline and labels it "endgame solve".
+    } else if (!useMcts_) {
         rootEval = search::evaluate(sim, dex_);
         best = search::bestAction(sim, dex_, searchDepth_);
     } else {
@@ -2036,6 +2112,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     lastSearchValue_ = best.value;
     lastSearchDelta_ = best.value - rootEval;
     lastPWin_ = contextPWin(req, state, best.value);
+    const std::string decisionTag = endgameDecided ? "endgame solve" : "search";
     std::string fallbackReason = "search empty";
     if (best.action.kind == search::Action::Switch) {
         // Anti-churn tiebreak: a repeat switch (turnsSinceSwitch_ <= 1) is
@@ -2067,7 +2144,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         if (!req.trapped && !withdrawBlocked &&
             (turnsSinceSwitch_ > 1 || clearEdge || stayingLethal || noProgress)) {
             turnsSinceSwitch_ = 0;
-            lastDecision_ = "search switch v=" + std::to_string(static_cast<int>(best.value)) +
+            lastDecision_ = decisionTag + " switch v=" +
+                            std::to_string(static_cast<int>(best.value)) +
                             " d=" + std::to_string(static_cast<int>(best.value - rootEval));
             if (best.action.switchTo < req.team.size()) {
                 const Threat swThreat = opponentThreat(
@@ -2120,7 +2198,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 }
                 std::string choice = "move " + std::to_string(e.index + 1);
                 if (tera) choice += " terastallize";
-                lastDecision_ = "search v=" + std::to_string(static_cast<int>(best.value)) +
+                lastDecision_ = decisionTag + " v=" +
+                                std::to_string(static_cast<int>(best.value)) +
                                 " d=" + std::to_string(delta) + (tera ? " +tera" : "");
                 return choice;
             }
