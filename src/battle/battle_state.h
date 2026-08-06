@@ -110,6 +110,18 @@ public:
     // the click provably did nothing — instant no-progress evidence for the
     // agent, cleared by our next move/switch.
     bool ourLastMoveFailed() const { return ourLastMoveFailed_; }
+    // The verdict above came from |-immune| on their mon. Immunity is a
+    // property of the TARGET (its typing or its ability), never of the move:
+    // callers keeping failed-move evidence must key it per target species, or
+    // two mispredicted Earthquakes into Flying switch-ins kill Earthquake for
+    // the whole battle — including against the grounded mon it OHKOs.
+    bool ourLastMoveImmune() const { return ourLastMoveImmune_; }
+    // Species of THEIR mon the standing fail/immune verdict was recorded
+    // AGAINST, captured when the verdict landed. Reading their active at our
+    // NEXT request instead charged the verdict to whatever pivoted in between
+    // (U-turn, Eject Button, post-faint replacement) — including the grounded
+    // mon the immune move OHKOs. Empty when no verdict is standing.
+    const std::string& ourLastMoveFailTarget() const { return ourLastMoveFailTarget_; }
     bool ourSubstitute() const { return ourSubstitute_; }
     bool ourLeechSeed() const { return ourLeechSeed_; }
     bool ourConfused() const { return ourConfused_; }
@@ -160,6 +172,16 @@ private:
     int ourActiveLevel_ = 100;
     std::string ourLastMove_;
     bool ourLastMoveFailed_ = false;
+    bool ourLastMoveImmune_ = false;
+    std::string ourLastMoveFailTarget_;
+    // The most recent |move| line belonged to US: a |-fail| on our mon is only
+    // OUR click's verdict when our click was the last action. An opponent's
+    // Growl into our Clear Body mon -fails on OUR slot too.
+    bool lastMoveWasOurs_ = false;
+    // Their lead |switch| is not a decision we can read (no team preview in
+    // randbats): the offline extractor skips it, so the live log must too or
+    // every profile carries a phantom pivot.
+    bool oppLeadSwitchSeen_ = false;
 };
 
 }  // namespace battle

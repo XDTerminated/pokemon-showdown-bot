@@ -54,6 +54,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
 
     if (msg.type == "turn") {
         ++ourTurnsOnField_;
+        lastMoveWasOurs_ = false;  // nobody has clicked yet this turn
         turn_ = args.empty() ? turn_ + 1 : std::atoi(args[0].c_str());
         if (ourFutureSightPending_ > 0) --ourFutureSightPending_;
         if (ourWishPending_ > 0) --ourWishPending_;
@@ -191,10 +192,28 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         }
     }
 
+    // A delayed move landing is its own action, not ours. Future Sight / Doom
+    // Desire resolve in the RESIDUAL phase and announce themselves with
+    // |-end|<slot>|move: Future Sight immediately before dealing their damage,
+    // so everything after that line belongs to the delayed hit. Nothing else
+    // clears our click's claim there — no switch, no |move| of theirs, and the
+    // |turn| clear comes after residuals — so their Dark-type eating our
+    // 3-turn-old Future Sight emitted an |-immune| that got charged to
+    // whatever we clicked THIS turn, vetoing an innocent row.
+    if (msg.type == "-end" && args.size() > 1) {
+        const std::string ended = util::toId(args[1]);
+        if (ended == "movefuturesight" || ended == "movedoomdesire") {
+            lastMoveWasOurs_ = false;
+        }
+    }
+
     if (!isOpponent(args[0])) {
         if (msg.type == "move" && args.size() > 1) {
             ourLastMove_ = util::toId(args[1]);
             ourLastMoveFailed_ = false;  // fresh click: no verdict yet
+            ourLastMoveImmune_ = false;
+            ourLastMoveFailTarget_.clear();
+            lastMoveWasOurs_ = true;
             // Delayed-move locks: legal again on the 3rd (FS) / 2nd (Wish)
             // |turn| after the click. Don't extend on a re-click that -failed
             // against an existing pending (would push the window out).
@@ -206,16 +225,50 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             }
         }
         // |-fail|p1a: Us[|...]: our own action fizzled (once-per-stay repeat,
-        // Sucker Punch into no attack, blocked status...).
-        if (msg.type == "-fail") ourLastMoveFailed_ = true;
+        // Sucker Punch into no attack, blocked status...) — but ONLY when our
+        // click was the most recent action. The line also fires on our slot
+        // when THEIR move fizzles against us (Growl into Clear Body), and
+        // charging that to our last click blamed innocent rows (5.8% of games).
+        if (msg.type == "-fail" && lastMoveWasOurs_) {
+            ourLastMoveFailed_ = true;
+            // Whether the fizzle is the move's fault or the TARGET's depends on
+            // the mon in front of us right now (Sucker Punch fails only against
+            // a non-attacking foe), so capture it here instead of reading their
+            // active at our next request — they may pivot in between.
+            if (const ObservedPokemon* them = opponentActive()) {
+                ourLastMoveFailTarget_ = them->species;
+            }
+        }
         if (msg.type == "switch" || msg.type == "drag") {
             ourLastMove_.clear();
             ourLastMoveFailed_ = false;
+            ourLastMoveImmune_ = false;
+            ourLastMoveFailTarget_.clear();
+            lastMoveWasOurs_ = false;
+        }
+        // |cant|p1a: Us|par — we were immobilized, so no |move| arrives to
+        // retire the standing verdict. It survived into the next turn, where
+        // the per-battle-turn throttle had reset and counted the SAME failure
+        // a second time; with per-target keys that alone reaches the 2-fail
+        // veto. An immobilized turn is a fresh non-click: clear the verdict.
+        if (msg.type == "cant") {
+            ourLastMoveFailed_ = false;
+            ourLastMoveImmune_ = false;
+            ourLastMoveFailTarget_.clear();
+            lastMoveWasOurs_ = false;
         }
         return;
     }
 
     if (msg.type == "switch" || msg.type == "drag" || msg.type == "replace") {
+        // THEIR active changing ends our click's claim on the lines that
+        // follow it. An Intimidate replacement's |-fail|p1a: Us|unboost|[from]
+        // ability: Clear Body and a Toxic Spikes |-immune| on the incoming mon
+        // both arrive after our move already resolved, and charging them to it
+        // vetoed a move on the very turn it scored the KO. The standing verdict
+        // itself is kept: it is pinned to the species it was recorded against
+        // (ourLastMoveFailTarget_), so it cannot land on the arriving mon.
+        lastMoveWasOurs_ = false;
         // |switch|p2a: Nick|Great Tusk, L77|100/100
         // Profile log: a |switch| is one of their decisions (|drag| is forced
         // by a phaze, |replace| is Illusion bookkeeping — neither is). It's a
@@ -232,8 +285,15 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
                 }
             }
             const bool afterOwnFaint = !hadActive && !opponents_.empty();
-            oppActions_.push_back({turn_, /*isSwitch=*/true, "", afterOwnFaint,
-                                   ourActiveSpecies_, outgoingSpecies});
+            // Their LEAD is not a decision anyone can read (no team preview in
+            // randbats) — the offline extractor skips it, so the population
+            // pivot baseline the profile is scored against was measured with
+            // leads excluded. Logging it gave every opponent one phantom pivot.
+            if (oppLeadSwitchSeen_) {
+                oppActions_.push_back({turn_, /*isSwitch=*/true, "", afterOwnFaint,
+                                       ourActiveSpecies_, outgoingSpecies});
+            }
+            oppLeadSwitchSeen_ = true;
         }
         for (auto& mon : opponents_) {
             mon.active = false;
@@ -264,6 +324,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
     } else if (msg.type == "move") {
         // |move|p2a: Nick|Knock Off|p1a: Us
         ObservedPokemon* mon = findOpponent(args[0]);
+        lastMoveWasOurs_ = false;  // their click is now the most recent action
         if (mon && args.size() > 1) {
             const std::string moveId = util::toId(args[1]);
             oppActions_.push_back({turn_, /*isSwitch=*/false, moveId, false,
@@ -277,14 +338,24 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         }
     } else if (msg.type == "-immune") {
         // |-immune|p2a: Nick|[from] ability: Volt Absorb  -> reveals their ability
-        if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
+        ObservedPokemon* immuneMon = findOpponent(args[0]);
+        if (immuneMon && args.size() > 1) {
             const std::string kPrefix = "[from] ability: ";
             if (args[1].rfind(kPrefix, 0) == 0) {
-                mon->ability = util::toId(args[1].substr(kPrefix.size()));
+                immuneMon->ability = util::toId(args[1].substr(kPrefix.size()));
             }
         }
-        // Immunity on THEIR mon means OUR click was blanked.
-        ourLastMoveFailed_ = true;
+        // Immunity on THEIR mon means OUR click was blanked — but only when our
+        // click was the most recent action, gated exactly like |-fail| above.
+        // Their mon switching into our Toxic Spikes emits -immune too, and that
+        // is no verdict on whatever we last clicked. The species is taken from
+        // the -immune line itself: immunity is a property of the TARGET, not of
+        // the move (see BattleState::ourLastMoveImmune).
+        if (lastMoveWasOurs_) {
+            ourLastMoveFailed_ = true;
+            ourLastMoveImmune_ = true;
+            if (immuneMon) ourLastMoveFailTarget_ = immuneMon->species;
+        }
     } else if (msg.type == "-ability") {
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
             mon->ability = util::toId(args[1]);
@@ -301,6 +372,15 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
     } else if (msg.type == "-damage" || msg.type == "-heal" || msg.type == "-sethp") {
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
             mon->condition = args[1];
+            // Revival Blessing in singles arrives as a |-heal| on the BENCHED
+            // slot with no |switch| at all, so clearing `fainted` only in the
+            // switch handler left a live 50%-HP mon reading as dead until it
+            // came in — which also gated the endgame solver's alive count.
+            // Any HP line that parses to nonzero HP means this mon is alive.
+            if (mon->fainted) {
+                mon->fainted = false;                  // hpPercent() shortcuts on it
+                if (mon->hpPercent() == 0) mon->fainted = true;
+            }
             // |-damage|p2a: X|88/100|[from] Stealth Rock -> definitely no Boots
             if (args.size() > 2 && (args[2].find("Stealth Rock") != std::string::npos ||
                                     args[2].find("Spikes") != std::string::npos)) {

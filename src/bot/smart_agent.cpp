@@ -1016,6 +1016,28 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
     return world;
 }
 
+int SmartAgent::pickEndgameRow(const std::vector<std::pair<search::Action, double>>& rows,
+                               const search::SimState& sim, const data::Dex& dex,
+                               bool onlyMoves) {
+    // The opponent's reply is not what separates tied rows — what OUR action
+    // leaves behind is — so the tie eval runs our row against their no-action
+    // filler (the same one the maximin uses for a side with no usable action).
+    const search::Action noop{search::Action::Move, "", 0, false};
+    int best = -1;
+    double bestTie = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (onlyMoves && rows[i].first.kind == search::Action::Switch) continue;
+        if (best >= 0 && rows[i].second < rows[best].second) continue;
+        const double tie =
+            search::evaluate(search::simulateTurn(sim, rows[i].first, noop, dex), dex);
+        if (best < 0 || rows[i].second > rows[best].second || tie > bestTie) {
+            best = static_cast<int>(i);
+            bestTie = tie;
+        }
+    }
+    return best;
+}
+
 std::string SmartAgent::choose(const battle::Request& req, const battle::BattleState& state) {
     lastSearchValue_ = 0;
     lastSearchDelta_ = 0;
@@ -1155,21 +1177,48 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
 
     // Failed-move evidence: our last click produced |-fail| or |-immune| —
     // instant no-progress evidence (no 3-turn wait), and the SECOND fail of
-    // the same row drops it for the rest of the battle. Sucker Punch is
-    // tracked per target species: its fails are conditional (status click,
-    // sleeping target), so a new target starts clean — but two fails vs the
-    // SAME target veto it there (audit request).
+    // the same row drops it for the rest of the battle. Rows whose failure is
+    // CONDITIONAL on the target are tracked per target species ("id|species"),
+    // so a new target starts clean while two fails vs the SAME one still veto
+    // it there: Sucker Punch (status click, no attack queued) and every
+    // |-immune| (a type/ability immunity belongs to the mon in front of us,
+    // not to the move — two mispredicted Earthquakes into Flying switch-ins
+    // used to kill Earthquake battle-wide, grounded targets included).
     if (state.ourLastMoveFailed() && !state.ourLastMove().empty()) {
-        const std::string failKey =
-            state.ourLastMove() == "suckerpunch"
-                ? "suckerpunch|" + util::toId(opp->species)
-                : state.ourLastMove();
-        if (state.turn() != lastFailCountedTurn_) {
+        // The target the verdict was recorded AGAINST, captured at |-fail| /
+        // |-immune| time. Their active at THIS request is a different mon
+        // whenever anything pivoted in between (U-turn, Eject Button,
+        // post-faint replacement), and charging the immunity to the arrival —
+        // typically the grounded mon our Earthquake OHKOs — is exactly the
+        // misattribution the per-target key exists to prevent.
+        const bool perTarget =
+            state.ourLastMove() == "suckerpunch" || state.ourLastMoveImmune();
+        const auto keyFor = [&](const std::string& species) {
+            return perTarget ? state.ourLastMove() + "|" + util::toId(species)
+                             : state.ourLastMove();
+        };
+        const std::string& failTarget = state.ourLastMoveFailTarget();
+        // An EMPTY capture means nobody was standing there at |-fail| time —
+        // their active fainted mid-turn before our slower Sucker Punch
+        // resolved — so a target-conditional verdict has no target to name.
+        // Falling back to their CURRENT active charged the failure to the
+        // replacement, a mon that had nothing to do with it: exactly what the
+        // per-target key exists to prevent. Count nothing instead. The bare
+        // (unconditional) key is unaffected — it names only the move.
+        const bool countable = !perTarget || !failTarget.empty();
+        if (countable && state.turn() != lastFailCountedTurn_) {
             lastFailCountedTurn_ = state.turn();
-            ++moveFailCounts_[failKey];
+            ++moveFailCounts_[keyFor(failTarget)];
         }
         noProgress = true;  // the click provably did nothing
-        if (moveFailCounts_[failKey] >= 2) stuckMove = state.ourLastMove();
+        // ...but the row counts as STUCK only where the veto actually applies:
+        // a target-conditional verdict recorded against a mon that has since
+        // pivoted out says nothing about the one in front of us now, and
+        // stuckMove drops the row from the eval list outright.
+        const auto live = moveFailCounts_.find(keyFor(opp->species));
+        if (live != moveFailCounts_.end() && live->second >= 2) {
+            stuckMove = state.ourLastMove();
+        }
     }
 
     // Evaluate all usable moves (pessimistic over their hidden ability/item).
@@ -1202,16 +1251,21 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         if (search::isOncePerStayMove(option.id) && usedOnceThisStay_.count(option.id)) {
             continue;
         }
-        // Evidence-driven drop: this row -failed/-immuned twice (Sucker Punch:
-        // twice vs THIS target). The evals-empty fallback below re-admits
-        // everything if this vetoes the whole set.
+        // Evidence-driven drop: this row -failed/-immuned twice. Both keys are
+        // consulted — the bare id for unconditional fails and "id|species" for
+        // the target-conditional ones (Sucker Punch, immunities), so an
+        // immunity only vetoes the row against the mon that was immune. The
+        // evals-empty fallback below re-admits everything if this vetoes the
+        // whole set.
         {
-            const std::string failKey =
-                option.id == "suckerpunch"
-                    ? "suckerpunch|" + util::toId(opp->species)
-                    : option.id;
-            const auto fit = moveFailCounts_.find(failKey);
-            if (fit != moveFailCounts_.end() && fit->second >= 2) continue;
+            const auto vetoed = [&](const std::string& key) {
+                const auto fit = moveFailCounts_.find(key);
+                return fit != moveFailCounts_.end() && fit->second >= 2;
+            };
+            if (vetoed(option.id) ||
+                vetoed(option.id + "|" + util::toId(opp->species))) {
+                continue;
+            }
         }
         const data::MoveData* m = dex_.move(option.id);
         if (!m) continue;
@@ -1842,6 +1896,18 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // A live typechange means the once-per-stay Protean/Libero change is
         // already burned this stay — the sim must not fire it again.
         m.proteanUsed = !mon.typesOverride.empty();
+        // ...and the retype ENDS when its user leaves the field, so the search
+        // needs the pre-retype typing to put back. applyMove only fills
+        // baseTypes for retypes it fires ITSELF; a mon that entered the search
+        // already retyped has none, and without this the phantom single typing
+        // followed it onto the bench for the rest of the search (Stealth Rock
+        // multiplier, Spikes grounding, Toxic Spikes absorption all read it).
+        if (!mon.typesOverride.empty() && !mon.species.empty()) {
+            if (const data::Species* base = dex_.species(mon.species);
+                base && !base->types.empty()) {
+                m.baseTypes = base->types;
+            }
+        }
         // Pessimism: give an unknown-item attacker its scariest possible item.
         if (m.c.item.empty()) {
             for (const char* offensive : {"choiceband", "choicespecs", "lifeorb"}) {
@@ -1950,6 +2016,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
     }
 
+    lastRootSim_ = sim;  // instrumentation: see SmartAgent::lastRootSim
+
     // Root eval BEFORE acting: log values as deltas so they're calibrated
     // (maximin's worst-casing gives absolute values a pessimistic offset).
     // For MCTS the root eval is computed PER SAMPLED WORLD, never on the
@@ -1989,9 +2057,16 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             double rootEvalSum = 0;
             int solvedWorlds = 0;
             const int worlds = std::min(sampleWorlds_, 4);
+            // Wall-clock share of this decision. The sweep is a BONUS pass —
+            // whenever the sheet declines to preempt, the MCTS below still runs
+            // its full budget on top — so it may only spend a fraction of the
+            // decision, split across the worlds. The floor keeps the small
+            // positions the solver exists for solvable at test-scale budgets.
+            const int egBudgetMs = std::max(100, searchTimeMs_ / 4 / worlds);
             for (int w = 0; w < worlds; ++w) {
                 const search::SimState world = sampleWorld(sim, state, w);
-                const search::EndgameResult res = search::endgameSolve(world, dex_);
+                const search::EndgameResult res =
+                    search::endgameSolve(world, dex_, /*maxDepth=*/14, egBudgetMs);
                 if (!res.solved) continue;
                 ++solvedWorlds;
                 rootEvalSum += search::evaluate(world, dex_);
@@ -2007,27 +2082,31 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
             if (solvedWorlds > 0 && !agg.empty()) {
                 rootEval = rootEvalSum / solvedWorlds;
-                const EgAgg* pick = nullptr;
-                const EgAgg* movePick = nullptr;
-                for (const auto& [k, v] : agg) {
-                    if (!pick || v.sum > pick->sum) pick = &v;
-                    if (v.action.kind != search::Action::Switch &&
-                        (!movePick || v.sum > movePick->sum)) {
-                        movePick = &v;
+                std::vector<std::pair<search::Action, double>> rows;
+                rows.reserve(agg.size());
+                for (const auto& [k, v] : agg) rows.push_back({v.action, v.sum});
+                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false);
+                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true);
+                // A solve may PREEMPT the MCTS only when it found a winning or
+                // holding line. An exact-looking LOSS is far more often an
+                // EV-smearing artifact than a real forced loss (the chance-free
+                // gate in endgame.cpp catches most of it, not all of it), and
+                // playing the solver's move there hands the game away with no
+                // search at all — fall through to MCTS instead.
+                if (pick >= 0 && rows[pick].second / solvedWorlds >= 0.5) {
+                    // Same [0,1] -> eval-scale mapping the MCTS path uses (200
+                    // pts ~ certain), so the pwin/tera/anti-churn plumbing below
+                    // reads endgame values like any search value.
+                    best.action = rows[pick].first;
+                    best.value = rootEval + (rows[pick].second / solvedWorlds - 0.5) * 400.0;
+                    if (movePick >= 0) {
+                        best.hasBestMove = true;
+                        best.bestMove = rows[movePick].first;
+                        best.bestMoveValue =
+                            rootEval + (rows[movePick].second / solvedWorlds - 0.5) * 400.0;
                     }
+                    endgameDecided = true;
                 }
-                // Same [0,1] -> eval-scale mapping the MCTS path uses (200
-                // pts ~ certain), so the pwin/tera/anti-churn plumbing below
-                // reads endgame values like any search value.
-                best.action = pick->action;
-                best.value = rootEval + (pick->sum / solvedWorlds - 0.5) * 400.0;
-                if (movePick) {
-                    best.hasBestMove = true;
-                    best.bestMove = movePick->action;
-                    best.bestMoveValue =
-                        rootEval + (movePick->sum / solvedWorlds - 0.5) * 400.0;
-                }
-                endgameDecided = true;
             }
         }
     }

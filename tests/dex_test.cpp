@@ -61,6 +61,13 @@ int main(int argc, char** argv) {
         CHECK(hasVoltTackle);
     }
 
+    // Empty id: both lookups walk shrinking prefixes to reach a base species
+    // from a forme, and `id.size() - 1` on an empty id underflows to SIZE_MAX
+    // (substr then throws). Reachable through predictSet on a mon whose
+    // species we never learned.
+    CHECK(dex.species("") == nullptr);
+    CHECK(dex.randbats("") == nullptr);
+
     // Type chart spot checks across every kind of interaction.
     CHECK(dex.effectiveness("Electric", {"Water", "Flying"}) == 4.0);
     CHECK(dex.effectiveness("Electric", {"Ground"}) == 0.0);

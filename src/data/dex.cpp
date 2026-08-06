@@ -239,6 +239,7 @@ Dex Dex::load(const std::string& dataDir) {
 
 const Species* Dex::species(const std::string& nameOrId) const {
     const std::string id = util::toId(nameOrId);
+    if (id.empty()) return nullptr;  // else the prefix walk below underflows to SIZE_MAX
     auto it = species_.find(id);
     // Cosmetic formes (miniorgreen, gastrodoneast...) ship without types in the
     // client dex; fall back to the longest base-species prefix that has them.
@@ -257,6 +258,7 @@ const MoveData* Dex::move(const std::string& nameOrId) const {
 
 const RandbatsSet* Dex::randbats(const std::string& nameOrId) const {
     const std::string id = util::toId(nameOrId);
+    if (id.empty()) return nullptr;  // else the prefix walk below underflows to SIZE_MAX
     auto it = randbats_.find(id);
     if (it != randbats_.end()) return &it->second;
     for (size_t len = id.size() - 1; len >= 4; --len) {  // forme -> base species

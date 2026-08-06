@@ -119,6 +119,114 @@ int main() {
         st = feed("|move|p1a: Us|Surf|p2a: Foe\n|-damage|p2a: Foe|60/100\n");
         CHECK(!st.ourLastMoveFailed());
 
+        // The verdict's SOURCE is tracked: an |-immune| is a property of the
+        // target (typing/ability), a plain |-fail| is a property of the click.
+        st = feed("|move|p1a: Us|Volt Switch|p2a: Foe\n|-immune|p2a: Foe\n");
+        CHECK(st.ourLastMoveFailed() && st.ourLastMoveImmune());
+        st = feed("|move|p1a: Us|No Retreat|p1a: Us\n|-fail|p1a: Us\n");
+        CHECK(st.ourLastMoveFailed() && !st.ourLastMoveImmune());
+
+        // |-fail| on OUR slot is only OUR verdict when our click was the most
+        // recent action: an opponent's Growl fizzling into our Clear Body mon
+        // -fails on our slot too, and charging that to our last click blamed
+        // innocent rows.
+        st = feed(
+            "|move|p1a: Us|Swords Dance|p1a: Us\n"
+            "|move|p2a: Foe|Growl|p1a: Us\n|-fail|p1a: Us\n");
+        CHECK(!st.ourLastMoveFailed());
+        CHECK(st.ourLastMove() == "swordsdance");  // the click itself is still known
+        // Same across a turn boundary: last turn's click must not absorb it.
+        st = feed(
+            "|move|p1a: Us|Swords Dance|p1a: Us\n|turn|2\n"
+            "|move|p2a: Foe|Growl|p1a: Us\n|-fail|p1a: Us\n");
+        CHECK(!st.ourLastMoveFailed());
+        // Mutation control: our own -fail, directly after our own click,
+        // still counts.
+        st = feed("|move|p1a: Us|Swords Dance|p1a: Us\n|-fail|p1a: Us\n");
+        CHECK(st.ourLastMoveFailed());
+
+        // The verdict is pinned to the species it was recorded AGAINST. Their
+        // active at our next request is a different mon whenever anything
+        // pivots in between (U-turn, Eject Button, post-faint replacement),
+        // and reading it there charged the immunity to the arrival — typically
+        // the grounded mon the move OHKOs.
+        st = feed("|move|p1a: Us|Earthquake|p2a: Foe\n|-immune|p2a: Foe\n");
+        CHECK(st.ourLastMoveFailTarget() == "Great Tusk");
+        st = feed(
+            "|move|p1a: Us|Earthquake|p2a: Foe\n|-immune|p2a: Foe\n"
+            "|move|p2a: Foe|U-turn|p1a: Us\n|-damage|p1a: Us|80/100\n"
+            "|switch|p2a: New|Corviknight, L80|100/100\n");
+        CHECK(st.ourLastMoveFailed() && st.ourLastMoveImmune());
+        CHECK(st.ourLastMoveFailTarget() == "Great Tusk");  // not the arrival
+        // A plain -fail captures it too: Sucker Punch's failure is a property
+        // of the mon it was aimed at, not of the move.
+        st = feed(
+            "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n"
+            "|switch|p2a: New|Corviknight, L80|100/100\n");
+        CHECK(st.ourLastMoveFailed() && st.ourLastMoveFailTarget() == "Great Tusk");
+
+        // THEIR active changing ends our click's claim on the lines that
+        // follow it. Our Earthquake KOs, their Intimidate replacement comes in
+        // and its boost is refused by our Clear Body — a |-fail| on OUR slot,
+        // arriving after our move already worked. Charging it to our click
+        // set noProgress and counted a fail on the turn we scored the KO.
+        st = feed(
+            "|move|p1a: Us|Earthquake|p2a: Foe\n"
+            "|-damage|p2a: Foe|0 fnt\n|faint|p2a: Foe\n"
+            "|switch|p2a: New|Landorus-Therian, L80|100/100\n"
+            "|-ability|p2a: New|Intimidate|boost\n"
+            "|-fail|p1a: Us|unboost|[from] ability: Clear Body|[of] p1a: Us\n");
+        CHECK(!st.ourLastMoveFailed());
+        CHECK(st.ourLastMoveFailTarget().empty());
+
+        // Same gate on |-immune|, which used to set its flags unconditionally:
+        // their mon switching into our Toxic Spikes emits |-immune| on THEIR
+        // slot, and that is no verdict on whatever we last clicked.
+        st = feed(
+            "|move|p1a: Us|Toxic Spikes|p2a: Foe\n"
+            "|switch|p2a: New|Corviknight, L80|100/100\n"
+            "|-immune|p2a: New\n");
+        CHECK(!st.ourLastMoveFailed() && !st.ourLastMoveImmune());
+        // ...and with the switch a turn later, where only the |-immune| gate
+        // itself is left to catch it.
+        st = feed(
+            "|move|p1a: Us|Toxic Spikes|p2a: Foe\n|turn|2\n"
+            "|-immune|p2a: Foe\n");
+        CHECK(!st.ourLastMoveFailed() && !st.ourLastMoveImmune());
+
+        // A DELAYED MOVE resolving in the residual phase is its own action.
+        // Future Sight / Doom Desire announce the hit with
+        // |-end|<slot>|move: Future Sight and then deal it; nothing else clears
+        // our click's claim there (no switch, no |move| of theirs, and the
+        // |turn| clear comes after residuals), so their immune mon eating a
+        // 3-turn-old Future Sight used to veto whatever we clicked this turn.
+        st = feed(
+            "|move|p1a: Us|Future Sight|p2a: Foe\n|turn|2\n"
+            "|move|p1a: Us|Swords Dance|p1a: Us\n|-boost|p1a: Us|atk|2\n|turn|3\n"
+            "|move|p1a: Us|Swords Dance|p1a: Us\n|-boost|p1a: Us|atk|2\n"
+            "|-end|p2a: Foe|move: Future Sight\n|-immune|p2a: Foe\n");
+        CHECK(!st.ourLastMoveFailed() && !st.ourLastMoveImmune());
+        // Mutation control: the very same |-immune| with no delayed-move marker
+        // in front of it IS our click's verdict.
+        st = feed(
+            "|move|p1a: Us|Swords Dance|p1a: Us\n|-boost|p1a: Us|atk|2\n"
+            "|-immune|p2a: Foe\n");
+        CHECK(st.ourLastMoveFailed() && st.ourLastMoveImmune());
+
+        // |cant|: an immobilized turn emits no |move|, so the standing verdict
+        // used to survive into the next turn — where the one-count-per-battle-
+        // turn throttle had reset and charged the SAME failure twice. With
+        // per-target keys that alone reaches the 2-fail veto.
+        st = feed(
+            "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n"
+            "|cant|p1a: Us|par\n");
+        CHECK(!st.ourLastMoveFailed());
+        CHECK(st.ourLastMoveFailTarget().empty());
+        // Mutation control: without the |cant| the verdict is still standing.
+        st = feed(
+            "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n");
+        CHECK(st.ourLastMoveFailed());
+
         // --- Delayed-move locks: our Future Sight click is illegal for the
         // two turns it is pending (set 3 on |move|, -1 per |turn|; the first
         // |turn| after the click leaves 2). Wish runs the same cycle at 2.
@@ -197,35 +305,56 @@ int main() {
             "|switch|p2a: Foe|Blastoise, L82|50/100\n");  // Revival Blessing
         CHECK(!st.opponentTeam()[0].fainted);
         CHECK(st.opponentTeam()[0].hpPercent() == 50);
+
+        // The real singles shape: Revival Blessing arrives as a |-heal| on the
+        // BENCHED slot with no |switch| at all. Clearing `fainted` only in the
+        // switch handler left a live 50%-HP mon reading as dead until it came
+        // in — which also gated the endgame solver's alive-count check.
+        st = feed(
+            "|faint|p2a: Foe\n"
+            "|switch|p2a: Blob|Ditto, L86|100/100\n"
+            "|-heal|p2a: Foe|50/100|[from] move: Revival Blessing\n");
+        CHECK(!st.opponentTeam()[0].fainted);
+        CHECK(st.opponentTeam()[0].hpPercent() == 50);
+        // ...and an HP line that parses to ZERO must not resurrect anything.
+        st = feed(
+            "|faint|p2a: Foe\n"
+            "|switch|p2a: Blob|Ditto, L86|100/100\n"
+            "|-damage|p2a: Foe|0 fnt\n");
+        CHECK(st.opponentTeam()[0].fainted);
+        CHECK(st.opponentTeam()[0].hpPercent() == 0);
     }
 
     // --- Opponent action log: every |move| and every |switch| is one logged
-    // decision; |drag| is phaze-forced and must NOT log; a switch replacing
-    // their FAINTED active is flagged afterOwnFaint (rule-forced, not a
-    // pivot read). ---
+    // decision; |drag| is phaze-forced and must NOT log; their LEAD switch
+    // must NOT log either (no team preview in randbats — nobody chose it, and
+    // the offline extractor that measured the population pivot baseline skips
+    // it, so logging it gave every profile one phantom pivot); a switch
+    // replacing their FAINTED active is flagged afterOwnFaint (rule-forced,
+    // not a pivot read). ---
     {
         const std::string script =
             ">battle-gen9randombattle-3\n"
             "|player|p1|OurBot|169|\n"
             "|switch|p1a: Us|Pikachu, L93|100/100\n"
-            "|switch|p2a: A|Great Tusk, L77|100/100\n"      // 0: lead switch
+            "|switch|p2a: A|Great Tusk, L77|100/100\n"      // their LEAD: NOT logged
             "|turn|1\n"
             "|move|p1a: Us|Surf|p2a: A\n"                   // ours: never logged
-            "|move|p2a: A|Headlong Rush|p1a: Us\n"          // 1: move
+            "|move|p2a: A|Headlong Rush|p1a: Us\n"          // 0: move
             "|turn|2\n"
-            "|switch|p2a: B|Iron Valiant, L77|100/100\n"    // 2: voluntary (A stood)
+            "|switch|p2a: B|Iron Valiant, L77|100/100\n"    // 1: voluntary (A stood)
             "|turn|3\n"
-            "|move|p2a: B|Swords Dance|p2a: B\n"            // 3: move
+            "|move|p2a: B|Swords Dance|p2a: B\n"            // 2: move
             "|turn|4\n"
-            "|switch|p2a: A|Great Tusk, L77|100/100\n"      // 4: voluntary (B stood)
+            "|switch|p2a: A|Great Tusk, L77|100/100\n"      // 3: voluntary (B stood)
             "|turn|5\n"
-            "|move|p2a: A|Knock Off|p1a: Us\n"              // 5: move
+            "|move|p2a: A|Knock Off|p1a: Us\n"              // 4: move
             "|faint|p2a: A\n"
-            "|switch|p2a: B|Iron Valiant, L77|100/100\n"    // 6: post-faint (forced)
+            "|switch|p2a: B|Iron Valiant, L77|100/100\n"    // 5: post-faint (forced)
             "|turn|6\n"
-            "|move|p2a: B|Moonblast|p1a: Us\n"              // 7: move
+            "|move|p2a: B|Moonblast|p1a: Us\n"              // 6: move
             "|faint|p2a: B\n"
-            "|switch|p2a: C|Skarmory, L80|100/100\n"        // 8: post-faint (forced)
+            "|switch|p2a: C|Skarmory, L80|100/100\n"        // 7: post-faint (forced)
             "|turn|7\n"
             "|drag|p2a: D|Corviknight, L80|100/100\n"       // phazed in: NOT logged
             "|switch|p1a: Us|Blissey, L80|100/100\n";       // ours: never logged
@@ -234,7 +363,7 @@ int main() {
             st.observe(msg, "ourbot");
         }
         const auto& log = st.oppActionLog();
-        CHECK(log.size() == 9);  // 4 moves + 5 switches; drag and our lines absent
+        CHECK(log.size() == 8);  // 4 moves + 4 switches; lead, drag and ours absent
         int voluntary = 0, postFaint = 0, moves = 0;
         for (const auto& rec : log) {
             if (!rec.isSwitch) ++moves;
@@ -242,32 +371,30 @@ int main() {
             else ++voluntary;
         }
         CHECK(moves == 4);
-        CHECK(voluntary == 3);
+        CHECK(voluntary == 2);   // the lead is no longer one of them
         CHECK(postFaint == 2);
-        // Per-record flags and payloads, in decision order.
-        CHECK(log[0].isSwitch && !log[0].afterOwnFaint && log[0].turn == 0);
-        CHECK(!log[1].isSwitch && log[1].moveId == "headlongrush" && log[1].turn == 1);
-        CHECK(log[2].isSwitch && !log[2].afterOwnFaint);
-        CHECK(!log[3].isSwitch && log[3].moveId == "swordsdance");
-        CHECK(log[4].isSwitch && !log[4].afterOwnFaint);
-        CHECK(log[6].isSwitch && log[6].afterOwnFaint);   // A fainted first
-        CHECK(!log[7].isSwitch && log[7].moveId == "moonblast");
-        CHECK(log[8].isSwitch && log[8].afterOwnFaint);   // B fainted first
+        // Per-record flags and payloads, in decision order. The log OPENS on
+        // their first real decision — a move, not the lead switch.
+        CHECK(!log[0].isSwitch && log[0].moveId == "headlongrush" && log[0].turn == 1);
+        CHECK(log[1].isSwitch && !log[1].afterOwnFaint);
+        CHECK(!log[2].isSwitch && log[2].moveId == "swordsdance");
+        CHECK(log[3].isSwitch && !log[3].afterOwnFaint);
+        CHECK(log[5].isSwitch && log[5].afterOwnFaint);   // A fainted first
+        CHECK(!log[6].isSwitch && log[6].moveId == "moonblast");
+        CHECK(log[7].isSwitch && log[7].afterOwnFaint);   // B fainted first
         // Decision context: both actives at record time. A switch records the
         // OUTGOING mon (the one that decided to leave); post-faint records
         // have no outgoing active (empty). Ours is tracked from our own
         // |switch| details throughout.
-        CHECK(log[0].ourActiveSpecies == "Pikachu");
-        CHECK(log[0].theirActiveSpecies.empty());         // lead: nobody out yet
-        CHECK(log[1].ourActiveSpecies == "Pikachu" &&
-              log[1].theirActiveSpecies == "Great Tusk");
-        CHECK(log[2].theirActiveSpecies == "Great Tusk"); // A decided to leave
+        CHECK(log[0].ourActiveSpecies == "Pikachu" &&
+              log[0].theirActiveSpecies == "Great Tusk");
+        CHECK(log[1].theirActiveSpecies == "Great Tusk"); // A decided to leave
+        CHECK(log[2].theirActiveSpecies == "Iron Valiant");
         CHECK(log[3].theirActiveSpecies == "Iron Valiant");
-        CHECK(log[4].theirActiveSpecies == "Iron Valiant");
-        CHECK(log[6].theirActiveSpecies.empty());         // post-faint: no context
-        CHECK(log[7].ourActiveSpecies == "Pikachu" &&
-              log[7].theirActiveSpecies == "Iron Valiant");
-        CHECK(log[8].theirActiveSpecies.empty());
+        CHECK(log[5].theirActiveSpecies.empty());         // post-faint: no context
+        CHECK(log[6].ourActiveSpecies == "Pikachu" &&
+              log[6].theirActiveSpecies == "Iron Valiant");
+        CHECK(log[7].theirActiveSpecies.empty());
     }
 
     // --- typechange (Protean/Libero burn, Soak, ...): the live typing

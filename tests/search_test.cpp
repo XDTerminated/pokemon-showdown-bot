@@ -1026,26 +1026,39 @@ int main(int argc, char** argv) {
         CHECK(after.us.mons[0].c.boosts.spe == 6);  // capped
     }
 
-    // --- Sucker Punch fails when the target is asleep/frozen (it can't be
-    // readying an attack), even if its queued row is a damaging move. ---
+    // --- Sucker Punch fails ONLY when the target's queued action is not a
+    // damaging move. Sleep/freeze are resolved at the TARGET's execution
+    // point, long after our +1 priority landed, so the server (moves.ts
+    // suckerpunch onTry) still lets it connect — and the sleeper's lost turn
+    // is separately EV-discounted by actChance, so vetoing here double-counted
+    // it and threw away the move's best use case (a sleeping setup mon). ---
     {
         SimState s;
         s.us.mons.push_back(makeMon(dex, "Kingambit", 76, {"suckerpunch"}));
-        SimMon foe = makeMon(dex, "Volcarona", 77, {"flamethrower"});
+        SimMon foe = makeMon(dex, "Volcarona", 77, {"flamethrower", "quiverdance"});
         foe.c.status = "slp";
         s.them.mons.push_back(foe);
         const Action sucker{Action::Move, "suckerpunch", 0, false};
         const Action flame{Action::Move, "flamethrower", 0, false};
+        const Action dance{Action::Move, "quiverdance", 0, false};
         SimState after = simulateTurn(s, sucker, flame, dex);
-        CHECK(after.them.mons[0].c.hpPercent == 100);  // failed vs the sleeper
+        CHECK(after.them.mons[0].c.hpPercent < 100);  // connects vs the sleeper
 
         s.them.mons[0].c.status = "frz";
         after = simulateTurn(s, sucker, flame, dex);
-        CHECK(after.them.mons[0].c.hpPercent == 100);  // failed vs the frozen mon
+        CHECK(after.them.mons[0].c.hpPercent < 100);  // ...and vs the frozen mon
 
-        s.them.mons[0].c.status = "";  // mutation control: works vs an awake attacker
+        s.them.mons[0].c.status = "";  // awake attacker: still connects
         after = simulateTurn(s, sucker, flame, dex);
         CHECK(after.them.mons[0].c.hpPercent < 100);
+
+        // The real failure condition, asleep or not: a status click leaves
+        // nothing for Sucker Punch to punish.
+        after = simulateTurn(s, sucker, dance, dex);
+        CHECK(after.them.mons[0].c.hpPercent == 100);
+        s.them.mons[0].c.status = "slp";
+        after = simulateTurn(s, sucker, dance, dex);
+        CHECK(after.them.mons[0].c.hpPercent == 100);
     }
 
     // --- Thunder Wave respects the type chart for its OWN type: a (tera-)
@@ -1343,9 +1356,29 @@ int main(int argc, char** argv) {
         const SimState t2 = simulateTurn(t1, kick, none, dex);
         CHECK(t2.us.mons[0].c.types.size() == 1 && t2.us.mons[0].c.types[0] == "Ice");
 
-        // Switching out re-arms the change for the next stay.
+        // Switching out re-arms the change for the next stay AND ends the
+        // retype: the BASE typing comes back. Bench typing is live inside a
+        // search (Stealth Rock 2x vs 0.5x, Spikes grounding, Toxic Spikes
+        // absorption all read off it), and the endgame memo keys on it.
         const SimState t3 = simulateTurn(t2, {Action::Switch, "", 1, false}, none, dex);
         CHECK(!t3.us.mons[0].proteanUsed);
+        CHECK(t3.us.mons[0].c.types == dex.species("Greninja")->types);
+        CHECK(t3.us.mons[0].baseTypes.empty());  // nothing left to restore
+
+        // FAINTING is a switch-out too, and it takes the other exit:
+        // replaceFainted swaps the active directly instead of going through
+        // applySwitch, so it used to skip the restore and leave the corpse its
+        // phantom single typing. Revival Blessing can put that mon back on the
+        // field, where the phantom typing feeds the hazard math.
+        SimState dying = t1;  // Greninja is Ice-typed here
+        dying.us.mons[0].c.hpPercent = 1;
+        const SimState t4 =
+            simulateTurn(dying, none, {Action::Move, "seismictoss", 0, false}, dex);
+        CHECK(t4.us.mons[0].fainted());
+        CHECK(t4.us.active == 1);  // Corviknight replaced it
+        CHECK(t4.us.mons[0].c.types == dex.species("Greninja")->types);
+        CHECK(t4.us.mons[0].baseTypes.empty());
+        CHECK(!t4.us.mons[0].proteanUsed);
     }
 
     // --- Endgame solver: 1v1 heal-race where the guaranteed win exists ONLY
@@ -1396,6 +1429,204 @@ int main(int argc, char** argv) {
         CHECK(r.solved);
         CHECK(r.best.kind == Action::Move && r.best.moveId == "earthquake");
         CHECK(r.bestValue > 0.95);  // EQ KOs before Magma Storm matters
+    }
+
+    // --- Chance-free terminals: an exact 0/1 may only be claimed for a line
+    // with NO coin flip in it. EV mode smears an 80%-accurate lethal into
+    // 0.8x expected damage that still "always" kills, so the old solver
+    // labelled a line it loses 20% of the time a forced win — and, mirrored,
+    // a line it wins 80% of the time a forced loss at 0.0. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"stoneedge"}));  // 80% accurate
+        SimMon foe = makeMon(dex, "Heatran", 80, {"magmastorm"});
+        foe.c.hpPercent = 20;  // any connect kills: only the accuracy roll is open
+        s.them.mons.push_back(foe);
+        const EndgameResult chancy = endgameSolve(s, dex, 6);
+        CHECK(chancy.solved);
+        CHECK(chancy.bestValue < 0.99);  // NOT exact: Stone Edge can miss
+        CHECK(chancy.bestValue > 0.5);   // ...but the heuristic leaf still likes it
+
+        // Mutation control: the same position with a 100%-accurate lethal IS
+        // exact — and their 75%-accurate Magma Storm does NOT taint it,
+        // because Garchomp is faster and the KO is guaranteed, so their click
+        // never resolves to roll anything.
+        s.us.mons[0].moves = {"earthquake"};
+        const EndgameResult exact = endgameSolve(s, dex, 6);
+        CHECK(exact.solved);
+        CHECK(exact.bestValue > 0.99);
+    }
+
+    // --- Chance-free gate, the STRADDLE branch: the accuracy branch above is
+    // the only one the 20%-HP fixture reaches (it short-circuits on
+    // guaranteedKO). A damage range that straddles the target's HP is a coin
+    // flip EV mode cannot see — its mid-roll either "always" kills or "never"
+    // does — and the HP it straddles is the one the move actually resolves
+    // against: applySwitch chips the arrival with hazards and applyTera
+    // retypes it, both BEFORE any move lands. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        // Roost: 100% accurate, no secondary, no multihit — their click puts
+        // no chance of its own into the turn, so only our roll is on trial.
+        SimMon tank = makeMon(dex, "Heatran", 80, {"roost"});
+        tank.c.stats.hp *= 6;  // a 4x-effective EQ has to land IN percent range
+        s.them.mons.push_back(tank);
+        const battle::calc::DamageEstimate est = battle::calc::estimateDamage(
+            s.us.mons[0].c, s.them.mons[0].c, *dex.move("earthquake"), dex);
+        const int straddleHp = static_cast<int>(est.minPercent) + 1;
+        const int deadHp = static_cast<int>(est.minPercent);
+        const int safeHp = static_cast<int>(est.maxPercent) + 1;
+        // The fixture has to actually straddle, or the test proves nothing.
+        CHECK(est.minPercent < straddleHp && est.maxPercent >= straddleHp);
+        CHECK(est.guaranteedKO(deadHp) && !est.possibleKO(safeHp));
+        CHECK(safeHp + 25 <= 100);  // room for the Spikes chip below
+
+        const Action eq{Action::Move, "earthquake", 0, false};
+        const Action roost{Action::Move, "roost", 0, false};
+        s.them.mons[0].c.hpPercent = straddleHp;
+        CHECK(!endgameTurnChanceFree(s, eq, roost, dex));  // the roll decides the KO
+        s.them.mons[0].c.hpPercent = deadHp;               // low roll still kills
+        CHECK(endgameTurnChanceFree(s, eq, roost, dex));
+        s.them.mons[0].c.hpPercent = safeHp;               // high roll still misses it
+        CHECK(endgameTurnChanceFree(s, eq, roost, dex));
+
+        // An unknown move id is the one genuine unknown in the gate. Reading
+        // it optimistically licensed exact terminals off a click nothing here
+        // can price.
+        CHECK(!endgameTurnChanceFree(s, {Action::Move, "notarealmove", 0, false}, roost,
+                                     dex));
+
+        // BEHIND A SUBSTITUTE the sub's 25%-of-max body stands in front of the
+        // real HP (applyMove absorbs min(dealt, 25) and carries the remainder
+        // through), so the KO is judged against hp + 25. A roll that clears the
+        // RAW hp outright — a clean kill by every reading of the target's HP
+        // bar — can still straddle once the sub is counted, and the solver used
+        // to stamp a hard 0/1 on that coin flip.
+        const int subHp = static_cast<int>(est.maxPercent) - 25;
+        CHECK(subHp > 0 && est.guaranteedKO(subHp));  // raw hp: even the low roll kills
+        CHECK(est.possibleKO(subHp + 25) &&
+              !est.guaranteedKO(subHp + 25));  // ...but hp + 25 straddles
+        s.them.mons[0].c.hpPercent = subHp;
+        CHECK(endgameTurnChanceFree(s, eq, roost, dex));   // no sub: exact
+        s.them.mons[0].substitute = true;
+        CHECK(!endgameTurnChanceFree(s, eq, roost, dex));  // sub: the roll decides
+        s.them.mons[0].substitute = false;
+        // ...and the far side of the same correction: a hit that goes through
+        // the sub AND the mon behind it on the low roll is a REAL guaranteed
+        // KO — the old blanket suppression denied every sub'd position that
+        // verdict. The 75%-accurate Magma Storm makes the guaranteed-KO
+        // exemption the only route to an exact turn: faster Garchomp removes
+        // Heatran (sub included) before its roll is ever asked for.
+        SimState thru;
+        thru.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimMon subbed = makeMon(dex, "Heatran", 80, {"magmastorm"});
+        subbed.substitute = true;
+        thru.them.mons.push_back(subbed);
+        const Action magma{Action::Move, "magmastorm", 0, false};
+        CHECK(endgameTurnChanceFree(thru, eq, magma, dex));
+
+        // POST-hazard: their switch resolves before our move, so the KO is
+        // judged against the arrival's chipped HP, not its pre-turn HP. Three
+        // layers of Spikes take 25%.
+        SimState h;
+        h.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        h.them.mons.push_back(makeMon(dex, "Blissey", 85, {"softboiled"}));
+        SimMon bench = makeMon(dex, "Heatran", 80, {"roost"});
+        bench.c.stats.hp *= 6;                // same bulk as the fixture above
+        bench.c.hpPercent = straddleHp + 25;  // comfortably out of range at full
+        h.them.mons.push_back(bench);
+        h.them.cond.spikes = 3;
+        const Action swapIn{Action::Switch, "", 1, false};
+        CHECK(!endgameTurnChanceFree(h, eq, swapIn, dex));  // chipped INTO the straddle
+        h.them.cond.spikes = 0;                             // no chip, no straddle
+        CHECK(endgameTurnChanceFree(h, eq, swapIn, dex));
+
+        // POST-tera: their tera retypes the target before our move resolves,
+        // and a tera-Flying Heatran is simply immune — no roll left to make.
+        SimState t = s;
+        t.them.mons[0].c.hpPercent = straddleHp;
+        t.them.teraAvailable = true;
+        t.them.mons[0].pendingTeraType = "Flying";
+        const Action teraRoost{Action::Move, "roost", 0, true};
+        CHECK(endgameTurnChanceFree(t, eq, teraRoost, dex));
+        t.them.teraAvailable = false;  // the same click without the tera straddles
+        CHECK(!endgameTurnChanceFree(t, eq, teraRoost, dex));
+    }
+
+    // --- Endgame wall clock: the node count is not a time unit. A node now
+    // costs a doubled chance-free check and a full-identity memo probe, and a
+    // sheet that declines to preempt still pays for a full MCTS afterwards, so
+    // the caller has to be able to bound the solve in milliseconds. Blowing
+    // the clock comes back UNSOLVED, exactly like blowing the node budget. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "swordsdance"}));
+        s.us.mons.push_back(makeMon(dex, "Corviknight", 80, {"bravebird", "roost"}));
+        s.them.mons.push_back(makeMon(dex, "Blissey", 85, {"seismictoss", "softboiled"}));
+        s.them.mons.push_back(makeMon(dex, "Skarmory", 80, {"bravebird", "roost"}));
+
+        const auto t0 = std::chrono::steady_clock::now();
+        const EndgameResult full = endgameSolve(s, dex, 6);
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                .count();
+        std::printf("endgame 2v2 depth-6 solve took %.1f ms\n", ms);
+        CHECK(full.solved);
+        // No lower bound on `ms`: the claim under test is that a 1ms cap comes
+        // back unsolved, and a machine fast enough to finish this fixture in
+        // under a millisecond would fail a wall-clock floor without the clock
+        // being broken. The printf keeps the number visible.
+        const EndgameResult rushed = endgameSolve(s, dex, 6, /*budgetMs=*/1);
+        CHECK(!rushed.solved);
+    }
+
+    // --- Endgame transposition key: it must separate positions that differ
+    // ONLY in a BENCH mon's identity. Impostor rewrites a mon's stats, types,
+    // moves and ability on switch-in with no undo, so bench identity is live
+    // inside one solve — and an active-only key let a memo holding hard 0/1
+    // terminals hand a losing subtree a 1.0. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        s.us.mons.push_back(makeMon(dex, "Ditto", 86, {"transform"}));  // bench
+        s.them.mons.push_back(makeMon(dex, "Blissey", 85, {"seismictoss"}));
+        s.them.mons.push_back(makeMon(dex, "Skarmory", 80, {"bravebird"}));  // bench
+        const uint64_t base = endgamePositionKey(s, 8, true);
+
+        const auto differs = [&](auto mutate) {
+            SimState t = s;
+            mutate(t);
+            return endgamePositionKey(t, 8, true) != base;
+        };
+        CHECK(differs([](SimState& t) { t.us.mons[1].c.types = {"Fire"}; }));
+        CHECK(differs([](SimState& t) { t.us.mons[1].baseTypes = {"Normal"}; }));
+        CHECK(differs([](SimState& t) { t.us.mons[1].c.stats.spe += 40; }));
+        CHECK(differs([](SimState& t) { t.us.mons[1].moves = {"earthquake"}; }));
+        CHECK(differs([](SimState& t) { t.us.mons[1].c.ability = "levitate"; }));
+        CHECK(differs([](SimState& t) { t.us.mons[1].c.item = "choicescarf"; }));
+        CHECK(differs([](SimState& t) { t.us.mons[1].c.teraType = "Ghost"; }));
+        CHECK(differs([](SimState& t) { t.them.mons[1].c.types = {"Ghost"}; }));
+        CHECK(differs([](SimState& t) { t.them.mons[1].c.stats.atk += 30; }));
+        // Adjacent variable-length lists each mix their SIZE first. Every
+        // string the hasher eats is already self-delimiting, so without the
+        // sizes usedOnceMoves={"noretreat"} + types={"Ghost"} and
+        // usedOnceMoves={} + types={"noretreat","Ghost"} are the same word
+        // stream. (Unreachable from a real position; the key must not depend
+        // on that staying true.)
+        SimState shifted = s, unshifted = s;
+        unshifted.us.mons[1].usedOnceMoves = {"noretreat"};
+        unshifted.us.mons[1].c.types = {"Ghost"};
+        shifted.us.mons[1].usedOnceMoves = {};
+        shifted.us.mons[1].c.types = {"noretreat", "Ghost"};
+        CHECK(endgamePositionKey(shifted, 8, true) != endgamePositionKey(unshifted, 8, true));
+
+        // The chance-free flag is part of the key too: the same position
+        // reached through a coin flip may not reuse an exact terminal.
+        CHECK(endgamePositionKey(s, 8, false) != base);
+        // ...and identical positions still transpose (the memo must survive).
+        SimState same = s;
+        CHECK(endgamePositionKey(same, 8, true) == base);
     }
 
     // --- Provable-fail vetoes: Rest at full HP and Sleep Talk while awake

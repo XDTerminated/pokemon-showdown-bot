@@ -245,6 +245,7 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     // Tera locks the typing, so a terastallized user never fires it.
     if ((attacker.c.ability == "protean" || attacker.c.ability == "libero") &&
         !attacker.proteanUsed && attacker.c.teraType.empty() && !move->type.empty()) {
+        attacker.baseTypes = attacker.c.types;  // applySwitch puts it back
         attacker.c.types = {move->type};
         attacker.proteanUsed = true;
     }
@@ -519,6 +520,24 @@ void replaceFainted(SimSide& side, const SimSide& other, const std::string& weat
         }
     }
     if (bestIdx != side.active) {
+        // The faint is a switch-out too, so the Protean/Libero retype ends here
+        // exactly as it does in applySwitch. This path swaps the active
+        // directly and used to skip the restore, leaving the fainted mon its
+        // phantom single typing on the bench — and Revival Blessing can put
+        // that mon back on the field, where the phantom typing feeds the
+        // hazard math (Stealth Rock effectiveness, Spikes grounding).
+        // The faint is a switch-out too, so the Protean/Libero retype ends here
+        // exactly as it does in applySwitch. This path swaps the active
+        // directly and used to skip the restore, leaving the fainted mon its
+        // phantom single typing on the bench — and Revival Blessing can put
+        // that mon back on the field, where the phantom typing feeds the
+        // hazard math (Stealth Rock effectiveness, Spikes grounding).
+        SimMon& gone = side.mons[side.active];
+        if (!gone.baseTypes.empty()) {
+            gone.c.types = gone.baseTypes;
+            gone.baseTypes.clear();
+        }
+        gone.proteanUsed = false;  // Protean/Libero re-arms for the next stay
         side.active = bestIdx;
         side.mons[side.active].c.boosts.reset();
         // Impostor on the replacement too (same copy as applySwitch).
@@ -594,6 +613,15 @@ void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data:
     out.toxCounter = 0;  // the toxic ramp restarts after a switch
     out.lastMove.clear();
     out.usedOnceMoves.clear();  // No Retreat-class moves work again next stay
+    // Protean/Libero: the retype ENDS when its user leaves the field (gen 9),
+    // so the pre-retype typing comes back. Without this the bench mon kept the
+    // phantom single type for the rest of the search — and bench typing is
+    // live (Stealth Rock 2x vs 0.5x, Spikes grounding, Toxic Spikes
+    // absorption all read off it the moment the mon comes back in).
+    if (!out.baseTypes.empty()) {
+        out.c.types = out.baseTypes;
+        out.baseTypes.clear();
+    }
     out.proteanUsed = false;    // Protean/Libero re-arms for the next stay
     // Stat stages don't follow a mon to the bench: without this reset the
     // bench sweep census read phantom +N stages off previously-active mons.
@@ -1112,6 +1140,27 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth) {
 
 }  // namespace
 
+SimState applyTurnPrelude(const SimState& s, const Action& ours, const Action& theirs,
+                          const data::Dex& dex) {
+    SimState next = s;
+    applySwitch(next.us, next.them, ours, dex);
+    applySwitch(next.them, next.us, theirs, dex);
+    // Terastallization happens at turn start, before moves resolve.
+    const auto applyTera = [](SimSide& side, const Action& a) {
+        if (a.kind == Action::Move && a.tera && side.teraAvailable && !side.teraUsed) {
+            SimMon& m = side.mons[side.active];
+            if (!m.pendingTeraType.empty()) {
+                m.c.teraType = m.pendingTeraType;
+                side.teraUsed = true;
+                side.teraAvailable = false;
+            }
+        }
+    };
+    applyTera(next.us, ours);
+    applyTera(next.them, theirs);
+    return next;
+}
+
 double evaluate(const SimState& s, const data::Dex& dex) {
     double score = sideScore(s.us, dex) - sideScore(s.them, dex);
 
@@ -1361,25 +1410,8 @@ double activeSweepCensus(const SimState& s, const data::Dex& dex) {
 
 SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
                       const data::Dex& dex, std::mt19937* rng) {
-    SimState next = s;
+    SimState next = applyTurnPrelude(s, ours, theirs, dex);
     next.turn = s.turn + 1;  // policy prior's turn feature tracks sim depth
-
-    applySwitch(next.us, next.them, ours, dex);
-    applySwitch(next.them, next.us, theirs, dex);
-
-    // Terastallization happens at turn start, before moves resolve.
-    auto applyTera = [](SimSide& side, const Action& a) {
-        if (a.kind == Action::Move && a.tera && side.teraAvailable && !side.teraUsed) {
-            SimMon& m = side.mons[side.active];
-            if (!m.pendingTeraType.empty()) {
-                m.c.teraType = m.pendingTeraType;
-                side.teraUsed = true;
-                side.teraAvailable = false;
-            }
-        }
-    };
-    applyTera(next.us, ours);
-    applyTera(next.them, theirs);
 
     struct Turn {
         bool us;
@@ -1413,16 +1445,17 @@ SimState simulateTurn(const SimState& s, const Action& ours, const Action& their
         SimSide& atk = turn.us ? next.us : next.them;
         SimSide& def = turn.us ? next.them : next.us;
         if (atk.mons[atk.active].fainted()) continue;  // died before moving: move cancelled
-        // Sucker Punch only works if the target chose a damaging move — and a
-        // sleeping/frozen target can't be readying an attack, so it fails
-        // there too (audit: Sucker Punch clicked into a sleeper repeatedly).
+        // Sucker Punch only works if the target's QUEUED action is a damaging
+        // move (server: moves.ts suckerpunch onTry). Sleep/freeze are resolved
+        // at the TARGET's execution point, long after our +1 priority landed,
+        // so they do NOT make it fail — and the sleeper's lost turn is already
+        // EV-discounted by actChance, so vetoing here double-counted it and
+        // took away the move's best use case (a sleeping setup mon).
         const Action* defAct = turn.us ? &theirs : &ours;
         if (turn.action->moveId == "suckerpunch") {
             const data::MoveData* dm =
                 defAct->kind == Action::Move ? dex.move(defAct->moveId) : nullptr;
-            const SimMon& tgt = def.mons[def.active];
-            if (!dm || dm->category == data::MoveCategory::Status ||
-                tgt.c.status == "slp" || tgt.c.status == "frz") {
+            if (!dm || dm->category == data::MoveCategory::Status) {
                 continue;  // fails
             }
         }

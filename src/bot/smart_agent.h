@@ -57,6 +57,14 @@ public:
     // search ran); -1 when no battle context was available (wait/preview).
     double lastPWin() const { return lastPWin_; }
 
+    // The finished search-root SimState the most recent decision was built
+    // from (public for tests). The root import is where live observations turn
+    // into search-side state, and parts of it are invisible from the outside
+    // otherwise — the base typing a live Protean retype has to revert to on
+    // switch-out, for one. Default-constructed until the first decision that
+    // reaches the search.
+    const search::SimState& lastRootSim() const { return lastRootSim_; }
+
     // One sampled opponent world from the root sim (public for tests):
     // concrete item/ability/moveset draws for revealed mons, their pending
     // tera in at most one world (w==0), a Zoroark-Illusion world (w==1), and
@@ -75,6 +83,18 @@ public:
     static bool teraGateBlocks(double pwin, size_t opponentsRevealed, bool lastMon) {
         return !lastMon && (pwin < 0.10 || opponentsRevealed < 1);
     }
+
+    // Endgame sheet row pick (public for tests): `rows` is the per-action
+    // worst-case value summed across the solved worlds, in aggregation-map
+    // order. Highest sum wins; TIES are broken by the heuristic eval of the
+    // position the row leads to, never by that map order — its keys are
+    // "m<move>" / "s<index>" and "m" sorts first, so on an all-equal sheet
+    // (an all-0.0 one especially) a move silently always beat a switch.
+    // `onlyMoves` restricts the pick to non-switch rows (the anti-churn
+    // tiebreak's best-move row). Returns -1 when nothing qualifies.
+    static int pickEndgameRow(const std::vector<std::pair<search::Action, double>>& rows,
+                              const search::SimState& sim, const data::Dex& dex,
+                              bool onlyMoves);
 
     // Revenge-kill capability of `slot` vs the opponent's active: +60 when it
     // outspeeds and its best expected attack covers their current HP, +45 when
@@ -225,6 +245,7 @@ private:
     double lastThreatTypical_ = -1;
     double lastThreatMax_ = -1;
     double lastPWin_ = -1;
+    search::SimState lastRootSim_;
     // No-progress detector: the last few decisions' {our last move, opp HP,
     // our HP, opp positive boost stages, opp species}. When the last 3+ turns
     // repeated the same move while opp HP didn't fall and EITHER ours did OR

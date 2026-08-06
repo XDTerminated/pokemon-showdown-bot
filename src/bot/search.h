@@ -96,6 +96,12 @@ struct SimMon {
     // switch-in (gen 9), so later moves do NOT re-change the typing. Cleared
     // when the mon switches out.
     bool proteanUsed = false;
+    // Typing this mon had before Protean/Libero retyped it, captured by the
+    // retype itself (so no construction site has to fill it in and no dex
+    // lookup is needed). applySwitch restores it: the retype ENDS when its
+    // user leaves the field, and bench typing is live inside a search.
+    // Empty whenever no retype is in force.
+    std::vector<std::string> baseTypes;
     // Root-only hard veto set by the agent: this bench mon dies on arrival to
     // the opponent's possible-move union, so never generate the switch.
     bool rootSwitchVeto = false;
@@ -179,6 +185,16 @@ double activeSweepCensus(const SimState& s, const data::Dex& dex);
 // endgame it was 80% to lose on the spot instead of racing.
 SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
                       const data::Dex& dex, std::mt19937* rng = nullptr);
+
+// The part of a turn that resolves BEFORE any move does: both sides' switches
+// (entry hazards, ability/item entry effects, the volatile/boost reset) and
+// both terastallizations. simulateTurn opens with exactly this. Exposed
+// because the endgame solver's chance-free gate must judge a click against the
+// state the move will actually resolve INTO — a hit read at the target's
+// pre-turn 100% HP can straddle the KO boundary at its real post-hazard 75%,
+// and a tera retypes the target before the damage is dealt.
+SimState applyTurnPrelude(const SimState& s, const Action& ours, const Action& theirs,
+                          const data::Dex& dex);
 
 // Depth-limited maximin: our action maximizing the worst case over their
 // actions, recursing `depth` simulated turns. Prunes to the top candidate

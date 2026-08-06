@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 #include "bot/search.h"
@@ -15,6 +16,14 @@ namespace bot::search {
 // uses. Values live in [0,1]: win = 1, loss = 0, depth cap =
 // sigmoid(evaluate(s) - rootEval) on the MCTS leaf scale (0.0125/pt), so
 // exact terminals and heuristic leaves mix in one maximin.
+//
+// The 0/1 terminals are claimed ONLY for CHANCE-FREE lines: no sub-100%
+// accuracy click, no partial secondary, no slp/frz/par/confusion on either
+// active, and every KO settled by the damage estimate's guaranteed-KO /
+// possible-KO bounds rather than its mid-roll expected value. EV mode smears
+// coin flips (an 80%-accurate lethal deals 0.8x expected damage and never
+// KOs), so a line reached through one falls back to the heuristic leaf —
+// otherwise a line we win 80% of the time reads as a forced loss (0.0).
 struct EndgameEntry {
     Action action;
     double value = 0;  // worst case over their replies, [0,1]
@@ -33,9 +42,33 @@ struct EndgameResult {
 // Solve `s` to `maxDepth` simulated turns (~14: deep enough for a setup +
 // heal-race to resolve, shallow enough to stay exact). Positions are
 // memoized within one solve call on a compact 64-bit key (active indices,
-// hp/status/tox of every mon, boosts/volatiles/typing of the actives,
-// hazards/screens, tera and delayed-move state, remaining depth) — hash
-// collisions are accepted within a solve, exactly like the damage memo's.
-EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth = 14);
+// the full mutable identity of EVERY mon — hp/status/tox/boosts/volatiles
+// plus typing, stats, moves, ability, item, tera type, all of which Impostor
+// and Protean rewrite mid-solve — hazards/screens, delayed-move state,
+// remaining depth, and whether the path stayed chance-free) — hash collisions
+// are accepted within a solve, exactly like the damage memo's.
+//
+// `budgetMs` (0 = none) caps the solve by WALL CLOCK on top of the node count:
+// nodes are not a time unit, and the solve is a bonus pass — a sheet that
+// declines to preempt still pays for a full MCTS afterwards, so the caller
+// must be able to bound what it costs out of its per-decision budget. On
+// either cap the result comes back `solved == false` and the caller falls
+// through to MCTS exactly as it does for a non-qualifying position.
+EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth = 14,
+                           int budgetMs = 0);
+
+// The transposition key itself (exposed for tests): positions the solver must
+// NOT confuse have to hash apart, and the ones it may share have to collapse.
+uint64_t endgamePositionKey(const SimState& s, int depthLeft, bool chanceFree);
+
+// The chance-free verdict for one turn (exposed for tests): true only when
+// nothing in `ours` vs `theirs` rolls dice — no act-chance status, no sub-100%
+// accuracy, no partial secondary, no variable multihit, and no damage range
+// straddling the target's HP. The judgment is made against the POST-PRELUDE
+// state (see applyTurnPrelude): the HP a KO is measured against is the
+// arrival's post-hazard one and the typing is the post-tera one, because that
+// is the state the move resolves into.
+bool endgameTurnChanceFree(const SimState& s, const Action& ours, const Action& theirs,
+                           const data::Dex& dex);
 
 }  // namespace bot::search

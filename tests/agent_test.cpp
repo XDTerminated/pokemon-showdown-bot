@@ -54,6 +54,20 @@ static battle::TeamSlot makeSlot(const data::Dex& dex, const std::string& specie
     return slot;
 }
 
+// One mon inside a hand-built SimState (mirrors search_test's helper).
+static bot::search::SimMon makeSimMon(const data::Dex& dex, const std::string& species,
+                                      int level, std::vector<std::string> moves) {
+    bot::search::SimMon m;
+    m.c.level = level;
+    m.c.species = species;
+    if (const data::Species* s = dex.species(species)) {
+        m.c.types = s->types;
+        m.c.stats = battle::calc::estimateRandbatsStats(s->baseStats, level);
+    }
+    m.moves = std::move(moves);
+    return m;
+}
+
 static battle::BattleState makeState(const std::string& frame) {
     battle::BattleState state;
     for (const auto& msg : protocol::parseFrame(frame)) {
@@ -1257,6 +1271,143 @@ int main(int argc, char** argv) {
         // because maximin ties between Will-O-Wisp and Splash randomize.)
     }
 
+    // --- Immunity fails are per-TARGET: |-immune| reports a property of the
+    // mon in front of us (its typing or its ability), never of the move. Two
+    // mispredicted Earthquakes into a Flying/Levitate switch-in used to kill
+    // Earthquake for the whole battle — including against the grounded mon it
+    // OHKOs (7% of 600 replays contain a same-move double-immune). ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-22\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Air|Corviknight, L80|100/100\n"
+            "|turn|1\n";
+        const std::string immune1 =
+            "|move|p1a: Us|Earthquake|p2a: Air\n|-immune|p2a: Air\n|turn|2\n";
+        const std::string immune2 =
+            "|move|p1a: Us|Earthquake|p2a: Air\n|-immune|p2a: Air\n|turn|3\n";
+        battle::Request req;
+        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.moves.push_back({"splash", "Splash", 16, false});
+        req.team.push_back(
+            makeSlot(dex, "Garchomp", 80, {"earthquake", "splash"}, 100, true));
+
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, makeState(base + immune1));  // immunity #1 counted
+        for (int i = 0; i < 5; ++i) {  // #2: vetoed against THIS target only
+            CHECK(agent.choose(req, makeState(base + immune1 + immune2)) == "move 2");
+        }
+        // A GROUNDED target in front of us: the per-target key is clean and
+        // Earthquake is usable again. Spread over SEVERAL turns on purpose —
+        // repeating one turn number let the once-per-turn counting throttle
+        // stop a phantom "earthquake|greattusk" at 1, so the old fixture
+        // passed while the misattribution was happening under it. Its HP falls
+        // as we hit it, which is also what keeps the separate net-zero
+        // stalemate detector (3 flat-HP turns of one move) out of the way.
+        bool pickedEq = false;
+        for (int t = 4; t <= 8; ++t) {
+            const battle::BattleState grounded =
+                makeState(base + immune1 + immune2 +
+                          "|switch|p2a: Ground|Great Tusk, L77|100/100\n|-damage|p2a: "
+                          "Ground|" +
+                          std::to_string(100 - 10 * (t - 4)) + "/100\n|turn|" +
+                          std::to_string(t) + "\n");
+            const std::string choice = agent.choose(req, grounded);
+            if (t >= 6) pickedEq = pickedEq || choice == "move 1";
+        }
+        CHECK(pickedEq);
+    }
+
+    // --- Pivot between the |-immune| and our next request: the immunity is a
+    // property of the mon that WAS in front of us, and their active can change
+    // before we choose (U-turn, Eject Button, post-faint replacement). Keying
+    // the counter off their active at choose() time charged the arrival — the
+    // grounded mon the move OHKOs — and never learned the real culprit. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-23\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Air|Corviknight, L80|100/100\n"
+            "|turn|1\n";
+        // Immune, then the immune mon itself U-turns out before our request.
+        const std::string pivot1 =
+            "|move|p1a: Us|Earthquake|p2a: Air\n|-immune|p2a: Air\n"
+            "|move|p2a: Air|U-turn|p1a: Us\n|-damage|p1a: Us|80/100\n"
+            "|switch|p2a: Ground|Great Tusk, L77|100/100\n|turn|2\n";
+        const std::string back =
+            "|switch|p2a: Air|Corviknight, L80|100/100\n|turn|3\n";
+        const std::string pivot2 =
+            "|move|p1a: Us|Earthquake|p2a: Air\n|-immune|p2a: Air\n"
+            "|move|p2a: Air|U-turn|p1a: Us\n|-damage|p1a: Us|60/100\n"
+            "|switch|p2a: Ground|Great Tusk, L77|100/100\n|turn|4\n";
+        battle::Request req;
+        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.moves.push_back({"splash", "Splash", 16, false});
+        req.team.push_back(
+            makeSlot(dex, "Garchomp", 80, {"earthquake", "splash"}, 100, true));
+
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, makeState(base + pivot1));                  // charges Corviknight
+        agent.choose(req, makeState(base + pivot1 + back + pivot2));  // ...and again
+        // Two immunities vs Corviknight: the row is dead against IT. (Weak on
+        // its own — a Ground move reads as 0 damage into a Flying mon whether
+        // the row is vetoed or not; the load-bearing half is below.)
+        const battle::BattleState theyReturn =
+            makeState(base + pivot1 + back + pivot2 +
+                      "|switch|p2a: Air|Corviknight, L80|100/100\n|turn|5\n");
+        for (int i = 0; i < 2; ++i) {
+            CHECK(agent.choose(req, theyReturn) == "move 2");
+        }
+        // The mon that merely happened to be in front of us at those two
+        // requests was never charged, however many turns we spend facing it.
+        bool pickedEq = false;
+        for (int t = 6; t <= 10; ++t) {
+            const battle::BattleState tuskOut =
+                makeState(base + pivot1 + back + pivot2 +
+                          "|switch|p2a: Ground|Great Tusk, L77|100/100\n|-damage|p2a: "
+                          "Ground|" +
+                          std::to_string(100 - 10 * (t - 6)) + "/100\n|turn|" +
+                          std::to_string(t) + "\n");
+            const std::string choice = agent.choose(req, tuskOut);
+            if (t >= 8) pickedEq = pickedEq || choice == "move 1";
+        }
+        CHECK(pickedEq);
+    }
+
+    // --- Protean/Libero root import: an opponent mon that entered the search
+    // ALREADY retyped (a typechange we watched happen) must carry the typing
+    // it reverts to when it leaves the field. applyMove fills baseTypes only
+    // for the retypes the SEARCH itself fires, so without the import the
+    // phantom single typing followed the mon onto the bench for the rest of
+    // the search — and bench typing is live there (Stealth Rock multiplier,
+    // Spikes grounding, Toxic Spikes absorption all read it). ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-pt\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Greninja, L79|100/100\n"
+            "|turn|1\n"
+            "|move|p2a: Foe|Ice Beam|p1a: Us\n"
+            "|-start|p2a: Foe|typechange|Ice|[from] ability: Protean\n"
+            "|-damage|p1a: Us|70/100\n"
+            "|turn|2\n");
+        battle::Request req;
+        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 70, true));
+
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, state);
+        const auto& them = agent.lastRootSim().them.mons;
+        CHECK(them.size() == 1);
+        const std::vector<std::string> ice{"Ice"};
+        CHECK(them[0].c.types == ice);                    // the live typing
+        CHECK(them[0].proteanUsed);                       // the change is burned
+        CHECK(them[0].baseTypes == dex.species("Greninja")->types);  // ...and revertible
+    }
+
     // --- Sucker Punch: two -fails vs the SAME target veto it there; a new
     // target starts with a clean slate. ---
     {
@@ -1290,6 +1441,52 @@ int main(int argc, char** argv) {
             pickedSucker = pickedSucker || agent.choose(req, fresh) == "move 1";
         }
         CHECK(pickedSucker);
+    }
+
+    // --- Empty fail-target capture: their active fainted mid-turn before our
+    // slower Sucker Punch resolved, so nobody was standing there at |-fail|
+    // time and the capture is EMPTY. Falling back to their current active
+    // charged the failure to the REPLACEMENT — a mon that had nothing to do
+    // with it — and one real fail plus one phantom hit the 2-fail veto. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-21b\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Kingambit, L76|100/100\n"
+            "|switch|p2a: Foe|Hydreigon, L79|100/100\n"
+            "|turn|1\n";
+        // A genuine fail against Hydreigon: one countable strike on its key.
+        const std::string real =
+            "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n";
+        // Their Slowking pivots in, blows itself up, and only THEN does our
+        // Sucker Punch resolve into an empty slot; Hydreigon comes back after.
+        const std::string phantom =
+            "|switch|p2a: Other|Slowking, L82|100/100\n"
+            "|move|p2a: Other|Explosion|p1a: Us\n"
+            "|-damage|p1a: Us|60/100\n"
+            "|-damage|p2a: Other|0 fnt\n|faint|p2a: Other\n"
+            "|move|p1a: Us|Sucker Punch|p2a: Other\n|-fail|p1a: Us\n"
+            "|switch|p2a: Foe|Hydreigon, L79|100/100\n"
+            "|turn|3\n";
+        battle::Request req;
+        req.moves.push_back({"suckerpunch", "Sucker Punch", 8, false});
+        req.moves.push_back({"splash", "Splash", 16, false});
+        req.team.push_back(
+            makeSlot(dex, "Kingambit", 76, {"suckerpunch", "splash"}, 60, true));
+
+        const battle::BattleState afterReal = makeState(base + real);
+        CHECK(afterReal.ourLastMoveFailTarget() == "Hydreigon");
+        const battle::BattleState afterPhantom = makeState(base + real + phantom);
+        CHECK(afterPhantom.ourLastMoveFailed());
+        CHECK(afterPhantom.ourLastMoveFailTarget().empty());  // nobody to charge
+
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, afterReal);
+        bool pickedSucker = false;
+        for (int i = 0; i < 5; ++i) {
+            pickedSucker = pickedSucker || agent.choose(req, afterPhantom) == "move 1";
+        }
+        CHECK(pickedSucker);  // Hydreigon's key is still at ONE strike
     }
 
     // --- Observed unbreakable-wall trigger: their active's HP not net-
@@ -1443,38 +1640,69 @@ int main(int argc, char** argv) {
 
     // --- Endgame solver gate: with both sides down to <= 2 living mons and
     // EVERY opponent mon revealed, the MCTS agent must decide via the exact
-    // solver ("endgame solve" decision); with hidden opponent slots or 3+
-    // living mons on our side it must fall through to the normal search
-    // unchanged. ---
+    // solver ("endgame solve" decision) — but ONLY when the solve found a
+    // winning/holding line. With hidden opponent slots, 3+ living mons on our
+    // side, or a solved value that says we are LOSING, it must fall through to
+    // the normal search unchanged. ---
     {
-        // Their whole team revealed, five fainted: 1v1 endgame vs Garchomp.
-        // Our side is the passive wall so no gKO/priority shortcut answers
-        // first and the solve tree stays small (their lines end quickly).
-        std::string frame =
-            ">battle-gen9randombattle-eg\n"
-            "|player|p1|OurBot|169|\n"
-            "|switch|p1a: Us|Blissey, L80|100/100\n";
+        // Their whole team revealed, five fainted, leaving one alive: a 1v1
+        // endgame. Neither side has a guaranteed KO from the root, so no
+        // gKO/priority shortcut answers before the solve.
         const char* deadFoes[5] = {"Heatran", "Toxapex", "Corviknight", "Azumarill",
                                    "Mienshao"};
-        for (int i = 0; i < 5; ++i) {
-            const std::string nick = "p2a: D" + std::to_string(i);
-            frame += "|switch|" + nick + "|" + deadFoes[i] + ", L80|100/100\n";
-            frame += "|faint|" + nick + "\n";
-        }
-        frame += "|switch|p2a: Foe|Garchomp, L80|100/100\n";
-        battle::Request req;
-        req.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
-        req.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
-        req.team.push_back(
-            makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
+        const auto endgameFrame = [&](const std::string& room, const std::string& ourMon,
+                                      const std::string& theirLastMon) {
+            std::string frame = ">battle-gen9randombattle-" + room +
+                                "\n|player|p1|OurBot|169|\n" + "|switch|p1a: Us|" + ourMon +
+                                ", L80|100/100\n";
+            for (int i = 0; i < 5; ++i) {
+                const std::string nick = "p2a: D" + std::to_string(i);
+                frame += "|switch|" + nick + "|" + deadFoes[i] + ", L80|100/100\n";
+                frame += "|faint|" + nick + "\n";
+            }
+            return frame + "|switch|p2a: Foe|" + theirLastMon + ", L80|100/100\n";
+        };
 
-        {  // Qualifying 1v1: the exact solver decides.
+        // WINNING 1v1: our Garchomp out-races the wall (the search-side heal
+        // race the solver exists for).
+        const std::string frame = endgameFrame("eg", "Garchomp", "Blissey");
+        battle::Request req;
+        req.moves.push_back({"swordsdance", "Swords Dance", 16, false});
+        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.team.push_back(
+            makeSlot(dex, "Garchomp", 80, {"swordsdance", "earthquake"}, 100, true));
+
+        {  // Qualifying, winning 1v1: the exact solver decides. Retried like
+           // the other sampled-world checks — the two drawn worlds give the
+           // wall a random item/moveset, and the odd Toxic draw genuinely
+           // flips the race (the solve then correctly declines to preempt).
             const battle::BattleState state = makeState(frame);
+            bool solverDecided = false;
+            for (int i = 0; i < 5 && !solverDecided; ++i) {
+                bot::SmartAgent agent(dex, 2, /*useMcts=*/true, /*searchTimeMs=*/400,
+                                      /*sampleWorlds=*/2);
+                const std::string choice = agent.choose(req, state);
+                CHECK(choice.rfind("move", 0) == 0 || choice.rfind("switch", 0) == 0);
+                solverDecided = agent.lastDecision().rfind("endgame solve", 0) == 0;
+            }
+            CHECK(solverDecided);
+        }
+        {  // LOSING 1v1 (Blissey cannot out-race Garchomp): the solve may
+           // never PREEMPT the search toward a loss. An exact-looking 0 is far
+           // more often an EV-smearing artifact than a real forced loss, and
+           // playing it hands the game away with no search at all.
+            battle::Request lostReq;
+            lostReq.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
+            lostReq.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+            lostReq.team.push_back(
+                makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
+            const battle::BattleState state =
+                makeState(endgameFrame("eg-lost", "Blissey", "Garchomp"));
             bot::SmartAgent agent(dex, 2, /*useMcts=*/true, /*searchTimeMs=*/400,
                                   /*sampleWorlds=*/2);
-            const std::string choice = agent.choose(req, state);
-            CHECK(choice.rfind("move", 0) == 0 || choice.rfind("switch", 0) == 0);
-            CHECK(agent.lastDecision().rfind("endgame solve", 0) == 0);
+            const std::string choice = agent.choose(lostReq, state);
+            CHECK(!choice.empty());
+            CHECK(agent.lastDecision().rfind("endgame solve", 0) != 0);
         }
         {  // 3 living mons on OUR side: not endgame-small — normal search.
             battle::Request wideReq = req;
@@ -1491,13 +1719,52 @@ int main(int argc, char** argv) {
             const battle::BattleState state = makeState(
                 ">battle-gen9randombattle-eg2\n"
                 "|player|p1|OurBot|169|\n"
-                "|switch|p1a: Us|Blissey, L80|100/100\n"
-                "|switch|p2a: Foe|Garchomp, L80|100/100\n");
+                "|switch|p1a: Us|Garchomp, L80|100/100\n"
+                "|switch|p2a: Foe|Blissey, L80|100/100\n");
             bot::SmartAgent agent(dex, 2, /*useMcts=*/true, /*searchTimeMs=*/400,
                                   /*sampleWorlds=*/2);
             agent.choose(req, state);
             CHECK(agent.lastDecision().rfind("endgame solve", 0) != 0);
         }
+    }
+
+    // --- Endgame sheet tie-break: rows are aggregated into a std::map keyed
+    // "m<move>" / "s<index>", and "m" sorts before "s" — so on an all-equal
+    // sheet (an all-0.0 one especially) a move silently always beat a switch.
+    // Ties must be broken by the heuristic eval of the position the row leads
+    // to instead. Rows are handed over in that same map order, move first. ---
+    {
+        bot::search::SimState sim;
+        // Our active is doomed material the evaluator hates keeping in; the
+        // bench mon is a healthy wall, so the switch row evaluates higher.
+        bot::search::SimMon hurt = makeSimMon(dex, "Magikarp", 80, {"splash"});
+        hurt.c.hpPercent = 4;
+        sim.us.mons.push_back(hurt);
+        sim.us.mons.push_back(makeSimMon(dex, "Corviknight", 80, {"bravebird", "roost"}));
+        sim.them.mons.push_back(makeSimMon(dex, "Garchomp", 80, {"earthquake"}));
+
+        const bot::search::Action move{bot::search::Action::Move, "splash", 0, false};
+        const bot::search::Action swap{bot::search::Action::Switch, "", 1, false};
+        const bot::search::Action noop{bot::search::Action::Move, "", 0, false};
+        const double moveEval =
+            bot::search::evaluate(bot::search::simulateTurn(sim, move, noop, dex), dex);
+        const double swapEval =
+            bot::search::evaluate(bot::search::simulateTurn(sim, swap, noop, dex), dex);
+        CHECK(swapEval > moveEval);  // the fixture actually separates the rows
+
+        // Exactly tied sums, move row first (map order). The eval must decide.
+        using Row = std::pair<bot::search::Action, double>;
+        const std::vector<Row> tied{{move, 0.0}, {swap, 0.0}};
+        CHECK(bot::SmartAgent::pickEndgameRow(tied, sim, dex, /*onlyMoves=*/false) == 1);
+        const std::vector<Row> tiedHigh{{move, 1.7}, {swap, 1.7}};
+        CHECK(bot::SmartAgent::pickEndgameRow(tiedHigh, sim, dex, /*onlyMoves=*/false) == 1);
+        // A strictly better sum still wins outright — the tie-break must not
+        // override a real value difference.
+        const std::vector<Row> untied{{move, 1.0}, {swap, 0.4}};
+        CHECK(bot::SmartAgent::pickEndgameRow(untied, sim, dex, /*onlyMoves=*/false) == 0);
+        // onlyMoves keeps the switch row out of the anti-churn best-move slot.
+        CHECK(bot::SmartAgent::pickEndgameRow(tied, sim, dex, /*onlyMoves=*/true) == 0);
+        CHECK(bot::SmartAgent::pickEndgameRow({}, sim, dex, /*onlyMoves=*/false) == -1);
     }
 
     if (failures == 0) {
