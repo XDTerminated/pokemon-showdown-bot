@@ -190,6 +190,7 @@ add_executable(sim-fidelity
     tools/sim_fidelity.cpp
     src/battle/battle_state.cpp
     src/battle/calc.cpp
+    src/battle/opponent_model.cpp
     src/data/dex.cpp
     src/protocol/message.cpp
 )

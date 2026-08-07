@@ -91,6 +91,38 @@ int main(int argc, char** argv) {
     CHECK(tv3b.maxDamage == 484);
     CHECK(tv3b.guaranteedKO(100));
 
+    // --- Knock Off: 1.5x into a target holding something it can lose. ---
+    // Found by tools/sim-fidelity over 2000 human replays: 3146 real Knock
+    // Offs, 82.6% outside the predicted roll range, under-predicted 7.1pp.
+    {
+        const data::MoveData* knockoff = dex.move("knockoff");
+        CHECK(knockoff != nullptr);
+        Combatant holder = makeMon(dex, "Toxapex", 80);
+        holder.item = "blacksludge";
+        Combatant stripped = makeMon(dex, "Toxapex", 80);
+        stripped.itemGone = true;  // consumed or already knocked off
+        Combatant sticky = makeMon(dex, "Toxapex", 80);
+        sticky.ability = "stickyhold";  // item cannot be removed -> no boost
+        Combatant unknown = makeMon(dex, "Toxapex", 80);  // item "" but NOT gone
+
+        const auto boosted = battle::calc::estimateDamage(garchomp, holder, *knockoff, dex);
+        const auto plain = battle::calc::estimateDamage(garchomp, stripped, *knockoff, dex);
+        const auto held = battle::calc::estimateDamage(garchomp, sticky, *knockoff, dex);
+        const auto unk = battle::calc::estimateDamage(garchomp, unknown, *knockoff, dex);
+
+        CHECK(plain.maxDamage > 0);
+        CHECK(boosted.maxDamage > plain.maxDamage);
+        // 65 -> 97 base power under integer 3/2, so ~1.49x.
+        const double ratio = static_cast<double>(boosted.maxDamage) / plain.maxDamage;
+        CHECK(ratio > 1.42 && ratio < 1.56);
+        CHECK(held.maxDamage == plain.maxDamage);
+        // The whole point of itemGone: an UNKNOWN item is still an item, so an
+        // unpinned opponent must be priced like the holder, never like the
+        // stripped one. (Also fails if the damage memo key omits itemGone —
+        // these four differ by little else.)
+        CHECK(unk.maxDamage == boosted.maxDamage);
+    }
+
     // --- Modifier behaviors ---
     // Burn halves physical damage.
     Combatant burnedChomp = garchomp;

@@ -31,6 +31,12 @@ struct Combatant {
     int hpPercent = 100;             // current HP as % of max
     std::string ability;             // ability id, "" if unknown
     std::string item;                // item id, "" if none/unknown
+    // An empty `item` is AMBIGUOUS on the opponent's side: it means "none OR
+    // not yet pinned down", and in randbats every set carries one. This says
+    // we positively KNOW the mon is holding nothing — its item was consumed or
+    // knocked off (ours: the request shows no item). Anything keyed on "has an
+    // item" must test this, not item.empty().
+    bool itemGone = false;
     bool nfe = false;                // Eviolite eligibility
     double weightKg = 0;             // species weight (Grass Knot / Heavy Slam classes)
     // Mimikyu only: Disguise already broken. While intact, the first hit only

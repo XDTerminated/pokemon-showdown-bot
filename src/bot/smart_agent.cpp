@@ -128,6 +128,9 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot,
                       : std::max(1, static_cast<int>(std::ceil(slotHpPercent(slot))));
     c.ability = slot.ability;
     c.item = slot.item;
+    // Our own side is exact: the request lists the item, so empty really is
+    // "holding nothing" rather than "not yet known".
+    c.itemGone = slot.item.empty();
     // Disguise approximation: any HP loss means the disguise is gone.
     if (slot.maxHp() > 0 && slot.currentHp() < slot.maxHp()) c.disguiseBusted = true;
     return c;
@@ -157,6 +160,10 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     c.item = !mon.item.empty()
                  ? mon.item
                  : (predicted.possibleItems.size() == 1 ? predicted.possibleItems[0] : "");
+    // Only a CONSUMED or knocked-off item proves they are holding nothing; an
+    // unknown item is still an item (every randbats set carries one), so an
+    // unpinned c.item must not read as "no item" to Knock Off.
+    c.itemGone = mon.item.empty() && !mon.lastItem.empty();
     // Disguise approximation: any HP loss means the disguise is gone.
     if (c.hpPercent < 100) c.disguiseBusted = true;
     // Transformed Ditto IS our mon: stats (not HP), types, weight copied at

@@ -33,6 +33,7 @@
 
 #include "battle/battle_state.h"
 #include "battle/calc.h"
+#include "battle/opponent_model.h"
 #include "data/dex.h"
 #include "protocol/message.h"
 #include "util/ids.h"
@@ -46,6 +47,14 @@ struct Sample {
     double predMin = 0, predMax = 0, predExp = 0, actual = 0;
     // Same move re-priced with every item/ability the replay EVER reveals.
     double oraMin = 0, oraMax = 0, oraExp = 0;
+    // ENVELOPE: min/max across every (item, ability) pair predictSet still
+    // considers possible for BOTH sides — the bot's actual uncertainty set,
+    // which its 8 sampled worlds draw from. If reality falls outside this, no
+    // amount of world sampling could have priced the turn correctly, and the
+    // miss is a mechanics error rather than an information limit.
+    double envMin = 0, envMax = 0;
+    bool containedEnv = false;
+    int envCombos = 0;
     bool attackerItemKnown = false, attackerAbilityKnown = false;
     bool defenderItemKnown = false, defenderAbilityKnown = false;
     bool contained = false, containedOracle = false;
@@ -156,6 +165,8 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
             actual >= pending.s.predMin - 0.75 && actual <= pending.s.predMax + 0.75;
         pending.s.containedOracle =
             actual >= pending.s.oraMin - 0.75 && actual <= pending.s.oraMax + 0.75;
+        pending.s.containedEnv =
+            actual >= pending.s.envMin - 0.75 && actual <= pending.s.envMax + 0.75;
         out.push_back(pending.s);
     };
 
@@ -235,6 +246,49 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                         applyOracle(Do, dP);
                         const battle::calc::DamageEstimate ora =
                             battle::calc::estimateDamage(Ao, Do, *md, dex, ctx);
+
+                        // Envelope over the bot's own uncertainty set. Options
+                        // are capped so a wide pool cannot blow up the product;
+                        // capping can only NARROW the envelope, so a
+                        // containment number reported here is a lower bound on
+                        // the true one - it never flatters the model.
+                        const battle::PredictedSet pa = battle::predictSet(*atk, dex);
+                        const battle::PredictedSet pd = battle::predictSet(*def, dex);
+                        auto opts = [](const std::vector<std::string>& v,
+                                       const std::string& known, size_t cap) {
+                            std::vector<std::string> o;
+                            if (!known.empty()) { o.push_back(known); return o; }
+                            for (const auto& x : v) {
+                                if (o.size() >= cap) break;
+                                o.push_back(x);
+                            }
+                            if (o.empty()) o.push_back("");
+                            return o;
+                        };
+                        const auto aItems = opts(pa.possibleItems, atk->item, 6);
+                        const auto aAbils = opts(pa.possibleAbilities, atk->ability, 3);
+                        const auto dItems = opts(pd.possibleItems, def->item, 6);
+                        const auto dAbils = opts(pd.possibleAbilities, def->ability, 3);
+                        double eLo = 1e9, eHi = -1e9;
+                        int combos = 0;
+                        for (const auto& ai : aItems) {
+                            for (const auto& aa : aAbils) {
+                                for (const auto& di : dItems) {
+                                    for (const auto& da : dAbils) {
+                                        battle::calc::Combatant Ae = A, De = D;
+                                        Ae.item = ai;
+                                        Ae.ability = aa;
+                                        De.item = di;
+                                        De.ability = da;
+                                        const auto e =
+                                            battle::calc::estimateDamage(Ae, De, *md, dex, ctx);
+                                        eLo = std::min(eLo, e.minPercent);
+                                        eHi = std::max(eHi, e.maxPercent);
+                                        ++combos;
+                                    }
+                                }
+                            }
+                        }
                         if (est.maxPercent > 0) {
                             pending.live = true;
                             pending.defSide = dSide;
@@ -250,6 +304,9 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                             pending.s.oraMin = ora.minPercent;
                             pending.s.oraMax = ora.maxPercent;
                             pending.s.oraExp = ora.expected();
+                            pending.s.envMin = eLo;
+                            pending.s.envMax = eHi;
+                            pending.s.envCombos = combos;
                             pending.s.attackerItemKnown = !atk->item.empty();
                             pending.s.attackerAbilityKnown = !atk->ability.empty();
                             pending.s.defenderItemKnown = !def->item.empty();
@@ -280,20 +337,19 @@ void report(const std::string& label, const std::vector<Sample>& s) {
         std::printf("  %-34s (no samples)\n", label.c_str());
         return;
     }
-    long contained = 0, containedOra = 0;
-    std::vector<double> absErr, sgnErr, absOra;
+    long contained = 0, containedEnv = 0;
+    std::vector<double> absErr, sgnErr, envWidth;
     for (const auto& x : s) {
         if (x.contained) ++contained;
-        if (x.containedOracle) ++containedOra;
+        if (x.containedEnv) ++containedEnv;
         absErr.push_back(std::fabs(x.predExp - x.actual));
         sgnErr.push_back(x.predExp - x.actual);
-        absOra.push_back(std::fabs(x.oraExp - x.actual));
+        envWidth.push_back(x.envMax - x.envMin);
     }
-    std::printf("  %-30s n=%-6zu live: contain=%.3f |err|med=%.1f p90=%.1f  ||  "
-                "ORACLE: contain=%.3f |err|med=%.1f p90=%.1f\n",
+    std::printf("  %-30s n=%-6zu point: contain=%.3f |err|med=%.1f p90=%.1f  ||  "
+                "ENVELOPE: contain=%.3f width med=%.1fpp\n",
                 label.c_str(), s.size(), double(contained) / s.size(), pct(absErr, 0.5),
-                pct(absErr, 0.9), double(containedOra) / s.size(), pct(absOra, 0.5),
-                pct(absOra, 0.9));
+                pct(absErr, 0.9), double(containedEnv) / s.size(), pct(envWidth, 0.5));
 }
 
 }  // namespace
