@@ -1,0 +1,405 @@
+// sim-fidelity: how well does our damage model match what actually happened?
+//
+// The search is only ever as good as the model it searches over, and we have
+// measured that MORE search buys nothing (12s vs 6s 27-33, 16 vs 8 worlds
+// 32-28, 24 vs 8 30-30). That is the signature of a bot limited by its model
+// rather than its depth. This tool tests that directly: replay real games,
+// and at every damaging move compare estimateDamage's predicted range against
+// the HP the server actually removed.
+//
+// Both sides are visible in a replay, so each player's own side is the OTHER
+// player's BattleState opponent view (same cross-read trick as replay-extract).
+// Everything fed to the calc is what was REVEALED by that point in the game -
+// this measures the calc as the live bot would run it, unknown items and all.
+//
+// The headline metric is CONTAINMENT: a correct calc, given correct inputs,
+// must bracket the true damage between its min and max roll. Misses are either
+// a mechanics error or an unrevealed item/ability, and the breakdown separates
+// those two as far as the replay allows.
+//
+// Usage: sim-fidelity [-d data] <file.json | dir> ...
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "battle/battle_state.h"
+#include "battle/calc.h"
+#include "data/dex.h"
+#include "protocol/message.h"
+#include "util/ids.h"
+
+namespace fs = std::filesystem;
+using nlohmann::json;
+
+namespace {
+
+struct Sample {
+    double predMin = 0, predMax = 0, predExp = 0, actual = 0;
+    // Same move re-priced with every item/ability the replay EVER reveals.
+    double oraMin = 0, oraMax = 0, oraExp = 0;
+    bool attackerItemKnown = false, attackerAbilityKnown = false;
+    bool defenderItemKnown = false, defenderAbilityKnown = false;
+    bool contained = false, containedOracle = false;
+    std::string move, attacker, defender;
+};
+
+battle::calc::Combatant toCombatant(const battle::ObservedPokemon& p,
+                                    const battle::Boosts& boosts,
+                                    const data::Dex& dex) {
+    battle::calc::Combatant c;
+    c.level = p.level();
+    c.species = p.species;
+    c.hpPercent = p.hpPercent();
+    c.status = p.status;
+    c.teraType = p.teraType;
+    c.ability = p.ability;
+    c.item = p.item;
+    c.boosts = boosts;
+    if (const data::Species* sp = p.species.empty() ? nullptr : dex.species(p.species)) {
+        c.types = sp->types;
+        c.stats = battle::calc::estimateRandbatsStats(sp->baseStats, c.level);
+        c.weightKg = sp->weightkg;
+        c.nfe = sp->nfe;
+    }
+    if (!p.typesOverride.empty()) c.types = p.typesOverride;
+    return c;
+}
+
+// Side ident prefix of a "p1a: Name" argument, or -1.
+int sideOf(const std::string& ident) {
+    if (ident.size() < 2 || ident[0] != 'p') return -1;
+    if (ident[1] == '1') return 0;
+    if (ident[1] == '2') return 1;
+    return -1;
+}
+
+bool hasFromTag(const std::vector<std::string>& args) {
+    for (const auto& a : args) {
+        if (a.find("[from]") != std::string::npos) return true;
+    }
+    return false;
+}
+
+void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>& out,
+                   long& moveCount, long& skipped, long& crits) {
+    if (!replay.contains("log") || !replay.contains("players")) return;
+    const std::string log = replay["log"].get<std::string>();
+    const auto& players = replay["players"];
+    if (!players.is_array() || players.size() < 2) return;
+    const std::string userIds[2] = {util::toId(players[0].get<std::string>()),
+                                    util::toId(players[1].get<std::string>())};
+    if (userIds[0].empty() || userIds[1].empty() || userIds[0] == userIds[1]) return;
+
+    battle::BattleState state[2];
+    int sideToPlayer[2] = {0, 1};
+
+    // Oracle pre-pass: run the log to completion, then snapshot every mon's
+    // item and ability AS EVENTUALLY REVEALED. Re-pricing each move with those
+    // separates the two ways a prediction can be wrong — a wrong formula
+    // (still wrong with perfect inputs) from missing information (right
+    // formula, unknown Assault Vest). Only these two fields are back-filled;
+    // HP, boosts and status stay strictly as-of-that-turn.
+    std::unordered_map<std::string, std::pair<std::string, std::string>> oracle[2];
+    {
+        battle::BattleState pre[2];
+        for (const protocol::Message& m : protocol::parseFrame(log)) {
+            pre[0].observe(m, userIds[0]);
+            pre[1].observe(m, userIds[1]);
+        }
+        for (int p = 0; p < 2; ++p) {
+            for (const auto& mon : pre[1 - p].opponentTeam()) {
+                if (!mon.species.empty()) {
+                    oracle[p][mon.species] = {mon.item, mon.ability};
+                }
+            }
+        }
+    }
+    auto applyOracle = [&](battle::calc::Combatant& c, int player) {
+        const auto it = oracle[player].find(c.species);
+        if (it == oracle[player].end()) return;
+        if (c.item.empty()) c.item = it->second.first;
+        if (c.ability.empty()) c.ability = it->second.second;
+    };
+
+    struct Pending {
+        bool live = false;
+        int defSide = -1;
+        std::string defIdent;
+        double hpBefore = 0;
+        double hpNow = 0;   // running, so multi-hit moves accumulate their hits
+        bool sawDamage = false;
+        bool crit = false;  // a crit is 1.5x by design, outside any honest range
+        Sample s;
+    } pending;
+
+    // Resolve whatever is pending: called at every boundary, so a multi-hit
+    // move contributes ONE sample totalling all its hits rather than one
+    // sample per hit compared against the whole move's prediction.
+    auto flush = [&]() {
+        if (!pending.live) return;
+        pending.live = false;
+        if (!pending.sawDamage) { ++skipped; return; }
+        if (pending.crit) { ++crits; return; }
+        const double actual = pending.hpBefore - pending.hpNow;
+        if (actual <= 0.01) { ++skipped; return; }
+        pending.s.actual = actual;
+        pending.s.contained =
+            actual >= pending.s.predMin - 0.75 && actual <= pending.s.predMax + 0.75;
+        pending.s.containedOracle =
+            actual >= pending.s.oraMin - 0.75 && actual <= pending.s.oraMax + 0.75;
+        out.push_back(pending.s);
+    };
+
+    for (const protocol::Message& msg : protocol::parseFrame(log)) {
+        const auto& args = msg.args;
+
+        if (msg.type == "player" && args.size() > 1 && (args[0] == "p1" || args[0] == "p2")) {
+            const int side = args[0] == "p1" ? 0 : 1;
+            const std::string uid = util::toId(args[1]);
+            for (int i = 0; i < 2; ++i) {
+                if (uid == userIds[i]) sideToPlayer[side] = i;
+            }
+        }
+
+        // A crit is a deliberate 1.5x that no min..max roll range can contain:
+        // count it out rather than scoring the calc against it.
+        if (pending.live && msg.type == "-crit" && !args.empty() &&
+            args[0].substr(0, 3) == pending.defIdent) {
+            pending.crit = true;
+        }
+
+        // Accumulate the damage the server applied. Multi-hit moves emit one
+        // -damage per hit, so keep folding until a boundary retires the row.
+        if (pending.live && msg.type == "-damage" && !args.empty() &&
+            args[0].substr(0, 3) == pending.defIdent && !hasFromTag(args)) {
+            if (args.size() > 1) {
+                const std::string& cond = args[1];
+                const size_t slash = cond.find('/');
+                if (cond.compare(0, 1, "0") == 0 || cond.substr(0, 3) == "0 f") {
+                    pending.hpNow = 0;
+                    pending.sawDamage = true;
+                } else if (slash != std::string::npos) {
+                    const double cur = std::atof(cond.c_str());
+                    const double mx = std::atof(cond.c_str() + slash + 1);
+                    if (mx > 0) {
+                        pending.hpNow = 100.0 * cur / mx;
+                        pending.sawDamage = true;
+                    }
+                }
+            }
+        }
+
+        // A new move, a turn boundary, or a miss/immunity retires any pending row.
+        if (msg.type == "turn" || msg.type == "-miss" || msg.type == "-immune" ||
+            msg.type == "-fail" || msg.type == "move") {
+            flush();
+        }
+
+        if (msg.type == "move" && args.size() > 2) {
+            const int aSide = sideOf(args[0]);
+            const int dSide = args.size() > 2 ? sideOf(args[2]) : -1;
+            if (aSide >= 0 && dSide >= 0 && aSide != dSide && !hasFromTag(args)) {
+                const data::MoveData* md = dex.move(util::toId(args[1]));
+                if (md != nullptr && md->category != data::MoveCategory::Status &&
+                    md->basePower > 0) {
+                    ++moveCount;
+                    const int aP = sideToPlayer[aSide];
+                    const int dP = sideToPlayer[dSide];
+                    const battle::BattleState& aView = state[1 - aP];  // attacker as observed
+                    const battle::BattleState& dView = state[1 - dP];  // defender as observed
+                    const auto* atk = aView.opponentActive();
+                    const auto* def = dView.opponentActive();
+                    if (atk != nullptr && def != nullptr && !atk->species.empty() &&
+                        !def->species.empty() && !def->substitute) {
+                        battle::calc::Combatant A =
+                            toCombatant(*atk, aView.opponentBoosts(), dex);
+                        battle::calc::Combatant D =
+                            toCombatant(*def, dView.opponentBoosts(), dex);
+                        battle::calc::DamageContext ctx;
+                        ctx.weather = state[0].weather();
+                        ctx.terrain = state[0].terrain();
+                        ctx.defenderSide = &dView.opponentConditions();
+                        const battle::calc::DamageEstimate est =
+                            battle::calc::estimateDamage(A, D, *md, dex, ctx);
+                        battle::calc::Combatant Ao = A, Do = D;
+                        applyOracle(Ao, aP);
+                        applyOracle(Do, dP);
+                        const battle::calc::DamageEstimate ora =
+                            battle::calc::estimateDamage(Ao, Do, *md, dex, ctx);
+                        if (est.maxPercent > 0) {
+                            pending.live = true;
+                            pending.defSide = dSide;
+                            pending.defIdent = args[2].substr(0, 3);
+                            pending.hpBefore = def->hpPercent();
+                            pending.hpNow = pending.hpBefore;
+                            pending.sawDamage = false;
+                            pending.crit = false;
+                            pending.s = Sample{};
+                            pending.s.predMin = est.minPercent;
+                            pending.s.predMax = est.maxPercent;
+                            pending.s.predExp = est.expected();
+                            pending.s.oraMin = ora.minPercent;
+                            pending.s.oraMax = ora.maxPercent;
+                            pending.s.oraExp = ora.expected();
+                            pending.s.attackerItemKnown = !atk->item.empty();
+                            pending.s.attackerAbilityKnown = !atk->ability.empty();
+                            pending.s.defenderItemKnown = !def->item.empty();
+                            pending.s.defenderAbilityKnown = !def->ability.empty();
+                            pending.s.move = md->name;
+                            pending.s.attacker = atk->species;
+                            pending.s.defender = def->species;
+                        }
+                    }
+                }
+            }
+        }
+
+        state[0].observe(msg, userIds[0]);
+        state[1].observe(msg, userIds[1]);
+    }
+}
+
+double pct(std::vector<double>& v, double q) {
+    if (v.empty()) return 0;
+    std::sort(v.begin(), v.end());
+    const size_t i = std::min(v.size() - 1, static_cast<size_t>(q * v.size()));
+    return v[i];
+}
+
+void report(const std::string& label, const std::vector<Sample>& s) {
+    if (s.empty()) {
+        std::printf("  %-34s (no samples)\n", label.c_str());
+        return;
+    }
+    long contained = 0, containedOra = 0;
+    std::vector<double> absErr, sgnErr, absOra;
+    for (const auto& x : s) {
+        if (x.contained) ++contained;
+        if (x.containedOracle) ++containedOra;
+        absErr.push_back(std::fabs(x.predExp - x.actual));
+        sgnErr.push_back(x.predExp - x.actual);
+        absOra.push_back(std::fabs(x.oraExp - x.actual));
+    }
+    std::printf("  %-30s n=%-6zu live: contain=%.3f |err|med=%.1f p90=%.1f  ||  "
+                "ORACLE: contain=%.3f |err|med=%.1f p90=%.1f\n",
+                label.c_str(), s.size(), double(contained) / s.size(), pct(absErr, 0.5),
+                pct(absErr, 0.9), double(containedOra) / s.size(), pct(absOra, 0.5),
+                pct(absOra, 0.9));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string dataDir = "data";
+    std::vector<fs::path> inputs;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "-d" && i + 1 < argc) {
+            dataDir = argv[++i];
+        } else {
+            inputs.push_back(a);
+        }
+    }
+    const data::Dex dex = data::Dex::load(dataDir);
+
+    std::vector<fs::path> files;
+    for (const auto& in : inputs) {
+        if (fs::is_directory(in)) {
+            for (const auto& e : fs::directory_iterator(in)) {
+                if (e.path().extension() == ".json") files.push_back(e.path());
+            }
+        } else {
+            files.push_back(in);
+        }
+    }
+
+    std::vector<Sample> samples;
+    long moveCount = 0, skipped = 0, crits = 0, parsed = 0, failed = 0;
+    for (const auto& f : files) {
+        try {
+            std::ifstream in(f);
+            json j;
+            in >> j;
+            processReplay(j, dex, samples, moveCount, skipped, crits);
+            ++parsed;
+        } catch (const std::exception&) {
+            ++failed;
+        }
+    }
+
+    std::printf("replays parsed=%ld failed=%ld\n", parsed, failed);
+    std::printf("damaging moves seen=%ld  resolved samples=%zu  unresolved=%ld  "
+                "crits excluded=%ld\n\n",
+                moveCount, samples.size(), skipped, crits);
+
+    std::printf("CONTAINMENT = actual damage fell inside the predicted min..max roll\n");
+    std::printf("(a correct calc with correct inputs should be ~1.000)\n\n");
+    report("ALL", samples);
+
+    std::vector<Sample> bothKnown, neitherKnown, atkItemUnknown, defAbilUnknown;
+    for (const auto& x : samples) {
+        if (x.attackerItemKnown && x.attackerAbilityKnown && x.defenderItemKnown &&
+            x.defenderAbilityKnown) {
+            bothKnown.push_back(x);
+        }
+        if (!x.attackerItemKnown && !x.attackerAbilityKnown) neitherKnown.push_back(x);
+        if (!x.attackerItemKnown) atkItemUnknown.push_back(x);
+        if (!x.defenderAbilityKnown) defAbilUnknown.push_back(x);
+    }
+    report("all 4 item+ability known", bothKnown);
+    report("attacker item+ability unknown", neitherKnown);
+    report("attacker item unknown", atkItemUnknown);
+    report("defender ability unknown", defAbilUnknown);
+
+    // The buckets that actually bear on mechanics-vs-information: where the
+    // defender's modifiers ARE known, a wrong prediction cannot be blamed on
+    // hidden information.
+    std::vector<Sample> defItemKnown, defAbilKnown, defBothKnown, noKnock;
+    for (const auto& x : samples) {
+        if (x.defenderItemKnown) defItemKnown.push_back(x);
+        if (x.defenderAbilityKnown) defAbilKnown.push_back(x);
+        if (x.defenderItemKnown && x.defenderAbilityKnown) defBothKnown.push_back(x);
+        if (x.move != "Knock Off") noKnock.push_back(x);
+    }
+    std::printf("\n");
+    report("defender item known", defItemKnown);
+    report("defender ability known", defAbilKnown);
+    report("defender item+ability known", defBothKnown);
+    report("ALL except Knock Off", noKnock);
+
+    // Worst systematic offenders: which moves miss containment most often.
+    struct Agg { long n = 0, miss = 0; double sgn = 0; };
+    std::vector<std::pair<std::string, Agg>> byMove;
+    for (const auto& x : samples) {
+        auto it = std::find_if(byMove.begin(), byMove.end(),
+                               [&](const auto& p) { return p.first == x.move; });
+        if (it == byMove.end()) {
+            byMove.push_back({x.move, Agg{}});
+            it = byMove.end() - 1;
+        }
+        ++it->second.n;
+        if (!x.containedOracle) ++it->second.miss;
+        it->second.sgn += x.oraExp - x.actual;
+    }
+    std::sort(byMove.begin(), byMove.end(), [](const auto& a, const auto& b) {
+        return a.second.miss > b.second.miss;
+    });
+    std::printf("\nworst moves by containment misses (n >= 20):\n");
+    int shown = 0;
+    for (const auto& [name, g] : byMove) {
+        if (g.n < 20 || shown >= 15) continue;
+        std::printf("  %-22s n=%-5ld miss=%.3f  mean signed %+.1fpp\n", name.c_str(), g.n,
+                    double(g.miss) / g.n, g.sgn / g.n);
+        ++shown;
+    }
+    return 0;
+}

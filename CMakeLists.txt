@@ -185,3 +185,16 @@ target_link_libraries(replay-extract PRIVATE nlohmann_json::nlohmann_json)
 if(MINGW)
     target_link_options(replay-extract PRIVATE -static)
 endif()
+
+add_executable(sim-fidelity
+    tools/sim_fidelity.cpp
+    src/battle/battle_state.cpp
+    src/battle/calc.cpp
+    src/data/dex.cpp
+    src/protocol/message.cpp
+)
+target_include_directories(sim-fidelity PRIVATE src)
+target_link_libraries(sim-fidelity PRIVATE nlohmann_json::nlohmann_json)
+if(MINGW)
+    target_link_options(sim-fidelity PRIVATE -static)
+endif()
