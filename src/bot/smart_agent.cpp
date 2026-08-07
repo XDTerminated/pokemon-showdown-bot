@@ -45,6 +45,35 @@ int turnsToKO(double hpPercent, double damagePerTurn) {
     return static_cast<int>(std::ceil(hpPercent / damagePerTurn));
 }
 
+// Drop revealed moves the opponent has already clicked its full PP away, so the
+// search stops insuring against a threat they can no longer press. Only
+// REVEALED moves carry a use count, so an unrevealed one is never dropped.
+// Never returns an empty list: a mon out of everything would Struggle, which
+// the sim does not model, and an empty moveset reads as "harmless" everywhere
+// downstream (threat census, sweep penalty, gKO). Rare by measurement - 0.10
+// exhausted moves per game, and mostly recovery (Roost/Recover/Rest), which is
+// exactly the read that flips a wall from unbreakable to grindable.
+std::vector<std::string> dropExhausted(const std::vector<std::string>& moves,
+                                       const battle::ObservedPokemon& obs,
+                                       const data::Dex& dex) {
+    std::vector<std::string> kept;
+    kept.reserve(moves.size());
+    for (const auto& mid : moves) {
+        bool exhausted = false;
+        const size_t n = std::min(obs.moves.size(), obs.moveUses.size());
+        for (size_t i = 0; i < n; ++i) {
+            if (obs.moves[i] != mid) continue;
+            const data::MoveData* md = dex.move(mid);
+            if (md != nullptr && md->maxPp() > 0 && obs.moveUses[i] >= md->maxPp()) {
+                exhausted = true;
+            }
+            break;
+        }
+        if (!exhausted) kept.push_back(mid);
+    }
+    return kept.empty() ? moves : kept;
+}
+
 double slotHpPercent(const battle::TeamSlot& slot) {
     return slot.maxHp() > 0 ? slot.currentHp() * 100.0 / slot.maxHp() : 100.0;
 }
@@ -930,7 +959,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         // union built sets no real mon runs, and pinning the whole
         // pool of >4-move roles made every sampled world identical.
         const std::vector<std::string> moves = battle::sampleMoveset(obs, dex_, rng_);
-        if (!moves.empty()) mon.moves = moves;
+        if (!moves.empty()) mon.moves = dropExhausted(moves, obs, dex_);
 
         // Opponent tera: model their un-spent tera in AT MOST one of
         // the K sampled worlds, on the active mon only, so their real
@@ -1924,7 +1953,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 }
             }
         }
-        m.moves = p.possibleMoves;
+        m.moves = dropExhausted(p.possibleMoves, mon, dex_);
         // A transformed Ditto's real moves are OUR copied mon's moves, not
         // its predicted set ({transform}). Matched by species off our team.
         if (!mon.transformedInto.empty()) {

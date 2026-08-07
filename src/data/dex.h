@@ -27,6 +27,9 @@ struct MoveData {
     MoveCategory category = MoveCategory::Status;
     int basePower = 0;
     int accuracy = -1;  // -1 = always hits ("accuracy": true)
+    int pp = 0;         // BASE pp; randbats sets carry max pp (see maxPp)
+    // Randbats hands every move maximum PP (3 PP Ups): floor(base * 8 / 5).
+    int maxPp() const { return pp > 0 ? pp * 8 / 5 : 0; }
     int priority = 0;
     int selfBoostSum = 0;         // net stat stages a self-targeted move grants (+2 for SD)
     int selfBoostAtk = 0, selfBoostSpa = 0, selfBoostDef = 0, selfBoostSpd = 0,

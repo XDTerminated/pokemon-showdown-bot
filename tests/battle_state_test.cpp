@@ -397,6 +397,46 @@ int main() {
         CHECK(log[7].theirActiveSpecies.empty());
     }
 
+    // --- Opponent PP: count self-initiated clicks per revealed move, so the
+    // search can stop insuring against a move they can no longer press.
+    // A [from]-tagged line spends no PP of the named move (Sleep Talk calls it,
+    // a locked Outrage continues it) and Struggle has none at all. ---
+    {
+        const std::string script =
+            "|player|p1|OurBot|1|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: A|Skarmory, L80|100/100\n"
+            "|turn|1\n"
+            "|move|p2a: A|Roost|p2a: A\n"
+            "|turn|2\n"
+            "|move|p2a: A|Roost|p2a: A\n"
+            "|turn|3\n"
+            "|move|p2a: A|Body Press|p1a: Us\n"
+            "|turn|4\n"
+            "|move|p2a: A|Roost|p2a: A|[from]Sleep Talk\n"   // called: no PP spent
+            "|turn|5\n"
+            "|move|p2a: A|Outrage|p1a: Us|[from]lockedmove\n"  // continuation
+            "|turn|6\n"
+            "|move|p2a: A|Struggle|p1a: Us\n";                 // never a real move
+        battle::BattleState st;
+        for (const auto& msg : protocol::parseFrame(script)) {
+            st.observe(msg, "ourbot");
+        }
+        const battle::ObservedPokemon* a = st.opponentActive();
+        CHECK(a != nullptr);
+        CHECK(a->moves.size() == a->moveUses.size());  // stay parallel
+        auto usesOf = [&](const std::string& id) {
+            for (size_t i = 0; i < a->moves.size(); ++i) {
+                if (a->moves[i] == id) return a->moveUses[i];
+            }
+            return -1;
+        };
+        CHECK(usesOf("roost") == 2);       // 3rd Roost was Sleep Talk's
+        CHECK(usesOf("bodypress") == 1);
+        CHECK(usesOf("outrage") == 0);     // revealed, but the click was locked
+        CHECK(usesOf("struggle") == -1);   // never recorded as a move at all
+    }
+
     // --- typechange (Protean/Libero burn, Soak, ...): the live typing
     // override is stored verbatim, splits dual-type payloads on the slash,
     // and reverts when the mon switches out. ---

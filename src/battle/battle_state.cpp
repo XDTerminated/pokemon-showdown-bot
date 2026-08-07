@@ -330,11 +330,33 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             oppActions_.push_back({turn_, /*isSwitch=*/false, moveId, false,
                                    ourActiveSpecies_, mon->species});
             mon->lastMove = moveId;
-            bool known = false;
-            for (const auto& m : mon->moves) {
-                if (m == moveId) { known = true; break; }
+            // Struggle is never one of their four moves. Recording it would put
+            // a move in NO randbats role's pool into the revealed set, and
+            // roleCompatible filters roles against exactly that — a single
+            // Struggle could disqualify every role and collapse predictSet to
+            // revealed-info-only.
+            if (moveId != "struggle") {
+                // A [from]-tagged click spends no PP of the move it names:
+                // Sleep Talk calls it, a locked Outrage/Petal Dance continues
+                // it, Magic Bounce reflects it. Only a self-initiated click
+                // costs PP.
+                bool called = false;
+                for (size_t i = 2; i < args.size() && !called; ++i) {
+                    if (args[i].find("[from]") != std::string::npos) called = true;
+                }
+                size_t idx = mon->moves.size();
+                for (size_t i = 0; i < mon->moves.size(); ++i) {
+                    if (mon->moves[i] == moveId) { idx = i; break; }
+                }
+                if (idx == mon->moves.size()) {
+                    mon->moves.push_back(moveId);
+                    mon->moveUses.push_back(0);
+                }
+                if (mon->moveUses.size() < mon->moves.size()) {
+                    mon->moveUses.resize(mon->moves.size(), 0);
+                }
+                if (!called && idx < mon->moveUses.size()) ++mon->moveUses[idx];
             }
-            if (!known) mon->moves.push_back(moveId);
         }
     } else if (msg.type == "-immune") {
         // |-immune|p2a: Nick|[from] ability: Volt Absorb  -> reveals their ability

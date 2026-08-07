@@ -16,6 +16,14 @@ struct ObservedPokemon {
     std::string details;                  // "Great Tusk, L77"
     std::string condition = "100/100";    // server sends opponent HP in percent
     std::vector<std::string> moves;       // move ids revealed so far (max 4)
+    // Times each revealed move has been CLICKED, parallel to `moves`. Only
+    // self-initiated clicks count: a [from]-tagged line (Sleep Talk's callee,
+    // an Outrage/Petal Dance continuation, Magic Bounce) spends no PP of its
+    // own, and Struggle is never a real move. Measured over 2000 replays,
+    // attacks essentially never run dry (Sucker Punch 5 times in 2000 games) -
+    // what does is RECOVERY: Roost 30, Recover 28, Rest 8, Moonlight 8,
+    // Soft-Boiled 5. A wall out of Roost stops being unbreakable.
+    std::vector<int> moveUses;
     std::string ability;                  // ability id, "" until revealed
     std::string item;                     // item id, "" until revealed
     std::string lastItem;                 // item id that was consumed/knocked off

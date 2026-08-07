@@ -76,6 +76,7 @@ Dex Dex::load(const std::string& dataDir) {
         m.name = entry.value("name", id);
         m.type = entry.value("type", "Normal");
         m.basePower = entry.value("basePower", 0);
+        m.pp = entry.value("pp", 0);
         m.priority = entry.value("priority", 0);
         // "accuracy": true means the move can't miss
         m.accuracy = entry["accuracy"].is_number() ? entry["accuracy"].get<int>() : -1;
