@@ -108,7 +108,7 @@ bool hasFromTag(const std::vector<std::string>& args) {
 }
 
 void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>& out,
-                   long& moveCount, long& skipped, long& crits) {
+                   long& moveCount, long& skipped, long& crits, long& kos) {
     if (!replay.contains("log") || !replay.contains("players")) return;
     const std::string log = replay["log"].get<std::string>();
     const auto& players = replay["players"];
@@ -198,6 +198,14 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
         if (pending.crit) { ++crits; return; }
         const double actual = pending.hpBefore - pending.hpNow;
         if (actual <= 0.01) { ++skipped; return; }
+        // A KO CLIPS the observed damage at whatever HP was left, while the
+        // prediction is uncapped: a 150%-of-max hit into a mon on 40% records
+        // as 40 and scores as a 110pp over-prediction. That artifact alone
+        // produces the one-sided positive bias on exactly the moves that KO
+        // (Earthquake, Fire Blast, Brave Bird, Close Combat, Body Press) while
+        // the overall MEDIAN signed error stays near zero. Damage into a
+        // fainted target carries no information about calc accuracy.
+        if (pending.hpNow <= 0.0) { ++kos; return; }
         pending.s.actual = actual;
         pending.s.contained =
             actual >= pending.s.predMin - 0.75 && actual <= pending.s.predMax + 0.75;
@@ -464,13 +472,13 @@ int main(int argc, char** argv) {
     }
 
     std::vector<Sample> samples;
-    long moveCount = 0, skipped = 0, crits = 0, parsed = 0, failed = 0;
+    long moveCount = 0, skipped = 0, crits = 0, kos = 0, parsed = 0, failed = 0;
     for (const auto& f : files) {
         try {
             std::ifstream in(f);
             json j;
             in >> j;
-            processReplay(j, dex, samples, moveCount, skipped, crits);
+            processReplay(j, dex, samples, moveCount, skipped, crits, kos);
             ++parsed;
         } catch (const std::exception&) {
             ++failed;
@@ -479,8 +487,8 @@ int main(int argc, char** argv) {
 
     std::printf("replays parsed=%ld failed=%ld\n", parsed, failed);
     std::printf("damaging moves seen=%ld  resolved samples=%zu  unresolved=%ld  "
-                "crits excluded=%ld\n\n",
-                moveCount, samples.size(), skipped, crits);
+                "crits excluded=%ld  KOs excluded=%ld\n\n",
+                moveCount, samples.size(), skipped, crits, kos);
 
     std::printf("CONTAINMENT = actual damage fell inside the predicted min..max roll\n");
     std::printf("(a correct calc with correct inputs should be ~1.000)\n\n");

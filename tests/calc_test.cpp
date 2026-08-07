@@ -168,6 +168,37 @@ int main(int argc, char** argv) {
         CHECK(r > 1.9 && r < 2.1);  // 55 -> 110
     }
 
+    // --- Triple Axel / Triple Kick: escalating per-hit power. ---
+    // The hits are 20/40/60 and 10/20/30, so the totals are 120 and 60 - double
+    // the naive listed-power x 3. 255 real Triple Axels were outside the
+    // predicted range 92.5% of the time before this.
+    {
+        const data::MoveData* axel = dex.move("tripleaxel");
+        const data::MoveData* kick = dex.move("triplekick");
+        CHECK(axel != nullptr && kick != nullptr);
+        CHECK(axel->basePower == 20 && kick->basePower == 10);
+        CHECK(axel->expectedHits == 3 && kick->expectedHits == 3);
+
+        // Reference: a single-hit move at the true AVERAGE per-hit power,
+        // scaled by the same 3 hits, must match.
+        data::MoveData axelRef = *axel;
+        axelRef.name = "Triple Axel Ref";
+        axelRef.basePower = 40;  // (20+40+60)/3
+        Combatant target = makeMon(dex, "Blissey", 80);
+        CHECK(battle::calc::estimateDamage(garchomp, target, *axel, dex).maxDamage ==
+              battle::calc::estimateDamage(garchomp, target, axelRef, dex).maxDamage);
+
+        // And it must be strictly more than the naive listed-power reading.
+        data::MoveData naive = *axel;
+        naive.name = "Triple Axel Naive";
+        naive.basePower = 20;
+        const auto real = battle::calc::estimateDamage(garchomp, target, *axel, dex);
+        const auto flat = battle::calc::estimateDamage(garchomp, target, naive, dex);
+        CHECK(real.maxDamage > flat.maxDamage);
+        const double ratio = static_cast<double>(real.maxDamage) / flat.maxDamage;
+        CHECK(ratio > 1.9 && ratio < 2.1);
+    }
+
     // --- Modifier behaviors ---
     // Burn halves physical damage.
     Combatant burnedChomp = garchomp;
