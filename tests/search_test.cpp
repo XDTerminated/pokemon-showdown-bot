@@ -86,6 +86,35 @@ int main(int argc, char** argv) {
         CHECK(after.them.mons[0].fainted());   // Heatran died to 4x EQ
         CHECK(after.them.active == 1);         // Toxapex replaced it
         CHECK(after.us.mons[0].c.hpPercent == 100);  // Garchomp outspeeds: no Magma Storm
+        // A post-faint replacement is a FRESH mon: the stay streak restarts
+        // even though they never chose to switch. Settled after replaceFainted,
+        // so this must hold despite `theirs` being a Move.
+        CHECK(after.themStayStreak == 0);
+    }
+
+    // --- Stay streak: +1 per turn they hold the field, 0 whenever their
+    // active changes. Feeds the policy prior's switch reweight. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"recover"}));
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"softboiled"}));
+        const Action noop{Action::Move, "", 0, false};
+        const Action theirMove{Action::Move, "recover", 0, false};
+
+        CHECK(s.themStayStreak == 0);
+        const SimState t1 = simulateTurn(s, noop, theirMove, dex);
+        CHECK(t1.themStayStreak == 1);
+        const SimState t2 = simulateTurn(t1, noop, theirMove, dex);
+        CHECK(t2.themStayStreak == 2);
+        const SimState t3 = simulateTurn(t2, noop, theirMove, dex);
+        CHECK(t3.themStayStreak == 3);
+        // Their switch resets it, and the count restarts from the new mon.
+        const SimState sw = simulateTurn(t3, noop, {Action::Switch, "", 1, false}, dex);
+        CHECK(sw.them.active == 1);
+        CHECK(sw.themStayStreak == 0);
+        const SimState after = simulateTurn(sw, noop, {Action::Move, "softboiled", 0, false}, dex);
+        CHECK(after.themStayStreak == 1);
     }
 
     // --- Regression: never click a status move that provably does nothing. ---

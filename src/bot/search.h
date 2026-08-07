@@ -152,6 +152,13 @@ struct SimState {
     // Battle turn number: set from BattleState at the root, +1 per simulated
     // turn. Only consumed by the imitation policy prior's turn feature.
     int turn = 0;
+    // Consecutive decision turns THEIR active has stayed in since it entered
+    // the field (0 = it just arrived, or it switched last turn). Set at the
+    // root from BattleState::oppActionLog(), reset to 0 whenever their active
+    // changes during simulation. Only consumed by the policy prior's switch
+    // reweight: P(they switch) varies 7x across this streak (S33, 8052
+    // opponent decisions) and no net feature captures it.
+    int themStayStreak = 0;
     // Their live profile: set at the root when enough decisions are logged,
     // copied unchanged through sampling/simulation.
     OpponentProfile themProfile;

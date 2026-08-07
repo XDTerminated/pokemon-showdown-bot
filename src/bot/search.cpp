@@ -1470,6 +1470,13 @@ SimState simulateTurn(const SimState& s, const Action& ours, const Action& their
     endOfTurn(next.them, next.us);
     replaceFainted(next.us, next.them, next.weather, next.terrain, dex);
     replaceFainted(next.them, next.us, next.weather, next.terrain, dex);
+    // Their stay streak, settled AFTER replaceFainted so a post-faint
+    // replacement counts as a fresh mon: any change of their active — chosen
+    // switch, drag, or replacement — restarts the count at 0.
+    next.themStayStreak =
+        (theirs.kind == Action::Switch || next.them.active != s.them.active)
+            ? 0
+            : s.themStayStreak + 1;
     return next;
 }
 

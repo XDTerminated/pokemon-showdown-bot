@@ -18,7 +18,10 @@ namespace bot::policy {
 // population base rates, clamped, applied before the uniform blend so the
 // floor survives. In a threatened context (they are type-threatened by our
 // active) with a known conditional threatPivotRate, the switch class uses
-// that rate instead, with a clamp that widens on evidence. Returns one
+// that rate instead, with a clamp that widens on evidence. Whichever switch
+// read applies is then scaled by s.themStayStreak — a population-level
+// regularity (P(switch) runs 0.26 at a one-turn stay down to 0.036 at 7+),
+// needing no per-opponent evidence — and the product clamped. Returns one
 // probability per entry of theirActions (sums to 1).
 std::vector<double> opponentActionPriors(const search::SimState& s,
                                          const std::vector<search::Action>& theirActions,

@@ -1977,6 +1977,19 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     {
         const auto& log = state.oppActionLog();
         const int decisions = static_cast<int>(log.size());
+        // Stay streak: trailing run of non-switch decisions. A switch record
+        // (voluntary OR post-faint) means their current active only just
+        // arrived, so the run restarts there. Unlike the rates below this is a
+        // POPULATION regularity, not an estimate of this opponent — it needs
+        // no minimum evidence and is set unconditionally.
+        {
+            int streak = 0;
+            for (auto it = log.rbegin(); it != log.rend(); ++it) {
+                if (it->isSwitch) break;
+                ++streak;
+            }
+            sim.themStayStreak = streak;
+        }
         if (decisions >= 5) {
             int voluntarySwitches = 0, moveCount = 0, setupMoves = 0, statusMoves = 0;
             int threatDecisions = 0, threatPivots = 0;

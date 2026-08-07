@@ -119,6 +119,30 @@ constexpr double kPopStatusRate = 0.18;
 // threat-pivot reweight shrinks toward.
 constexpr double kPopThreatPivotRate = 0.192;
 
+// P(voluntary switch | consecutive stay streak) / P(voluntary switch),
+// indexed by min(streak, 7). Measured over all 8052 opponent decision turns of
+// session 33 (scratchpad s33_streak.py: turns where their active was already
+// on the field at turn start and did not faint — post-faint replacements are
+// neither decisions nor stays), then Bayesian-shrunk toward the pooled rate
+// with 100 pseudo-observations so the thin middle buckets (n=188 at streak 6)
+// cannot swing the prior on noise. Raw pooled rate 0.1571 confirms the
+// independently measured kPopPivotRate above.
+//
+// The shape is a real behavioural regularity, not an artifact: opponents pivot
+// hardest right after settling in for one turn (0.263 at streak 1) and a mon
+// that has held the field 7+ turns is committed — a sweeper mid-setup, a wall,
+// or their last mon — switching only 0.036 of the time. It replicates
+// separately in our wins (0.244 -> 0.031) and our losses (0.275 -> 0.037), so
+// it is not an echo of us winning. No policy-net feature captures it: the net
+// sees `turn`, never how long THIS mon has been out.
+constexpr double kStayStreakMult[8] = {0.711, 1.640, 1.356, 1.025,
+                                       0.702, 0.894, 0.657, 0.310};
+
+double stayStreakMultiplier(int streak) {
+    if (streak < 0) return 1.0;
+    return kStayStreakMult[std::min(streak, 7)];
+}
+
 // Multiplier for one action class from the live profile: Bayesian shrink of
 // the observed rate toward the population rate (8 pseudo-observations), then
 // the ratio to population, clamped — the profile may steer, never dominate.
@@ -335,6 +359,13 @@ std::vector<double> opponentActionPriors(const SimState& s,
     } else {
         swMult = tendencyMultiplier(prof.pivotRate, kPopPivotRate, prof.decisions);
     }
+    // Stay-streak conditioning, multiplied ON TOP of whichever per-opponent
+    // read applies: the two are near-orthogonal (WHO they are vs WHERE in a
+    // stay they are), and the log the rates were measured from is the same one
+    // feeding prof. The product is clamped so a strong read and a strong
+    // streak cannot compound into a near-deterministic prediction — the
+    // uniform blend below still floors every action regardless.
+    swMult = std::clamp(swMult * stayStreakMultiplier(s.themStayStreak), 0.2, 3.0);
     const double setupMult =
         tendencyMultiplier(prof.setupRate, kPopSetupRate, prof.decisions);
     const double statusMult =

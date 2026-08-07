@@ -220,6 +220,76 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 3; ++i) CHECK(std::abs(ntProf[i] - ntBase[i]) < 1e-12);
     }
 
+    // (e) Stay-streak conditioning. P(they switch) peaks after a one-turn stay
+    // and collapses once a mon has held the field, so the switch mass must be
+    // ordered streak 1 > streak 0 > streak 7, with streak 0 itself BELOW the
+    // pooled-rate baseline (multiplier 0.711 < 1).
+    {
+        search::SimState s;
+        s.us.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));
+        s.them.mons.push_back(makeMon(dex, "Weavile", 80, {"iceshard", "swordsdance"}));
+        s.them.mons.push_back(makeMon(dex, "Rotom-Wash", 80, {"hydropump"}));
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        std::vector<search::Action> theirs = {
+            {search::Action::Move, "iceshard", 0, false},
+            {search::Action::Move, "swordsdance", 0, false},
+            {search::Action::Switch, "", 1, false},
+            {search::Action::Switch, "", 2, false},
+        };
+        auto swMass = [&](int streak) {
+            search::SimState t = s;
+            t.themStayStreak = streak;
+            const auto p = policy::opponentActionPriors(t, theirs, dex);
+            CHECK(std::abs(p[0] + p[1] + p[2] + p[3] - 1.0) < 1e-9);
+            for (int i = 0; i < 4; ++i) CHECK(p[i] >= 0.65 / 4.0 - 1e-12);
+            return p[2] + p[3];
+        };
+        const double sw0 = swMass(0);
+        const double sw1 = swMass(1);
+        const double sw2 = swMass(2);
+        const double sw7 = swMass(7);
+        CHECK(sw1 > sw2 - 1e-12);   // 1.640 -> 1.356
+        CHECK(sw2 > sw0 - 1e-12);   // 1.356 -> 0.711
+        CHECK(sw0 > sw7 + 1e-9);    // 0.711 -> 0.310, the committed-mon case
+        // Saturation: anything past 7 is the same bucket, never out of range.
+        CHECK(std::abs(swMass(7) - swMass(40)) < 1e-12);
+        CHECK(std::abs(swMass(7) - swMass(100000)) < 1e-12);
+        // A negative streak can only mean "unset": multiplier exactly 1.0, and
+        // no out-of-bounds read below index 0. 1.0 sits between the streak-0
+        // (0.711) and streak-1 (1.640) multipliers, so the mass must too.
+        search::SimState neg = s;
+        neg.themStayStreak = -1;
+        const auto pneg = policy::opponentActionPriors(neg, theirs, dex);
+        const double swNeg = pneg[2] + pneg[3];
+        CHECK(std::abs(pneg[0] + pneg[1] + pneg[2] + pneg[3] - 1.0) < 1e-9);
+        CHECK(swNeg > sw0 + 1e-9);
+        CHECK(swNeg < sw1 - 1e-9);
+        // The default-constructed streak is 0 (a fresh mon), never -1.
+        CHECK(search::SimState{}.themStayStreak == 0);
+
+        // Composition with a per-opponent read: a heavy pivoter on a long
+        // stay must still land BELOW the same pivoter freshly settled, i.e.
+        // the streak genuinely moves the product and is not swallowed by the
+        // profile clamp.
+        auto swMassProf = [&](int streak, double pivot) {
+            search::SimState t = s;
+            t.themStayStreak = streak;
+            t.themProfile.decisions = 20;
+            t.themProfile.pivotRate = pivot;
+            const auto p = policy::opponentActionPriors(t, theirs, dex);
+            return p[2] + p[3];
+        };
+        CHECK(swMassProf(7, 0.6) < swMassProf(1, 0.6) - 1e-9);
+        // ...and the clamp holds the product inside [0.2, 3.0]: even a proven
+        // stayer on a long streak keeps the uniform floor.
+        search::SimState ext = s;
+        ext.themStayStreak = 7;
+        ext.themProfile.decisions = 40;
+        ext.themProfile.pivotRate = 0.0;
+        const auto pext = policy::opponentActionPriors(ext, theirs, dex);
+        for (int i = 0; i < 4; ++i) CHECK(pext[i] >= 0.5 / 4.0 - 1e-12);
+    }
+
     if (failures == 0) {
         std::printf("OK: policy prior checks passed\n");
         return 0;
