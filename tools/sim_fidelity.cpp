@@ -55,6 +55,13 @@ struct Sample {
     double envMin = 0, envMax = 0;
     bool containedEnv = false;
     int envCombos = 0;
+    // Over-pruning probe: how wide is the defender's hypothesis space, and
+    // does it actually CONTAIN the item/ability the mon is later revealed to
+    // have? A true set outside the space is a strictly worse failure than a
+    // wide space - no sampling can reach it.
+    int nPossItems = 0, nPossAbils = 0;
+    bool oracleItemTested = false, oracleItemInSet = false;
+    bool oracleAbilTested = false, oracleAbilInSet = false;
     bool attackerItemKnown = false, attackerAbilityKnown = false;
     bool defenderItemKnown = false, defenderAbilityKnown = false;
     bool contained = false, containedOracle = false;
@@ -307,6 +314,32 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                             pending.s.envMin = eLo;
                             pending.s.envMax = eHi;
                             pending.s.envCombos = combos;
+                            pending.s.nPossItems =
+                                static_cast<int>(pd.possibleItems.size());
+                            pending.s.nPossAbils =
+                                static_cast<int>(pd.possibleAbilities.size());
+                            // Only meaningful while the real value is still
+                            // hidden: once revealed, predictSet trivially
+                            // contains it.
+                            const auto oit = oracle[dP].find(def->species);
+                            if (oit != oracle[dP].end()) {
+                                if (def->item.empty() && !oit->second.first.empty()) {
+                                    pending.s.oracleItemTested = true;
+                                    pending.s.oracleItemInSet =
+                                        std::find(pd.possibleItems.begin(),
+                                                  pd.possibleItems.end(),
+                                                  oit->second.first) !=
+                                        pd.possibleItems.end();
+                                }
+                                if (def->ability.empty() && !oit->second.second.empty()) {
+                                    pending.s.oracleAbilTested = true;
+                                    pending.s.oracleAbilInSet =
+                                        std::find(pd.possibleAbilities.begin(),
+                                                  pd.possibleAbilities.end(),
+                                                  oit->second.second) !=
+                                        pd.possibleAbilities.end();
+                                }
+                            }
                             pending.s.attackerItemKnown = !atk->item.empty();
                             pending.s.attackerAbilityKnown = !atk->ability.empty();
                             pending.s.defenderItemKnown = !def->item.empty();
@@ -446,16 +479,50 @@ int main(int argc, char** argv) {
         if (!x.containedOracle) ++it->second.miss;
         it->second.sgn += x.oraExp - x.actual;
     }
+    // Rank by SYSTEMATIC bias, not by miss rate: a move that is wrong in a
+    // consistent direction is a mechanics bug, whereas a move that is merely
+    // noisy is hidden information. Weight by n so a rare move with a big bias
+    // does not outrank a common one.
     std::sort(byMove.begin(), byMove.end(), [](const auto& a, const auto& b) {
-        return a.second.miss > b.second.miss;
+        return std::fabs(a.second.sgn) > std::fabs(b.second.sgn);
     });
-    std::printf("\nworst moves by containment misses (n >= 20):\n");
+    std::printf("\nlargest SYSTEMATIC biases (n >= 100, ranked by n x mean bias):\n");
+    std::printf("  %-22s %6s %8s %10s %10s\n", "move", "n", "miss", "mean bias", "total pp");
     int shown = 0;
     for (const auto& [name, g] : byMove) {
-        if (g.n < 20 || shown >= 15) continue;
-        std::printf("  %-22s n=%-5ld miss=%.3f  mean signed %+.1fpp\n", name.c_str(), g.n,
-                    double(g.miss) / g.n, g.sgn / g.n);
+        if (g.n < 100 || shown >= 20) continue;
+        std::printf("  %-22s %6ld %8.3f %+9.1fpp %+9.0f\n", name.c_str(), g.n,
+                    double(g.miss) / g.n, g.sgn / g.n, g.sgn);
         ++shown;
+    }
+
+    // Over-pruning: is the truth even inside the hypothesis space?
+    long itemTested = 0, itemIn = 0, abilTested = 0, abilIn = 0;
+    std::vector<double> possItems, possAbils;
+    for (const auto& x : samples) {
+        if (x.oracleItemTested) {
+            ++itemTested;
+            if (x.oracleItemInSet) ++itemIn;
+        }
+        if (x.oracleAbilTested) {
+            ++abilTested;
+            if (x.oracleAbilInSet) ++abilIn;
+        }
+        possItems.push_back(x.nPossItems);
+        possAbils.push_back(x.nPossAbils);
+    }
+    std::printf("\nHYPOTHESIS SPACE (predictSet on the defender):\n");
+    std::printf("  possible items    median=%.0f  p90=%.0f\n", pct(possItems, 0.5),
+                pct(possItems, 0.9));
+    std::printf("  possible abilities median=%.0f  p90=%.0f\n", pct(possAbils, 0.5),
+                pct(possAbils, 0.9));
+    if (itemTested > 0) {
+        std::printf("  later-revealed ITEM was in the candidate list:    %ld/%ld = %.3f\n",
+                    itemIn, itemTested, double(itemIn) / itemTested);
+    }
+    if (abilTested > 0) {
+        std::printf("  later-revealed ABILITY was in the candidate list: %ld/%ld = %.3f\n",
+                    abilIn, abilTested, double(abilIn) / abilTested);
     }
     return 0;
 }

@@ -410,8 +410,10 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
                            std::max(0, b.spd) + std::max(0, b.spe);
         variablePower = 20 + 20 * stages;
     } else if (move.name == "Acrobatics") {
-        // Doubles to 110 when the user holds no item (or already consumed it).
-        variablePower = attacker.item.empty() ? 110 : 55;
+        // Doubles to 110 only when the user is KNOWN to hold nothing. Keying on
+        // item.empty() treated every unpinned opponent as itemless and doubled
+        // it: measured +26.4pp over-prediction across 228 real uses before this.
+        variablePower = attacker.itemGone ? 110 : 55;
     } else if (move.name == "Electro Ball") {
         // Attacker/defender SPEED ratio (boosted stats; items/para ignored).
         const int atkSpe = boostedStat(attacker.stats.spe, attacker.boosts.spe);
@@ -499,6 +501,14 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
         move.priority <= 0) {
         basePower = 60;
     }
+    // Facade doubles against burn/poison/paralysis (and, below, is exempt from
+    // burn's physical halving — otherwise the two cancel). Unmodelled before:
+    // 240 real uses, 92.1% outside the predicted range, under-priced 35.6pp.
+    const bool facade = move.name == "Facade";
+    if (facade && (attacker.status == "brn" || attacker.status == "psn" ||
+                   attacker.status == "tox" || attacker.status == "par")) {
+        basePower *= 2;
+    }
     // Knock Off is 1.5x into a target actually holding something it can lose.
     // Keyed on itemGone, NOT item.empty(): the opponent's item is usually just
     // unknown, and in randbats every set carries one. Sticky Hold makes the
@@ -543,7 +553,8 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
 
     double stab = stabMultiplier(attacker, moveType);
     if (attacker.ability == "adaptability" && stab >= 1.5) stab = stab == 2.0 ? 2.25 : 2.0;
-    const bool burned = physical && attacker.status == "brn" && attacker.ability != "guts";
+    const bool burned = physical && attacker.status == "brn" &&
+                        attacker.ability != "guts" && !facade;
     bool screened = false;
     if (ctx.defenderSide) {
         const auto& sc = *ctx.defenderSide;

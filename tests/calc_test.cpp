@@ -123,6 +123,51 @@ int main(int argc, char** argv) {
         CHECK(unk.maxDamage == boosted.maxDamage);
     }
 
+    // --- Facade: 2x base power when statused, AND exempt from burn's
+    // physical halving (otherwise the two cancel and it reads as unchanged).
+    // 240 real uses, 92.1% outside the predicted range, under-priced 35.6pp. ---
+    {
+        const data::MoveData* facade = dex.move("facade");
+        const data::MoveData* bodyslam = dex.move("bodyslam");
+        CHECK(facade != nullptr && bodyslam != nullptr);
+        Combatant healthy = makeMon(dex, "Garchomp", 80);
+        Combatant burned = makeMon(dex, "Garchomp", 80);
+        burned.status = "brn";
+        Combatant para = makeMon(dex, "Garchomp", 80);
+        para.status = "par";
+        Combatant target = makeMon(dex, "Blissey", 80);
+
+        const auto fh = battle::calc::estimateDamage(healthy, target, *facade, dex);
+        const auto fb = battle::calc::estimateDamage(burned, target, *facade, dex);
+        const auto fp = battle::calc::estimateDamage(para, target, *facade, dex);
+        CHECK(fh.maxDamage > 0);
+        const double rb = static_cast<double>(fb.maxDamage) / fh.maxDamage;
+        const double rp = static_cast<double>(fp.maxDamage) / fh.maxDamage;
+        CHECK(rb > 1.9 && rb < 2.1);  // doubled AND unburned, not 2x*0.5 = 1x
+        CHECK(rp > 1.9 && rp < 2.1);
+        // The burn exemption is Facade-specific: an ordinary physical move
+        // from the same burned mon must still be halved.
+        const auto bs = battle::calc::estimateDamage(healthy, target, *bodyslam, dex);
+        const auto bsb = battle::calc::estimateDamage(burned, target, *bodyslam, dex);
+        CHECK(bsb.maxDamage < bs.maxDamage);
+    }
+
+    // --- Acrobatics: 110 only when the user is KNOWN to hold nothing. ---
+    {
+        const data::MoveData* acro = dex.move("acrobatics");
+        CHECK(acro != nullptr);
+        Combatant unknown = makeMon(dex, "Garchomp", 80);  // item "" but NOT gone
+        Combatant itemless = makeMon(dex, "Garchomp", 80);
+        itemless.itemGone = true;
+        Combatant target = makeMon(dex, "Blissey", 80);
+        const auto au = battle::calc::estimateDamage(unknown, target, *acro, dex);
+        const auto ai = battle::calc::estimateDamage(itemless, target, *acro, dex);
+        CHECK(au.maxDamage > 0);
+        CHECK(ai.maxDamage > au.maxDamage);
+        const double r = static_cast<double>(ai.maxDamage) / au.maxDamage;
+        CHECK(r > 1.9 && r < 2.1);  // 55 -> 110
+    }
+
     // --- Modifier behaviors ---
     // Burn halves physical damage.
     Combatant burnedChomp = garchomp;
@@ -420,17 +465,26 @@ int main(int argc, char** argv) {
           battle::calc::estimateDamage(ptChomp, blissey, ptRef, dex).maxDamage);
 
     // Acrobatics: 110 BP with no (or a consumed) item, 55 while holding one.
+    // "Itemless" is now itemGone, not item.empty(): a bare Combatant means
+    // UNKNOWN, and unknown must price as holding something (see the itemGone
+    // contract in calc.h). Same assertion as before, restated in the new
+    // vocabulary — the 110 case still has to hit 110.
     const auto* acrobatics = dex.move("Acrobatics");
     CHECK(acrobatics && acrobatics->basePower == 55);
     data::MoveData acroRef = *acrobatics;
     acroRef.name = "Acrobatics Ref";
     acroRef.basePower = 110;
-    CHECK(battle::calc::estimateDamage(garchomp, toxapex, *acrobatics, dex).maxDamage ==
-          battle::calc::estimateDamage(garchomp, toxapex, acroRef, dex).maxDamage);
+    Combatant barehandedChomp = garchomp;
+    barehandedChomp.itemGone = true;  // KNOWN to hold nothing
+    CHECK(battle::calc::estimateDamage(barehandedChomp, toxapex, *acrobatics, dex).maxDamage ==
+          battle::calc::estimateDamage(barehandedChomp, toxapex, acroRef, dex).maxDamage);
     Combatant heldChomp = garchomp;
     heldChomp.item = "heavydutyboots";
     acroRef.basePower = 55;
     CHECK(battle::calc::estimateDamage(heldChomp, toxapex, *acrobatics, dex).maxDamage ==
+          battle::calc::estimateDamage(heldChomp, toxapex, acroRef, dex).maxDamage);
+    // An UNKNOWN item prices like a held one, not like an empty hand.
+    CHECK(battle::calc::estimateDamage(garchomp, toxapex, *acrobatics, dex).maxDamage ==
           battle::calc::estimateDamage(heldChomp, toxapex, acroRef, dex).maxDamage);
 
     // Electro Ball: speed-ratio power. Garchomp 209 spe into Copperajah 94:
