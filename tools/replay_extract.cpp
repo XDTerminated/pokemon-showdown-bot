@@ -9,12 +9,23 @@
 // Both teams are fully visible in a replay, so each player's OWN side is
 // simply the OTHER player's BattleState opponent view: we run two
 // BattleStates (one per player userid) over the same log and cross-read.
+//
+// CAVEAT that cross-read gets wrong on its own: an opponent view holds only
+// what has been REVEALED so far, but a player choosing a switch picks from
+// their whole team, including teammates the opponent has never seen. Reading
+// the bench straight off the cross-view truncated it to a 1.59-mon mean and
+// left 45.9% of switch labels outside their own candidate list — a
+// train/serve skew, since the live bot always knows its full side. The bench
+// is therefore built from a pre-pass roster of every species that side ever
+// brings out, minus the active and the known-fainted. This leaks nothing: it
+// is the ACTOR's own private information, which the actor genuinely has.
 
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -116,6 +127,25 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
     };
     std::vector<PendingRow> rows;
 
+    // Pre-pass: every species each SIDE ever puts on the field. This is that
+    // side's real roster, which its own player knows from turn 1 even though
+    // the opponent view reveals it only piecemeal. Keyed by side (p1/p2);
+    // sideToPlayer maps it to a player index at emit time.
+    std::set<std::string> roster[2];
+    for (const protocol::Message& msg : protocol::parseFrame(log)) {
+        if (msg.type != "switch" && msg.type != "drag" && msg.type != "replace") continue;
+        const auto& a2 = msg.args;
+        if (a2.size() < 2 || a2[0].size() < 2 || a2[0][0] != 'p') continue;
+        if (a2[0][1] != '1' && a2[0][1] != '2') continue;
+        roster[a2[0][1] == '1' ? 0 : 1].insert(speciesFromDetails(a2[1]));
+    }
+
+    // A |switch| that replaces the actor's OWN just-fainted mon is compelled by
+    // the rules, not a read. 36.8% of switch rows were these, inflating the
+    // learned switch propensity ~1.5x. Flagged so the trainer can drop them,
+    // mirroring how OppActionRecord::afterOwnFaint already works live.
+    bool awaitingReplacement[2] = {false, false};
+
     for (const protocol::Message& msg : protocol::parseFrame(log)) {
         const auto& args = msg.args;
 
@@ -138,6 +168,12 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
             if (args.size() > 1 && (args[0] == "p1" || args[0] == "p2")) {
                 const int n = std::atoi(args[1].c_str());
                 if (n > 0 && n <= 6) teamSize[sideToPlayer[args[0] == "p1" ? 0 : 1]] = n;
+            }
+        } else if (msg.type == "faint") {
+            // Their next |switch| is a rule-forced replacement, not a decision.
+            if (!args.empty() && args[0].size() >= 2 && args[0][0] == 'p' &&
+                (args[0][1] == '1' || args[0][1] == '2')) {
+                awaitingReplacement[args[0][1] == '1' ? 0 : 1] = true;
             }
         } else if (msg.type == "win") {
             if (!args.empty()) {
@@ -173,17 +209,34 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
                 } else {
                     action = {{"kind", "switch"},
                               {"id", util::toId(speciesFromDetails(args[1]))}};
+                    if (awaitingReplacement[args[0][1] == '1' ? 0 : 1]) {
+                        action["forced"] = true;
+                    }
                 }
 
+                // Bench = the actor's own roster minus the active and the
+                // known-fainted. Revealed teammates carry their observed HP and
+                // status; ones the opponent has never seen have provably never
+                // been on the field, so full HP and no status is exact, not a
+                // default.
+                const int aSide = sideToPlayer[0] == a ? 0 : 1;
+                std::set<std::string> accounted;
                 json ourBench = json::array();
                 json ourBenchDetail = json::array();
                 for (const auto& mon : theirs.opponentTeam()) {
+                    accounted.insert(mon.species);
                     if (!mon.active && !mon.fainted) {
                         ourBench.push_back(mon.species);
                         ourBenchDetail.push_back({{"species", mon.species},
                                                   {"hpPct", mon.hpPercent()},
                                                   {"status", mon.status}});
                     }
+                }
+                for (const std::string& sp : roster[aSide]) {
+                    if (accounted.count(sp) != 0) continue;
+                    ourBench.push_back(sp);
+                    ourBenchDetail.push_back(
+                        {{"species", sp}, {"hpPct", 100}, {"status", ""}});
                 }
                 json oppRevealed = json::array();
                 json oppRevealedDetail = json::array();
@@ -227,6 +280,14 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
                 };
                 rows.push_back({a, std::move(row)});
             }
+        }
+
+        // Cleared AFTER the row is emitted, so the replacement switch itself is
+        // still flagged forced. |drag| and |replace| never satisfy a pending
+        // faint: only a real |switch| does.
+        if (msg.type == "switch" && !args.empty() && args[0].size() >= 2 &&
+            args[0][0] == 'p' && (args[0][1] == '1' || args[0][1] == '2')) {
+            awaitingReplacement[args[0][1] == '1' ? 0 : 1] = false;
         }
 
         state[0].observe(msg, userIds[0]);

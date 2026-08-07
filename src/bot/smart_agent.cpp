@@ -2164,15 +2164,18 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 ws.push_back(v.weight);
             }
         }
+        // Empty agg (no world completed a single sim — starved budget, or every
+        // root action filtered) leaves the band empty: the census branch would
+        // dereference a null pick and the sampling branch would read band[0]
+        // out of bounds. Degrade to the deterministic maximin instead, which
+        // always yields an action, rather than crashing mid-battle.
+        if (band.empty()) {
+            rootEval = search::evaluate(sim, dex_);
+            best = search::bestAction(sim, dex_, searchDepth_);
+        } else {
         // Fragile position (sweep census on their active > 80): an off-best
         // sample is a donated turn to a sweeper — collapse the band to the
         // top-weight row, no randomization.
-        // TODO(pickGuard): BOTH branches are unsafe on an empty agg: pick is
-        // dereferenced unguarded below (census>80 path), and the else branch's
-        // discrete_distribution over an empty range returns 0 -> band[0] is an
-        // out-of-bounds read. Guard the empty-agg precondition once, up front.
-        // Original note: pick is dereferenced unguarded below — an empty
-        // band (agg empty, e.g. zero completed sims) would leave it nullptr.
         const Agg* pick = nullptr;
         if (search::activeSweepCensus(sim, dex_) > 80.0) {
             for (const Agg* a : band) {
@@ -2200,6 +2203,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                                     : 0.5;
             best.bestMoveValue = rootEval + (mAvg - 0.5) * 400.0;
         }
+        }  // band non-empty
     }
     lastSearchValue_ = best.value;
     lastSearchDelta_ = best.value - rootEval;
