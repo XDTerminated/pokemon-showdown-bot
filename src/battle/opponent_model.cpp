@@ -5,7 +5,6 @@
 #include <unordered_map>
 #include <utility>
 
-#include "battle/randbats_items.h"
 #include "util/ids.h"
 
 namespace battle {
@@ -158,15 +157,13 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
         for (const auto& role : set->roles) {
             if (!roleCompatible(role, mon)) continue;
             for (const auto& m : role.moves) addUnique(predicted.possibleMoves, m);
-            // role.items alone is only the pool the generator falls back to;
-            // its getPriorityItem/getItem chain returns items that never appear
-            // there (Heavy-Duty Boots, Air Balloon, Assault Vest, Eviolite...).
-            // randbats::possibleItems replays that chain and already includes
-            // role.items. Measured: the later-revealed item was in this list
-            // 54.2% of the time before, against 98.2% for abilities.
-            for (const auto& i : randbats::possibleItems(util::toId(mon.species), role, dex)) {
-                addUnique(predicted.possibleItems, i);
-            }
+            // role.items is COMPLETE, despite looking like a mere fallback
+            // pool next to the generator's getItem/getPriorityItem chain: the
+            // item a mon is later revealed to hold is in this list 101/102 =
+            // 0.990 of the time. A port of that chain was written, wired in and
+            // then reverted — it raised coverage by exactly nothing and only
+            // widened the candidate set. See tools/sim_fidelity.cpp.
+            for (const auto& i : role.items) addUnique(predicted.possibleItems, util::toId(i));
             for (const auto& a : role.abilities) {
                 addUnique(predicted.possibleAbilities, util::toId(a));
             }

@@ -63,6 +63,7 @@ struct Sample {
     bool oracleItemTested = false, oracleItemInSet = false;
     bool oracleAbilTested = false, oracleAbilInSet = false;
     std::string missedItem, missedSpecies;
+    int missedRolesCompatible = 0, missedRolesTotal = 0;
     bool attackerItemKnown = false, attackerAbilityKnown = false;
     bool defenderItemKnown = false, defenderAbilityKnown = false;
     bool contained = false, containedOracle = false;
@@ -137,6 +138,35 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                 if (!mon.species.empty()) {
                     oracle[p][mon.species] = {mon.item, mon.ability};
                 }
+            }
+        }
+        // An item a mon was HANDED mid-battle is not the item the generator
+        // gave it, and scoring predictSet against one is scoring it for failing
+        // to predict the opponent's Trick. Every single reveal on the species
+        // that dominated the "missing item" list turned out to be a Trick -
+        // Soul Dew on a Mismagius, which is not a legal set at all. Drop any
+        // species whose item arrived by transfer.
+        for (const protocol::Message& m : protocol::parseFrame(log)) {
+            if (m.type != "-item" || m.args.empty()) continue;
+            bool transferred = false;
+            for (const auto& a : m.args) {
+                if (a.find("Trick") != std::string::npos ||
+                    a.find("Switcheroo") != std::string::npos ||
+                    a.find("Thief") != std::string::npos ||
+                    a.find("Covet") != std::string::npos ||
+                    a.find("Magician") != std::string::npos ||
+                    a.find("Pickpocket") != std::string::npos ||
+                    a.find("Bestow") != std::string::npos) {
+                    transferred = true;
+                    break;
+                }
+            }
+            if (!transferred) continue;
+            const int side = sideOf(m.args[0]);
+            if (side < 0) continue;
+            const int p = sideToPlayer[side];
+            for (const auto& mon : pre[1 - p].opponentTeam()) {
+                oracle[p].erase(mon.species);  // whole side: we cannot tell who swapped
             }
         }
     }
@@ -334,6 +364,23 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                                     if (!pending.s.oracleItemInSet) {
                                         pending.s.missedItem = oit->second.first;
                                         pending.s.missedSpecies = def->species;
+                                        // Was the truth unreachable because the
+                                        // rules are approximated, or because
+                                        // role filtering threw away the role
+                                        // that carries it (i.e. our set data
+                                        // disagrees with what was played)?
+                                        if (const data::RandbatsSet* rs =
+                                                dex.randbats(def->species)) {
+                                            pending.s.missedRolesTotal =
+                                                static_cast<int>(rs->roles.size());
+                                            pending.s.missedRolesCompatible =
+                                                static_cast<int>(pd.possibleTeraTypes.empty() &&
+                                                                         pd.possibleMoves.empty()
+                                                                     ? 0
+                                                                     : 1);
+                                            // possibleMoves is empty only when
+                                            // NO role survived the filter.
+                                        }
                                     }
                                 }
                                 if (def->ability.empty() && !oit->second.second.empty()) {
@@ -553,5 +600,14 @@ int main(int argc, char** argv) {
         }
         std::printf("    %-20s %4ld   e.g. %s\n", item.c_str(), n, eg.c_str());
     }
+    long noRole = 0, someRole = 0;
+    for (const auto& x : samples) {
+        if (x.missedItem.empty()) continue;
+        if (x.missedRolesCompatible == 0) ++noRole;
+        else ++someRole;
+    }
+    std::printf("  of those misses: %ld had NO compatible role left (our set data "
+                "disagrees with what was played), %ld had one (rule approximation)\n",
+                noRole, someRole);
     return 0;
 }

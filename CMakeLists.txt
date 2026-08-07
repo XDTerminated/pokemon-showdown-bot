@@ -14,7 +14,6 @@ add_executable(showdown-bot
     src/battle/battle_state.cpp
     src/battle/calc.cpp
     src/battle/opponent_model.cpp
-    src/battle/randbats_items.cpp
     src/battle/request.cpp
     src/bot/decision_log.cpp
     src/bot/effective_agent.cpp
@@ -120,7 +119,6 @@ add_executable(agent-test
     src/battle/battle_state.cpp
     src/battle/calc.cpp
     src/battle/opponent_model.cpp
-    src/battle/randbats_items.cpp
     src/data/dex.cpp
     src/protocol/message.cpp
 )
@@ -193,7 +191,6 @@ add_executable(sim-fidelity
     src/battle/battle_state.cpp
     src/battle/calc.cpp
     src/battle/opponent_model.cpp
-    src/battle/randbats_items.cpp
     src/data/dex.cpp
     src/protocol/message.cpp
 )
