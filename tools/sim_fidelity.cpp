@@ -62,6 +62,7 @@ struct Sample {
     int nPossItems = 0, nPossAbils = 0;
     bool oracleItemTested = false, oracleItemInSet = false;
     bool oracleAbilTested = false, oracleAbilInSet = false;
+    std::string missedItem, missedSpecies;
     bool attackerItemKnown = false, attackerAbilityKnown = false;
     bool defenderItemKnown = false, defenderAbilityKnown = false;
     bool contained = false, containedOracle = false;
@@ -330,6 +331,10 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                                                   pd.possibleItems.end(),
                                                   oit->second.first) !=
                                         pd.possibleItems.end();
+                                    if (!pending.s.oracleItemInSet) {
+                                        pending.s.missedItem = oit->second.first;
+                                        pending.s.missedSpecies = def->species;
+                                    }
                                 }
                                 if (def->ability.empty() && !oit->second.second.empty()) {
                                     pending.s.oracleAbilTested = true;
@@ -523,6 +528,30 @@ int main(int argc, char** argv) {
     if (abilTested > 0) {
         std::printf("  later-revealed ABILITY was in the candidate list: %ld/%ld = %.3f\n",
                     abilIn, abilTested, double(abilIn) / abilTested);
+    }
+    // What is still missing, so the next rules to port pick themselves.
+    std::vector<std::pair<std::string, long>> missed;
+    std::vector<std::pair<std::string, std::string>> examples;
+    for (const auto& x : samples) {
+        if (x.missedItem.empty()) continue;
+        auto it = std::find_if(missed.begin(), missed.end(),
+                               [&](const auto& p) { return p.first == x.missedItem; });
+        if (it == missed.end()) {
+            missed.push_back({x.missedItem, 0});
+            it = missed.end() - 1;
+            examples.push_back({x.missedItem, x.missedSpecies});
+        }
+        ++it->second;
+    }
+    std::sort(missed.begin(), missed.end(),
+              [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::printf("\n  items still OUTSIDE the candidate list:\n");
+    for (const auto& [item, n] : missed) {
+        std::string eg;
+        for (const auto& e : examples) {
+            if (e.first == item) { eg = e.second; break; }
+        }
+        std::printf("    %-20s %4ld   e.g. %s\n", item.c_str(), n, eg.c_str());
     }
     return 0;
 }
