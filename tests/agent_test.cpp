@@ -677,6 +677,50 @@ int main(int argc, char** argv) {
         CHECK(std::abs(sum / kWorlds) < 130);  // ~0, not the old −111/−168 bias
     }
 
+    // --- PP exhaustion is filtered at the SOURCE (predictSet/sampleMoveset),
+    // so every consumer — the heuristics (unbreakableWall, sweepPenalty, the
+    // tera gates) and both sim builders — sees it. The first cut filtered at 2
+    // of ~10 consumers, and a Skarmory out of Roost stayed "unbreakable". ---
+    {
+        battle::ObservedPokemon obs;
+        obs.species = "Skarmory";
+        obs.details = "Skarmory, L80";
+        obs.moves = {"roost", "bodypress"};
+        const data::MoveData* roost = dex.move("roost");
+        CHECK(roost != nullptr && roost->maxPp() > 0);
+        const int maxPp = roost->maxPp();
+
+        obs.moveUses = {maxPp - 1, 1};  // one click left
+        auto p = battle::predictSet(obs, dex);
+        CHECK(std::find(p.possibleMoves.begin(), p.possibleMoves.end(), "roost") !=
+              p.possibleMoves.end());
+
+        obs.moveUses = {maxPp, 1};  // exhausted
+        p = battle::predictSet(obs, dex);
+        CHECK(std::find(p.possibleMoves.begin(), p.possibleMoves.end(), "roost") ==
+              p.possibleMoves.end());
+        // Set membership is unchanged by exhaustion: only availability is.
+        CHECK(std::find(obs.moves.begin(), obs.moves.end(), "roost") != obs.moves.end());
+        // The sampled concrete set is filtered by the same source rule.
+        std::mt19937 rng(7);
+        for (int i = 0; i < 10; ++i) {
+            const auto ms = battle::sampleMoveset(obs, dex, rng);
+            CHECK(std::find(ms.begin(), ms.end(), "roost") == ms.end());
+            CHECK(!ms.empty());
+        }
+
+        // Never-empty fallback: an unknown species with every revealed move
+        // exhausted keeps its list — a mon out of everything Struggles, and an
+        // empty moveset reads as harmless downstream.
+        battle::ObservedPokemon ghost;
+        ghost.species = "NotARealSpecies";
+        ghost.details = "NotARealSpecies, L80";
+        ghost.moves = {"roost"};
+        ghost.moveUses = {maxPp};
+        const auto pg = battle::predictSet(ghost, dex);
+        CHECK(pg.possibleMoves == std::vector<std::string>{"roost"});
+    }
+
     // --- Finish rule for MOVES: opponent under 15% and a damaging move's
     // expected*accuracy covers its HP -> every zero-damage click is vetoed,
     // regardless of theyCanKOUs (audit: Toxic Spikes into a 12.9% Drifblim

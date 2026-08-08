@@ -143,6 +143,38 @@ constexpr const char* kAllTypes[] = {
     "Poison", "Ground", "Flying", "Psychic",  "Bug",    "Rock",   "Ghost",
     "Dragon", "Dark",  "Steel",   "Fairy"};
 
+// A revealed move whose self-initiated clicks (BattleState's moveUses ledger)
+// have reached randbats max PP (base * 8/5 — randbats hands out full PP Ups)
+// cannot be pressed again. std::min guard: test-built ObservedPokemon may
+// carry moves without a parallel ledger.
+bool ppExhausted(const ObservedPokemon& mon, const std::string& moveId,
+                 const data::Dex& dex) {
+    const size_t n = std::min(mon.moves.size(), mon.moveUses.size());
+    for (size_t i = 0; i < n; ++i) {
+        if (mon.moves[i] != moveId) continue;
+        const data::MoveData* md = dex.move(moveId);
+        return md != nullptr && md->maxPp() > 0 && mon.moveUses[i] >= md->maxPp();
+    }
+    return false;
+}
+
+// Filter applied ONCE, at the source both the search and every heuristic draw
+// from — NOT at individual consumers. The first cut bolted it onto two of the
+// ~ten consumers of possibleMoves, so unbreakableWall kept charging a
+// Skarmory for the Roost it could no longer click and the SimMon threat flags
+// disagreed with the moveset next to them. Never returns empty: a mon out of
+// everything Struggles, which the sim does not model, and an empty moveset
+// reads as harmless to the threat census, sweep penalty and gKO shortcut.
+void dropExhaustedMoves(std::vector<std::string>& moves, const ObservedPokemon& mon,
+                        const data::Dex& dex) {
+    std::vector<std::string> kept;
+    kept.reserve(moves.size());
+    for (const auto& m : moves) {
+        if (!ppExhausted(mon, m, dex)) kept.push_back(m);
+    }
+    if (!kept.empty() && kept.size() != moves.size()) moves = std::move(kept);
+}
+
 }  // namespace
 
 PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
@@ -225,6 +257,12 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
         predicted.possibleMoves = {mon.lastMove};
         predicted.guaranteedMoves = {mon.lastMove};
     }
+    // PP exhaustion, LAST so every consumer of possibleMoves sees it —
+    // heuristics (unbreakableWall, sweepPenalty, opponentThreat, pickSwitch,
+    // the tera gates) and the root SimState alike. guaranteedMoves is left
+    // alone: it encodes set MEMBERSHIP ("this move is in its four"), which
+    // exhaustion does not change.
+    dropExhaustedMoves(predicted.possibleMoves, mon, dex);
     return predicted;
 }
 
@@ -234,27 +272,34 @@ std::vector<std::string> sampleMoveset(const ObservedPokemon& mon, const data::D
 
     // Choice-locked: only the locked move matters until they switch out, and
     // everything revealed is what we know — no speculative fill.
-    if (!mon.lastMove.empty() &&
+    const bool choiceLocked =
+        !mon.lastMove.empty() &&
         (mon.item == "choiceband" || mon.item == "choicespecs" ||
-         mon.item == "choicescarf")) {
-        return moves;
-    }
-
-    const data::RandbatsSet* set = dex.randbats(mon.species);
-    std::vector<const data::RandbatsRole*> compatible;
-    if (set) {
-        for (const auto& role : set->roles) {
-            if (roleCompatible(role, mon)) compatible.push_back(&role);
+         mon.item == "choicescarf");
+    if (!choiceLocked) {
+        const data::RandbatsSet* set = dex.randbats(mon.species);
+        std::vector<const data::RandbatsRole*> compatible;
+        if (set) {
+            for (const auto& role : set->roles) {
+                if (roleCompatible(role, mon)) compatible.push_back(&role);
+            }
+        }
+        // Species unknown or every role filtered out: revealed moves only.
+        if (!compatible.empty()) {
+            const data::RandbatsRole& role =
+                *compatible[std::uniform_int_distribution<size_t>(
+                    0, compatible.size() - 1)(rng)];
+            // Role-forced-move rules apply to the draw; the tera type only
+            // constrains it once revealed (unrevealed tera is sampled
+            // separately per world).
+            moves = drawRoleMoves(role, std::move(moves), mon.teraType, {}, dex, rng);
         }
     }
-    // Species unknown or every role filtered out: revealed moves only.
-    if (compatible.empty()) return moves;
-
-    const data::RandbatsRole& role = *compatible[std::uniform_int_distribution<size_t>(
-        0, compatible.size() - 1)(rng)];
-    // Role-forced-move rules apply to the draw; the tera type only constrains
-    // it once revealed (unrevealed tera is sampled separately per world).
-    return drawRoleMoves(role, std::move(moves), mon.teraType, {}, dex, rng);
+    // Same single-source exhaustion filter as predictSet (see
+    // dropExhaustedMoves): a drawn set must not contain a move the ledger
+    // proves they can no longer click.
+    dropExhaustedMoves(moves, mon, dex);
+    return moves;
 }
 
 std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>& revealed,

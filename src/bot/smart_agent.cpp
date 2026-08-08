@@ -45,35 +45,6 @@ int turnsToKO(double hpPercent, double damagePerTurn) {
     return static_cast<int>(std::ceil(hpPercent / damagePerTurn));
 }
 
-// Drop revealed moves the opponent has already clicked its full PP away, so the
-// search stops insuring against a threat they can no longer press. Only
-// REVEALED moves carry a use count, so an unrevealed one is never dropped.
-// Never returns an empty list: a mon out of everything would Struggle, which
-// the sim does not model, and an empty moveset reads as "harmless" everywhere
-// downstream (threat census, sweep penalty, gKO). Rare by measurement - 0.10
-// exhausted moves per game, and mostly recovery (Roost/Recover/Rest), which is
-// exactly the read that flips a wall from unbreakable to grindable.
-std::vector<std::string> dropExhausted(const std::vector<std::string>& moves,
-                                       const battle::ObservedPokemon& obs,
-                                       const data::Dex& dex) {
-    std::vector<std::string> kept;
-    kept.reserve(moves.size());
-    for (const auto& mid : moves) {
-        bool exhausted = false;
-        const size_t n = std::min(obs.moves.size(), obs.moveUses.size());
-        for (size_t i = 0; i < n; ++i) {
-            if (obs.moves[i] != mid) continue;
-            const data::MoveData* md = dex.move(mid);
-            if (md != nullptr && md->maxPp() > 0 && obs.moveUses[i] >= md->maxPp()) {
-                exhausted = true;
-            }
-            break;
-        }
-        if (!exhausted) kept.push_back(mid);
-    }
-    return kept.empty() ? moves : kept;
-}
-
 double slotHpPercent(const battle::TeamSlot& slot) {
     return slot.maxHp() > 0 ? slot.currentHp() * 100.0 / slot.maxHp() : 100.0;
 }
@@ -944,6 +915,13 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
     for (size_t i = 0; i < world.them.mons.size() && i < state.opponentTeam().size();
          ++i) {
         const auto& obs = state.opponentTeam()[i];
+        // A transformed mon (Imposter Ditto) IS our copied mon: the root sim
+        // already carries the copied moveset, stats and item override.
+        // Resampling from its own randbats role here — Ditto's sole pool is
+        // {Transform} — replaced that override in EVERY searched world, so the
+        // whole search read a full-stats copy of our own sweeper as harmless
+        // and stayed in losing matchups. Leave the root override untouched.
+        if (!obs.transformedInto.empty()) continue;
         const battle::PredictedSet p = battle::predictSet(obs, dex_);
         auto& mon = world.them.mons[i];
         if (obs.item.empty() && !p.possibleItems.empty()) {
@@ -959,7 +937,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         // union built sets no real mon runs, and pinning the whole
         // pool of >4-move roles made every sampled world identical.
         const std::vector<std::string> moves = battle::sampleMoveset(obs, dex_, rng_);
-        if (!moves.empty()) mon.moves = dropExhausted(moves, obs, dex_);
+        if (!moves.empty()) mon.moves = moves;  // PP-filtered at the source
 
         // Opponent tera: model their un-spent tera in AT MOST one of
         // the K sampled worlds, on the active mon only, so their real
@@ -1953,7 +1931,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 }
             }
         }
-        m.moves = dropExhausted(p.possibleMoves, mon, dex_);
+        m.moves = p.possibleMoves;  // PP-filtered at the source (predictSet)
         // A transformed Ditto's real moves are OUR copied mon's moves, not
         // its predicted set ({transform}). Matched by species off our team.
         if (!mon.transformedInto.empty()) {
@@ -2012,17 +1990,31 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // decisions the profile stays at its -1 unknowns: too few observations.
     {
         const auto& log = state.oppActionLog();
-        const int decisions = static_cast<int>(log.size());
-        // Stay streak: trailing run of non-switch decisions. A switch record
-        // (voluntary OR post-faint) means their current active only just
-        // arrived, so the run restarts there. Unlike the rates below this is a
-        // POPULATION regularity, not an estimate of this opponent — it needs
-        // no minimum evidence and is set unconditionally.
+        // Decisions = records where someone CHOSE something. A called record
+        // (Sleep Talk callee, locked continuation, Struggle) is not one:
+        // counting them doubled the denominator on Rest-Talk turns and
+        // depressed pivotRate ~20% against such teams.
+        int decisions = 0;
+        for (const auto& rec : log) {
+            if (!rec.called) ++decisions;
+        }
+        // Stay streak: trailing run of non-switch records, counted as DISTINCT
+        // TURNS — a Rest-Talk turn emits two |move| lines but is one stay (the
+        // double-count marched a resting mon to the 0.31 deep-commit
+        // multiplier in half the real turns). Called records DO count here:
+        // a locked Outrage continuation is still a turn they held the field.
+        // A switch record (voluntary OR post-faint) restarts the run. Unlike
+        // the rates below this is a POPULATION regularity, not an estimate of
+        // this opponent — no minimum evidence needed.
         {
             int streak = 0;
+            int prevTurn = -1;
             for (auto it = log.rbegin(); it != log.rend(); ++it) {
                 if (it->isSwitch) break;
-                ++streak;
+                if (it->turn != prevTurn) {
+                    ++streak;
+                    prevTurn = it->turn;
+                }
             }
             sim.themStayStreak = streak;
         }
@@ -2030,6 +2022,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             int voluntarySwitches = 0, moveCount = 0, setupMoves = 0, statusMoves = 0;
             int threatDecisions = 0, threatPivots = 0;
             for (const auto& rec : log) {
+                if (rec.called) continue;  // stays, not decisions: rates skip them
                 // Conditional context: was THEIR active type-threatened by
                 // ours when they decided? Both species must have been known
                 // (post-faint replacements log no outgoing active). Same

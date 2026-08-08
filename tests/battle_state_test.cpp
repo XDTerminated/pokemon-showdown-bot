@@ -397,10 +397,13 @@ int main() {
         CHECK(log[7].theirActiveSpecies.empty());
     }
 
-    // --- Opponent PP: count self-initiated clicks per revealed move, so the
-    // search can stop insuring against a move they can no longer press.
-    // A [from]-tagged line spends no PP of the named move (Sleep Talk calls it,
-    // a locked Outrage continues it) and Struggle has none at all. ---
+    // --- Opponent PP + [from] source discrimination. Self-initiated clicks
+    // count PP; a move-sourced [from] line (Sleep Talk callee, locked Outrage)
+    // is a real reveal but spends no PP and is no fresh decision; an
+    // ability-sourced line (Magic Bounce reflecting OUR hazard, Dancer copying
+    // OUR move) is not their move at all and must touch nothing — one recorded
+    // bounce used to disqualify every randbats role for the rest of the game.
+    // Struggle is a stay, never a reveal. ---
     {
         const std::string script =
             "|player|p1|OurBot|1|\n"
@@ -417,24 +420,43 @@ int main() {
             "|turn|5\n"
             "|move|p2a: A|Outrage|p1a: Us|[from]lockedmove\n"  // continuation
             "|turn|6\n"
-            "|move|p2a: A|Struggle|p1a: Us\n";                 // never a real move
+            "|move|p2a: A|Struggle|p1a: Us\n"                  // never a real move
+            "|turn|7\n"
+            // Our Stealth Rock bounced back by their ability: NOT their move.
+            "|move|p2a: A|Stealth Rock|p1a: Us|[from] ability: Magic Bounce\n";
         battle::BattleState st;
         for (const auto& msg : protocol::parseFrame(script)) {
             st.observe(msg, "ourbot");
         }
         const battle::ObservedPokemon* a = st.opponentActive();
         CHECK(a != nullptr);
-        CHECK(a->moves.size() == a->moveUses.size());  // stay parallel
-        auto usesOf = [&](const std::string& id) {
-            for (size_t i = 0; i < a->moves.size(); ++i) {
-                if (a->moves[i] == id) return a->moveUses[i];
-            }
-            return -1;
-        };
-        CHECK(usesOf("roost") == 2);       // 3rd Roost was Sleep Talk's
-        CHECK(usesOf("bodypress") == 1);
-        CHECK(usesOf("outrage") == 0);     // revealed, but the click was locked
-        CHECK(usesOf("struggle") == -1);   // never recorded as a move at all
+        if (a != nullptr) {  // CHECK doesn't abort: guard the dereferences
+            CHECK(a->moves.size() == a->moveUses.size());  // stay parallel
+            auto usesOf = [&](const std::string& id) {
+                const size_t n = std::min(a->moves.size(), a->moveUses.size());
+                for (size_t i = 0; i < n; ++i) {
+                    if (a->moves[i] == id) return a->moveUses[i];
+                }
+                return -1;
+            };
+            CHECK(usesOf("roost") == 2);       // 3rd Roost was Sleep Talk's
+            CHECK(usesOf("bodypress") == 1);
+            CHECK(usesOf("outrage") == 0);     // revealed, but the click was locked
+            CHECK(usesOf("struggle") == -1);   // never recorded as a move at all
+            CHECK(usesOf("stealthrock") == -1);  // bounced: not revealed
+            CHECK(a->lastMove == "struggle");    // the bounce didn't touch it
+        }
+        // Decision log: 3 real decisions + 3 called stays (callee, locked
+        // continuation, Struggle); the ability-sourced bounce logs NOTHING.
+        const auto& log = st.oppActionLog();
+        CHECK(log.size() == 6);
+        int real = 0, called = 0;
+        for (const auto& rec : log) {
+            if (rec.called) ++called;
+            else ++real;
+        }
+        CHECK(real == 3);
+        CHECK(called == 3);
     }
 
     // --- typechange (Protean/Libero burn, Soak, ...): the live typing

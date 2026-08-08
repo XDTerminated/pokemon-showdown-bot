@@ -21,4 +21,18 @@ std::vector<Message> parseFrame(const std::string& payload);
 // Rejoin args with '|' — needed where a value itself contains pipes (e.g. challstr).
 std::string joinArgs(const std::vector<std::string>& args, size_t fromIndex = 0);
 
+// First arg at/after fromIndex carrying a "[from]" tag (what CAUSED this line:
+// an ability reflecting/copying a move, Sleep Talk calling one, a locked move
+// continuing), or nullptr. ONE definition shared by the live BattleState and
+// the offline tools (replay-extract, sim-fidelity): they compare live-derived
+// rates against replay-derived baselines, so "was this click forced" must not
+// be decided by separately maintained scans.
+inline const std::string* fromTag(const std::vector<std::string>& args,
+                                  size_t fromIndex = 0) {
+    for (size_t i = fromIndex; i < args.size(); ++i) {
+        if (args[i].find("[from]") != std::string::npos) return &args[i];
+    }
+    return nullptr;
+}
+
 }  // namespace protocol

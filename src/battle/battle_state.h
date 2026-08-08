@@ -83,6 +83,11 @@ struct OppActionRecord {
     // these ("do THEY stay when type-threatened?").
     std::string ourActiveSpecies;
     std::string theirActiveSpecies;
+    // Not a decision: a Sleep Talk callee, a locked Outrage continuation, or a
+    // Struggle — the mon stayed on the field (the stay-streak counts it) but
+    // nobody CHOSE anything (the tendency rates must skip it; Rest-Talk was
+    // doubling their decision denominator and halving pivotRate).
+    bool called = false;
 };
 
 // Per-side field conditions that affect damage/switching.

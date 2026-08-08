@@ -101,10 +101,7 @@ int sideOf(const std::string& ident) {
 }
 
 bool hasFromTag(const std::vector<std::string>& args) {
-    for (const auto& a : args) {
-        if (a.find("[from]") != std::string::npos) return true;
-    }
-    return false;
+    return protocol::fromTag(args) != nullptr;  // shared definition, message.h
 }
 
 void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>& out,

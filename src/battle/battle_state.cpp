@@ -322,40 +322,45 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             mon->species = speciesFromDetails(args[1]);
         }
     } else if (msg.type == "move") {
-        // |move|p2a: Nick|Knock Off|p1a: Us
+        // |move|p2a: Nick|Knock Off|p1a: Us[|[from] ...]
         ObservedPokemon* mon = findOpponent(args[0]);
         lastMoveWasOurs_ = false;  // their click is now the most recent action
         if (mon && args.size() > 1) {
             const std::string moveId = util::toId(args[1]);
-            oppActions_.push_back({turn_, /*isSwitch=*/false, moveId, false,
-                                   ourActiveSpecies_, mon->species});
-            mon->lastMove = moveId;
-            // Struggle is never one of their four moves. Recording it would put
-            // a move in NO randbats role's pool into the revealed set, and
-            // roleCompatible filters roles against exactly that — a single
-            // Struggle could disqualify every role and collapse predictSet to
-            // revealed-info-only.
-            if (moveId != "struggle") {
-                // A [from]-tagged click spends no PP of the move it names:
-                // Sleep Talk calls it, a locked Outrage/Petal Dance continues
-                // it, Magic Bounce reflects it. Only a self-initiated click
-                // costs PP.
-                bool called = false;
-                for (size_t i = 2; i < args.size() && !called; ++i) {
-                    if (args[i].find("[from]") != std::string::npos) called = true;
+            // Classify the line once by its [from] tag (protocol::fromTag —
+            // the same definition the offline tools use):
+            //   - ability-sourced ("[from] ability: Magic Bounce" reflecting
+            //     OUR hazard, Dancer copying OUR move): not their move AT ALL.
+            //     Recording it poisoned the revealed set — no Hatterene role
+            //     pool carries stealthrock, so one bounce disqualified every
+            //     role and collapsed predictSet to revealed-info-only for the
+            //     rest of the game. It must touch nothing, lastMove included
+            //     (a Choice mon is not "locked into" a bounced move).
+            //   - move-sourced ("[from]Sleep Talk", "[from]lockedmove"): their
+            //     real move — a legitimate reveal — but not a fresh decision
+            //     and not a PP spend of the named move.
+            //   - Struggle: never one of their four moves; a stay, not a
+            //     reveal.
+            const std::string* from = protocol::fromTag(args, 2);
+            const bool fromAbility =
+                from != nullptr && from->find("ability:") != std::string::npos;
+            const bool isStruggle = moveId == "struggle";
+            if (!fromAbility) {
+                oppActions_.push_back({turn_, /*isSwitch=*/false, moveId, false,
+                                       ourActiveSpecies_, mon->species,
+                                       /*called=*/from != nullptr || isStruggle});
+                mon->lastMove = moveId;
+                if (!isStruggle) {
+                    size_t idx = mon->moves.size();
+                    for (size_t i = 0; i < mon->moves.size(); ++i) {
+                        if (mon->moves[i] == moveId) { idx = i; break; }
+                    }
+                    if (idx == mon->moves.size()) {
+                        mon->moves.push_back(moveId);
+                        mon->moveUses.push_back(0);
+                    }
+                    if (from == nullptr) ++mon->moveUses[idx];
                 }
-                size_t idx = mon->moves.size();
-                for (size_t i = 0; i < mon->moves.size(); ++i) {
-                    if (mon->moves[i] == moveId) { idx = i; break; }
-                }
-                if (idx == mon->moves.size()) {
-                    mon->moves.push_back(moveId);
-                    mon->moveUses.push_back(0);
-                }
-                if (mon->moveUses.size() < mon->moves.size()) {
-                    mon->moveUses.resize(mon->moves.size(), 0);
-                }
-                if (!called && idx < mon->moveUses.size()) ++mon->moveUses[idx];
             }
         }
     } else if (msg.type == "-immune") {

@@ -200,12 +200,8 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
                 json action;
                 if (msg.type == "move") {
                     action = {{"kind", "move"}, {"id", util::toId(args[1])}};
-                    for (size_t i = 2; i < args.size(); ++i) {
-                        if (args[i].find("[from]") != std::string::npos) {
-                            action["forced"] = true;
-                            break;
-                        }
-                    }
+                    // Same forced-click definition the live BattleState uses.
+                    if (protocol::fromTag(args, 2) != nullptr) action["forced"] = true;
                 } else {
                     action = {{"kind", "switch"},
                               {"id", util::toId(speciesFromDetails(args[1]))}};
