@@ -6,6 +6,7 @@
 #include <map>
 
 #include "bot/endgame.h"
+#include "bot/leaf_eval.h"
 #include "bot/mcts.h"
 #include "bot/policy_prior.h"
 #include "bot/search.h"
@@ -2177,7 +2178,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         double rootEvalSum = 0;
         for (int w = 0; w < sampleWorlds_; ++w) {
             const search::SimState world = sampleWorld(sim, state, w);
-            rootEvalSum += search::evaluate(world, dex_);
+            // MUST match the evaluator runSearch centers its sigmoid on: the
+            // avg below is sigmoid-of-(leaf - THAT root), so mapping it back
+            // through a rootEval from a DIFFERENT evaluator mis-centers every
+            // downstream eval-unit consumer (pwin, tera gates, anti-churn) by
+            // the two evaluators' disagreement — the fix10 scale-mixing, one
+            // call site over from where the leafEval helper guards it.
+            rootEvalSum += world.leafNet ? leafeval::leafNetValue(world, dex_)
+                                         : search::evaluate(world, dex_);
             for (const auto& e : mcts::runSearch(world, dex_, budget)) {
                 const std::string key =
                     e.action.kind == search::Action::Switch
