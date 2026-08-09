@@ -18,6 +18,7 @@ add_executable(showdown-bot
     src/bot/decision_log.cpp
     src/bot/effective_agent.cpp
     src/bot/endgame.cpp
+    src/bot/leaf_eval.cpp
     src/bot/mcts.cpp
     src/bot/policy_prior.cpp
     src/bot/random_agent.cpp
@@ -112,6 +113,7 @@ add_executable(agent-test
     tests/agent_test.cpp
     src/bot/decision_log.cpp
     src/bot/endgame.cpp
+    src/bot/leaf_eval.cpp
     src/bot/mcts.cpp
     src/bot/policy_prior.cpp
     src/bot/search.cpp
@@ -144,6 +146,7 @@ add_test(NAME send-queue-test COMMAND send-queue-test)
 
 add_executable(mcts-test
     tests/mcts_test.cpp
+    src/bot/leaf_eval.cpp
     src/bot/mcts.cpp
     src/bot/policy_prior.cpp
     src/bot/search.cpp

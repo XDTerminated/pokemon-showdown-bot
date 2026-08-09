@@ -29,6 +29,7 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
       searchDepth_(cfg.search_depth),
       searchTimeMs_(cfg.search_time_ms),
       sampleWorlds_(cfg.sample_worlds),
+      leafNet_(cfg.leaf_net),
       acceptFrom_([&cfg] {
           std::vector<std::string> ids;
           for (const auto& u : cfg.accept_from) ids.push_back(net::toUserId(u));
@@ -64,7 +65,7 @@ std::shared_ptr<bot::SmartAgent> BattleManager::agentFor(const std::string& room
         it = smartAgents_
                  .emplace(room, std::make_shared<bot::SmartAgent>(
                                     dex_, searchDepth_, agentName_ == "mcts",
-                                    searchTimeMs_, sampleWorlds_))
+                                    searchTimeMs_, sampleWorlds_, leafNet_))
                  .first;
     }
     return it->second;

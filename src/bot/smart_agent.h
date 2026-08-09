@@ -28,7 +28,7 @@ public:
     // useMcts: decide via MCTS over sampled opponent worlds (round-1 engine);
     // otherwise depth-limited maximin.
     SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts = false,
-               int searchTimeMs = 2500, int sampleWorlds = 4);
+               int searchTimeMs = 2500, int sampleWorlds = 4, bool leafNet = false);
 
     // Same contract as the other agents: "/choose" payload, "" for wait.
     std::string choose(const battle::Request& req, const battle::BattleState& state);
@@ -236,6 +236,7 @@ private:
     bool useMcts_;
     int searchTimeMs_;
     int sampleWorlds_;
+    bool leafNet_;  // distilled leaf-eval net at MCTS leaves (config leaf_net)
     int turnsSinceSwitch_ = 99;
     std::string lastDecision_;
     double lastSearchValue_ = 0;

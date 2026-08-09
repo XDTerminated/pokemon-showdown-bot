@@ -46,6 +46,7 @@ Config Config::load(const std::string& path) {
     cfg.concurrent_battles = j.value("concurrent_battles", 1);
     cfg.ladder = j.value("ladder", true);
     cfg.set_timer = j.value("set_timer", true);
+    cfg.leaf_net = j.value("leaf_net", false);
     cfg.log_protocol = j.value("log_protocol", false);
     cfg.insecure_tls = j.value("insecure_tls", false);
     cfg.local = j.value("local", false);

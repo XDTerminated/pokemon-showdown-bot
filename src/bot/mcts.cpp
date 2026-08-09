@@ -1,5 +1,6 @@
 #include "bot/mcts.h"
 
+#include "bot/leaf_eval.h"
 #include "bot/policy_prior.h"
 
 #include <chrono>
@@ -21,6 +22,14 @@ using search::SimState;
 // ~200 eval points ~ certain win (poke-engine mcts.rs).
 double sigmoid(double x) {
     return 1.0 / (1.0 + std::exp(-0.0125 * x));
+}
+
+// Leaf value in eval units: the distilled net correction when the root opted
+// in (SimState::leafNet), the raw hand-crafted eval otherwise. Root and leaves
+// MUST use the same one — the sigmoid squashes their DIFFERENCE, and mixing
+// scales here is precisely the fix10 failure mode.
+double leafEval(const SimState& s, const data::Dex& dex) {
+    return s.leafNet ? leafeval::leafNetValue(s, dex) : search::evaluate(s, dex);
 }
 
 struct SideStats {
@@ -122,7 +131,7 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootE
     // Terminal or depth cap.
     if (!sideAlive(s.us)) return 0.0;
     if (!sideAlive(s.them) && s.them.hiddenCount == 0) return 1.0;
-    if (depthLeft <= 0) return sigmoid(search::evaluate(s, dex) - rootEval);
+    if (depthLeft <= 0) return sigmoid(leafEval(s, dex) - rootEval);
 
     if (node.us.actions.empty()) initNode(node, s, dex);
 
@@ -141,7 +150,7 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootE
         value = !sideAlive(next.us) ? 0.0
                 : (!sideAlive(next.them) && next.them.hiddenCount == 0)
                     ? 1.0
-                    : sigmoid(search::evaluate(next, dex) - rootEval);
+                    : sigmoid(leafEval(next, dex) - rootEval);
         node.children.emplace(key, std::make_unique<Node>());
     } else {
         // Descend into the child with THIS visit's sampled state (iterate's
@@ -169,7 +178,7 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
     const uint64_t calcHits0 = battle::calc::estimateDamageMemoHits();
     Node rootNode;
     initNode(rootNode, root, dex);
-    const double rootEval = search::evaluate(root, dex);
+    const double rootEval = leafEval(root, dex);
 
     const auto start = std::chrono::steady_clock::now();
     int iterations = 0;

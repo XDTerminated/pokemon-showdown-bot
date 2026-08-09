@@ -97,13 +97,14 @@ bool abilityBlocksStatus(const std::string& ability, const std::string& status) 
 }  // namespace
 
 SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts,
-                       int searchTimeMs, int sampleWorlds)
+                       int searchTimeMs, int sampleWorlds, bool leafNet)
     : dex_(dex),
       rng_(std::random_device{}()),
       searchDepth_(searchDepth),
       useMcts_(useMcts),
       searchTimeMs_(searchTimeMs),
-      sampleWorlds_(std::max(1, sampleWorlds)) {}
+      sampleWorlds_(std::max(1, sampleWorlds)),
+      leafNet_(leafNet) {}
 
 Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot,
                                    const battle::BattleState& state, bool active) const {
@@ -1981,6 +1982,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     }
     sim.them.active = oppIdx;
     sim.them.hiddenCount = static_cast<int>(6 - state.opponentTeam().size());
+    // Frozen root-information features for the leaf net: sampled worlds
+    // materialize hidden mons (hiddenCount drops to 0 there), but the net was
+    // trained on root-observed rows where `hidden` measured what we did NOT
+    // know. leafNet itself gates the net at MCTS leaves (config leaf_net).
+    sim.rootHidden = sim.them.hiddenCount;
+    sim.leafNet = leafNet_;
 
     // Live opponent profile: their logged decisions -> tendency rates the
     // policy prior reweights toward (how THIS opponent actually plays, not
