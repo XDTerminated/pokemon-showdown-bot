@@ -45,6 +45,7 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
     for (int i = 0; i < workers; ++i) {
         workers_.emplace_back([this] { workerLoop(); });
     }
+    retryThread_ = std::thread([this] { searchRetryLoop(); });
 }
 
 BattleManager::~BattleManager() {
@@ -53,7 +54,28 @@ BattleManager::~BattleManager() {
         stopping_ = true;
     }
     choiceCv_.notify_all();
+    retryCv_.notify_all();
     for (auto& t : workers_) t.join();
+    if (retryThread_.joinable()) retryThread_.join();
+}
+
+void BattleManager::searchRetryLoop() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    while (!stopping_) {
+        retryCv_.wait(lock, [this] { return stopping_ || searchRetryArmed_; });
+        if (stopping_) return;
+        // Sleep out the backoff; a stop or a re-arm (later popup) re-evaluates.
+        if (retryCv_.wait_until(lock, searchRetryAt_,
+                                [this] { return stopping_; })) {
+            return;
+        }
+        searchRetryArmed_ = false;
+        if (pendingSearch_) {
+            std::cout << "[battle] Search looked dropped (rate limit?); retrying...\n";
+            pendingSearch_ = false;
+            queueNext();
+        }
+    }
 }
 
 // Per-room agents: SmartAgent keeps per-battle state (turnsSinceSwitch_,
@@ -80,6 +102,7 @@ void BattleManager::onLoggedIn() {
         std::cout << "[battle] Searching for a " << format_ << " battle...\n";
         client_.sendGlobal("/search " + format_);
         pendingSearch_ = true;
+        lastSearchSent_ = std::chrono::steady_clock::now();
     } else {
         std::cout << "[battle] Waiting for incoming challenges (" << format_ << ")\n";
     }
@@ -99,6 +122,24 @@ void BattleManager::handleMessage(const protocol::Message& msg) {
         if (pendingSearch_ && !searching) {
             pendingSearch_ = false;
             queueNext();
+        }
+    } else if (msg.type == "popup" ||
+               (msg.type == "pm" && msg.args.size() > 2 &&
+                msg.args[2].rfind("/error", 0) == 0)) {
+        // Server-side rejections (per-IP battle rate limit above all) arrive
+        // as popups/error-PMs and send NO updatesearch — the guard above never
+        // fires and pendingSearch_ strands true forever. Arm the backoff
+        // retry; if an updatesearch DOES clear the flag first, the retry
+        // no-ops. 65s keeps attempts ~3 per 3-minute quota window.
+        // "already searching" is the one popup that PROVES the search is
+        // alive — arming on it would turn a harmless duplicate /search into a
+        // 65s-period spam loop.
+        const std::string text = protocol::joinArgs(msg.args);
+        if (pendingSearch_ && ladder_ &&
+            text.find("already searching") == std::string::npos) {
+            searchRetryAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(65);
+            searchRetryArmed_ = true;
+            retryCv_.notify_all();
         }
     } else if (msg.type == "raw" &&
                msg.raw.find("message-throttle-notice") != std::string::npos) {
@@ -522,7 +563,19 @@ void BattleManager::queueNext() {
     } else if (ladder_) {
         // Keep `concurrent_` games in flight. Showdown allows only one
         // outstanding ladder search, so wait until |init| consumes it.
-        if (pendingSearch_ || live_.load() >= concurrent_ ||
+        if (pendingSearch_) {
+            // Staleness net for a search dropped with no popup at all: a real
+            // queue wait rarely reaches 3 minutes, and the worst case of a
+            // false positive is one duplicate /search ("already searching" —
+            // filtered from the retry armer).
+            if (std::chrono::steady_clock::now() - lastSearchSent_ <
+                std::chrono::seconds(180)) {
+                return;
+            }
+            std::cout << "[battle] Pending search stale (3 min); re-searching...\n";
+            pendingSearch_ = false;
+        }
+        if (live_.load() >= concurrent_ ||
             finished_.load() + live_.load() >= maxBattles_) {
             return;
         }
@@ -530,6 +583,7 @@ void BattleManager::queueNext() {
                   << " live)\n";
         client_.sendGlobal("/search " + format_);
         pendingSearch_ = true;
+        lastSearchSent_ = std::chrono::steady_clock::now();
     }
     // accept-only mode: just go idle and wait for the next challenge
 }

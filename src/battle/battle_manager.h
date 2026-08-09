@@ -122,6 +122,24 @@ private:
     bool stopping_ = false;
     std::vector<std::thread> workers_;
 
+    // Search-retry: a /search the server rejects with a POPUP (per-IP rate
+    // limit: "limited to 12 battles every 3 minutes") sends NO updatesearch,
+    // so pendingSearch_ strands true and the refill loop deadlocks the moment
+    // no games are live — a two-account paired run starved one bot for hours
+    // this way. A popup while a search is pending arms this timer; the retry
+    // thread clears the stuck flag after the backoff and re-queues. The 65s
+    // backoff keeps retries ~3 per quota window, never a hot loop (spamming
+    // /search into a rate limit risks the IP).
+    void searchRetryLoop();
+    std::condition_variable retryCv_;
+    std::chrono::steady_clock::time_point searchRetryAt_{};
+    // When the last /search actually went out — queueNext treats a pending
+    // search older than 3 minutes as silently dropped (no popup, no
+    // updatesearch) and re-issues.
+    std::chrono::steady_clock::time_point lastSearchSent_{};
+    bool searchRetryArmed_ = false;
+    std::thread retryThread_;
+
     net::ShowdownClient& client_;
     std::string userId_;
     std::string format_;
