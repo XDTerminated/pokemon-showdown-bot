@@ -1583,6 +1583,80 @@ int main(int argc, char** argv) {
         CHECK(!endgameTurnChanceFree(t, eq, teraRoost, dex));
     }
 
+    // --- STOCHASTIC 1v1 solver: chance enumerated, not refused. The values
+    // are honest win probabilities; the chance-free solver's whole failure
+    // class ("a line we win 80% of the time reads as a forced loss") must
+    // come out as the actual 0.8 / 0.2 here. ---
+    {
+        // (a) Pure accuracy race, exact arithmetic. THEY are faster (Garchomp
+        // 209 spe vs Heatran 169) holding an 80%-accurate lethal Stone Edge;
+        // WE are slower with a 100%-accurate lethal Earth Power. Our only
+        // winning line is their miss: P(win) = 0.20 exactly.
+        SimState s;
+        SimMon usm = makeMon(dex, "Heatran", 80, {"earthpower"});
+        usm.c.hpPercent = 5;
+        s.us.mons.push_back(usm);
+        SimMon foe = makeMon(dex, "Garchomp", 80, {"stoneedge"});
+        foe.c.hpPercent = 5;
+        s.them.mons.push_back(foe);
+        const EndgameResult r = endgameSolve1v1(s, dex, 8);
+        CHECK(r.solved);
+        CHECK(r.best.kind == Action::Move && r.best.moveId == "earthpower");
+        CHECK(std::abs(r.bestValue - 0.20) < 0.03);
+
+        // (b) Mirrored favourite: WE are the faster 80%-accurate side.
+        SimState m;
+        SimMon fast = makeMon(dex, "Garchomp", 80, {"stoneedge"});
+        fast.c.hpPercent = 5;
+        m.us.mons.push_back(fast);
+        SimMon slow = makeMon(dex, "Heatran", 80, {"earthpower"});
+        slow.c.hpPercent = 5;
+        m.them.mons.push_back(slow);
+        const EndgameResult rm = endgameSolve1v1(m, dex, 8);
+        CHECK(rm.solved);
+        // First turn: hit 0.8 -> win. Miss 0.2 -> they KO us back (their EP is
+        // guaranteed). 0.80 exactly.
+        CHECK(std::abs(rm.bestValue - 0.80) < 0.03);
+    }
+    {
+        // (c) Heal standoff: two full-HP Recover walls with nothing else. The
+        // useless-move filter drops Recover at full HP, both sides no-op, the
+        // position repeats -> the cycle values 0.5, not a stack overflow.
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"recover"}));
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"recover"}));
+        const EndgameResult r = endgameSolve1v1(s, dex, 12);
+        CHECK(r.solved);
+        CHECK(std::abs(r.bestValue - 0.5) < 0.02);
+    }
+    {
+        // (d) Deterministic corner agrees with the chance-free solver: a
+        // faster guaranteed 4x KO is 1.0 no matter what their 75%-accurate
+        // Magma Storm might have rolled.
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));
+        const EndgameResult r = endgameSolve1v1(s, dex, 8);
+        CHECK(r.solved);
+        CHECK(r.best.kind == Action::Move && r.best.moveId == "earthquake");
+        CHECK(r.bestValue > 0.99);
+    }
+    {
+        // (e) A straddled roll against a healer yields a genuine probability,
+        // not a hard 0/1 and not a refusal.
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimMon tank = makeMon(dex, "Heatran", 80, {"roost"});
+        tank.c.stats.hp *= 6;
+        s.them.mons.push_back(tank);
+        const battle::calc::DamageEstimate est = battle::calc::estimateDamage(
+            s.us.mons[0].c, s.them.mons[0].c, *dex.move("earthquake"), dex);
+        s.them.mons[0].c.hpPercent = static_cast<int>(est.minPercent) + 1;
+        const EndgameResult r = endgameSolve1v1(s, dex, 10);
+        CHECK(r.solved);
+        CHECK(r.bestValue > 0.02 && r.bestValue < 0.98);
+    }
+
     // --- Endgame wall clock: the node count is not a time unit. A node now
     // costs a doubled chance-free check and a full-identity memo probe, and a
     // sheet that declines to preempt still pays for a full MCTS afterwards, so

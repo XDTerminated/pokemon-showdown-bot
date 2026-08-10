@@ -201,6 +201,26 @@ double activeSweepCensus(const SimState& s, const data::Dex& dex);
 SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
                       const data::Dex& dex, std::mt19937* rng = nullptr);
 
+// One click's PRE-DECIDED dice, for the stochastic 1v1 endgame solver: the
+// solver enumerates act-chance, accuracy and KO-straddle branches itself with
+// exact probabilities, so the turn must execute a chosen branch instead of
+// smearing (EV mode) or rolling (sampled mode).
+struct ForcedClick {
+    bool acts = true;        // false: the click does not happen at all
+                             // (full-para / sleep / freeze / miss branch)
+    int damagePercent = -1;  // >= 0: a damaging move deals exactly this much
+                             // (the solver passes the branch's conditional
+                             // damage; -1 keeps the EV path)
+};
+
+// simulateTurn with both clicks' dice pre-decided. Chance dimensions the
+// solver does NOT enumerate (secondaries, confusion self-hits, Protect odds)
+// stay EV-smeared. themFirstOnTie flips the deterministic speed-tie order so
+// the solver can branch the tie itself.
+SimState simulateTurnForced(const SimState& s, const Action& ours, const Action& theirs,
+                            const ForcedClick& oursF, const ForcedClick& theirsF,
+                            const data::Dex& dex, bool themFirstOnTie = false);
+
 // The part of a turn that resolves BEFORE any move does: both sides' switches
 // (entry hazards, ability/item entry effects, the volatile/boost reset) and
 // both terastallizations. simulateTurn opens with exactly this. Exposed

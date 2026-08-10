@@ -2098,7 +2098,61 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         for (const auto& mon : state.opponentTeam()) {
             if (!mon.fainted) ++oppAliveCount;
         }
-        if (ourAliveCount <= 2 && oppAliveCount <= 2 && sim.them.hiddenCount == 0) {
+        // TRUE 1v1, everything revealed: the stochastic solver owns this
+        // outright. Its values are honest win probabilities (chance is
+        // enumerated, not refused), so unlike the chance-free sheet below it
+        // may act on a LOSING sheet too — the maximin row is the best
+        // available gamble, and falling back to MCTS sampling noise from an
+        // exactly-solved position can only be worse. Measured motivation:
+        // 13.2% of games end 1v1 and the bot won 35.8% of them (S33-S36).
+        if (ourAliveCount == 1 && oppAliveCount == 1 && sim.them.hiddenCount == 0) {
+            struct EgAgg {
+                double sum = 0;
+                search::Action action;
+            };
+            std::map<std::string, EgAgg> agg;
+            double rootEvalSum = 0;
+            int solvedWorlds = 0;
+            const int worlds = std::min(sampleWorlds_, 4);
+            const int egBudgetMs = std::max(150, searchTimeMs_ / 3 / worlds);
+            for (int w = 0; w < worlds; ++w) {
+                const search::SimState world = sampleWorld(sim, state, w);
+                const search::EndgameResult res =
+                    search::endgameSolve1v1(world, dex_, /*maxDepth=*/24, egBudgetMs);
+                if (!res.solved) continue;
+                ++solvedWorlds;
+                rootEvalSum += search::evaluate(world, dex_);
+                for (const auto& e : res.entries) {
+                    const std::string key =
+                        e.action.kind == search::Action::Switch
+                            ? "s" + std::to_string(e.action.switchTo)
+                            : "m" + e.action.moveId + (e.action.tera ? "T" : "");
+                    auto& slot = agg[key];
+                    slot.sum += e.value;
+                    slot.action = e.action;
+                }
+            }
+            if (solvedWorlds > 0 && !agg.empty()) {
+                rootEval = rootEvalSum / solvedWorlds;
+                std::vector<std::pair<search::Action, double>> rows;
+                rows.reserve(agg.size());
+                for (const auto& [k, v] : agg) rows.push_back({v.action, v.sum});
+                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false);
+                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true);
+                if (pick >= 0) {
+                    best.action = rows[pick].first;
+                    best.value =
+                        rootEval + (rows[pick].second / solvedWorlds - 0.5) * 400.0;
+                    if (movePick >= 0) {
+                        best.hasBestMove = true;
+                        best.bestMove = rows[movePick].first;
+                        best.bestMoveValue =
+                            rootEval + (rows[movePick].second / solvedWorlds - 0.5) * 400.0;
+                    }
+                    endgameDecided = true;
+                }
+            }
+        } else if (ourAliveCount <= 2 && oppAliveCount <= 2 && sim.them.hiddenCount == 0) {
             struct EgAgg {
                 double sum = 0;
                 search::Action action;

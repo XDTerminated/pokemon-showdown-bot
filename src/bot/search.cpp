@@ -166,10 +166,16 @@ bool contains(const std::vector<std::string>& list, const std::string& v) {
 // (1.0 fresh, 1/3 consecutive) — damage is EV-scaled, target effects gated.
 // rng: non-null switches chance events from EV-smearing to sampling (see the
 // simulateTurn contract in search.h).
+// forcedDamagePercent >= 0: the stochastic 1v1 solver has already decided this
+// click's dice — deal exactly that much, skipping the accuracy/act-chance/
+// confusion/Protect EV scaling (the solver enumerates those as branches).
+// forceAct: bypass the act-chance machinery entirely (the solver's "acts"
+// branch of a statused attacker).
 bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
                const std::string& weather, const std::string& terrain, const data::Dex& dex,
                bool defenderSwitchedIn = false, double defenderProtectChance = 0.0,
-               std::mt19937* rng = nullptr) {
+               std::mt19937* rng = nullptr, int forcedDamagePercent = -1,
+               bool forceAct = false) {
     SimMon& attacker = atkSide.mons[atkSide.active];
     SimMon& defender = defSide.mons[defSide.active];
     const data::MoveData* move = dex.move(moveId);
@@ -204,6 +210,7 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     } else if (attacker.c.status == "par") {
         actChance = 0.75;
     }
+    if (forceAct) actChance = 1.0;  // the solver already took the acts branch
     // Sampled mode: the status either eats the whole turn or it doesn't —
     // no phantom fractional turns.
     if (rng && actChance < 1.0) {
@@ -375,7 +382,11 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     // EV mode keeps it true and smears the probabilities into `dealt` instead.
     bool hit = true;
     double dealt;
-    if (rng) {
+    if (forcedDamagePercent >= 0) {
+        // The 1v1 solver decided this branch's dice: exact damage, no
+        // accuracy/act/confusion/Protect scaling (those are its branches).
+        dealt = forcedDamagePercent;
+    } else if (rng) {
         hit = chance(acc);
         if (hit && defenderProtectChance > 0 && chance(defenderProtectChance)) hit = false;
         dealt = hit ? std::uniform_real_distribution<double>(est.minPercent,
@@ -1473,6 +1484,74 @@ SimState simulateTurn(const SimState& s, const Action& ours, const Action& their
     // Their stay streak, settled AFTER replaceFainted so a post-faint
     // replacement counts as a fresh mon: any change of their active — chosen
     // switch, drag, or replacement — restarts the count at 0.
+    next.themStayStreak =
+        (theirs.kind == Action::Switch || next.them.active != s.them.active)
+            ? 0
+            : s.themStayStreak + 1;
+    return next;
+}
+
+SimState simulateTurnForced(const SimState& s, const Action& ours, const Action& theirs,
+                            const ForcedClick& oursF, const ForcedClick& theirsF,
+                            const data::Dex& dex, bool themFirstOnTie) {
+    // Mirrors simulateTurn's sequencing exactly (prelude -> ordered clicks ->
+    // end-of-turn -> replacements); differences are confined to the dice:
+    // a side whose ForcedClick says acts=false simply never moves, and a
+    // forced damagePercent flows into applyMove unscaled.
+    SimState next = applyTurnPrelude(s, ours, theirs, dex);
+    next.turn = s.turn + 1;
+
+    struct Turn {
+        bool us;
+        const Action* action;
+        const ForcedClick* forced;
+        double priority;
+        double speed;
+    };
+    const double ourSpe = battle::calc::effectiveSpeed(next.us.mons[next.us.active].c,
+                                                       next.us.cond.tailwind, next.weather);
+    const double theirSpe = battle::calc::effectiveSpeed(
+        next.them.mons[next.them.active].c, next.them.cond.tailwind, next.weather);
+    std::vector<Turn> order{
+        {true, &ours, &oursF, actionPriority(next.us, ours, dex), ourSpe},
+        {false, &theirs, &theirsF, actionPriority(next.them, theirs, dex), theirSpe}};
+    // The solver branches speed ties itself; stable_sort's insertion order is
+    // the deterministic us-first arm, this swap is the them-first arm.
+    if (themFirstOnTie) std::swap(order[0], order[1]);
+    std::stable_sort(order.begin(), order.end(), [](const Turn& a, const Turn& b) {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        return a.speed > b.speed;
+    });
+
+    const auto protectChanceOf = [](const SimSide& side, const Action& a) {
+        if (a.kind != Action::Move || a.moveId != "protect") return 0.0;
+        return side.mons[side.active].lastMove == "protect" ? 1.0 / 3.0 : 1.0;
+    };
+    const double usProtected = protectChanceOf(next.us, ours);
+    const double themProtected = protectChanceOf(next.them, theirs);
+
+    for (const auto& turn : order) {
+        if (turn.action->kind != Action::Move || turn.action->moveId.empty()) continue;
+        if (!turn.forced->acts) continue;  // this branch: the click never happens
+        SimSide& atk = turn.us ? next.us : next.them;
+        SimSide& def = turn.us ? next.them : next.us;
+        if (atk.mons[atk.active].fainted()) continue;
+        const Action* defAct = turn.us ? &theirs : &ours;
+        if (turn.action->moveId == "suckerpunch") {
+            const data::MoveData* dm =
+                defAct->kind == Action::Move ? dex.move(defAct->moveId) : nullptr;
+            if (!dm || dm->category == data::MoveCategory::Status) continue;
+        }
+        applyMove(atk, def, turn.action->moveId, next.weather, next.terrain, dex,
+                  /*defenderSwitchedIn=*/defAct->kind == Action::Switch,
+                  /*defenderProtectChance=*/turn.us ? themProtected : usProtected,
+                  /*rng=*/nullptr, turn.forced->damagePercent, /*forceAct=*/true);
+    }
+
+    endOfTurn(next.us, next.them);
+    endOfTurn(next.them, next.us);
+    replaceFainted(next.us, next.them, next.weather, next.terrain, dex);
+    replaceFainted(next.them, next.us, next.weather, next.terrain, dex);
     next.themStayStreak =
         (theirs.kind == Action::Switch || next.them.active != s.them.active)
             ? 0

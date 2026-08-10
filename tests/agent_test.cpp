@@ -1772,10 +1772,13 @@ int main(int argc, char** argv) {
             }
             CHECK(solverDecided);
         }
-        {  // LOSING 1v1 (Blissey cannot out-race Garchomp): the solve may
-           // never PREEMPT the search toward a loss. An exact-looking 0 is far
-           // more often an EV-smearing artifact than a real forced loss, and
-           // playing it hands the game away with no search at all.
+        {  // LOSING 1v1 (Blissey cannot out-race Garchomp): the STOCHASTIC
+           // solver owns true 1v1s and its values are honest probabilities,
+           // so it DOES decide losing sheets too — the maximin row is the
+           // best available gamble, and MCTS sampling noise from an exactly
+           // solved position can only be worse. (The old never-preempt-a-loss
+           // contract belonged to the chance-free solver, whose sub-0.5
+           // sheets were EV artifacts; it still holds on the 2v2 path below.)
             battle::Request lostReq;
             lostReq.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
             lostReq.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
@@ -1783,6 +1786,25 @@ int main(int argc, char** argv) {
                 makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
             const battle::BattleState state =
                 makeState(endgameFrame("eg-lost", "Blissey", "Garchomp"));
+            bot::SmartAgent agent(dex, 2, /*useMcts=*/true, /*searchTimeMs=*/400,
+                                  /*sampleWorlds=*/2);
+            const std::string choice = agent.choose(lostReq, state);
+            CHECK(!choice.empty());
+            CHECK(agent.lastDecision().rfind("endgame solve", 0) == 0);
+        }
+        {  // LOSING 2v2 stays on the CHANCE-FREE solver, which may never
+           // preempt toward a loss (its exact-looking 0s are usually
+           // EV-smearing artifacts): two of ours vs their Garchomp falls
+           // through to the search.
+            battle::Request lostReq;
+            lostReq.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
+            lostReq.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+            lostReq.team.push_back(
+                makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
+            lostReq.team.push_back(
+                makeSlot(dex, "Chansey", 80, {"seismictoss"}, 100, false));
+            const battle::BattleState state =
+                makeState(endgameFrame("eg-lost2", "Blissey", "Garchomp"));
             bot::SmartAgent agent(dex, 2, /*useMcts=*/true, /*searchTimeMs=*/400,
                                   /*sampleWorlds=*/2);
             const std::string choice = agent.choose(lostReq, state);

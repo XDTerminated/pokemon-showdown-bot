@@ -308,7 +308,232 @@ struct Solver {
     }
 };
 
+// ---------------------------------------------------------------------------
+// Stochastic 1v1 solver: chance enumerated, not refused.
+// ---------------------------------------------------------------------------
+
+// One probability branch of a single click: does it happen, and if it deals
+// damage, exactly how much (the branch's CONDITIONAL damage).
+struct ClickBranch {
+    double p = 1.0;
+    ForcedClick f;
+};
+
+// Enumerate one side's click into probability branches against the
+// POST-PRELUDE state `mid`. Dimensions branched: act-chance (slp/frz/par),
+// accuracy, and a damage roll straddling the target's KO threshold. The
+// "misses/doesn't act" arms collapse into one no-act branch since their
+// resulting state is identical.
+std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk,
+                                       const SimSide& def, const Action& a,
+                                       const Action& b, const data::Dex& dex) {
+    std::vector<ClickBranch> out;
+    if (a.kind != Action::Move || a.moveId.empty()) {
+        out.push_back({1.0, {true, -1}});
+        return out;
+    }
+    const SimMon& user = atk.mons[atk.active];
+    const data::MoveData* m = dex.move(a.moveId);
+    if (m == nullptr) {
+        out.push_back({1.0, {true, -1}});
+        return out;
+    }
+    double actP = 1.0;
+    if (user.c.status == "slp") actP = user.c.ability == "earlybird" ? 0.65 : 0.45;
+    else if (user.c.status == "frz") actP = 0.20;
+    else if (user.c.status == "par") actP = 0.75;
+
+    const SimMon& target = def.mons[def.active];
+    const std::string effWeather =
+        battle::calc::weatherNegated(user.c, target.c) ? std::string() : mid.weather;
+    const double acc = battle::calc::moveAccuracy(*m, effWeather);
+    const double pLand = actP * acc;
+
+    if (pLand < 1.0) out.push_back({1.0 - pLand, {false, -1}});
+
+    if (m->category == data::MoveCategory::Status || pLand <= 0.0) {
+        // Status click: no damage to force; the acts branch runs the move's
+        // real effects (forceAct bypasses the act-chance gate inside).
+        if (pLand > 0.0) out.push_back({pLand, {true, -1}});
+        return out;
+    }
+
+    battle::calc::DamageContext ctx;
+    ctx.weather = mid.weather;
+    ctx.terrain = mid.terrain;
+    ctx.defenderSide = &def.cond;
+    ctx.defenderSwitchedIn = b.kind == Action::Switch;
+    const battle::calc::DamageEstimate est =
+        battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx);
+    // The threshold a KO must clear: real HP plus a standing Substitute's 25%
+    // body (applyMove routes overflow through it).
+    const int hp = target.c.hpPercent + (target.substitute ? 25 : 0);
+    if (est.guaranteedKO(hp) || !est.possibleKO(hp) ||
+        est.maxPercent - est.minPercent < 1e-9) {
+        // No straddle: one hit branch at the unconditional expected roll.
+        out.push_back({pLand, {true, static_cast<int>(est.expected())}});
+        return out;
+    }
+    // Straddled roll, uniform over [min, max]: P(KO) is the fraction at or
+    // above the threshold. Each arm gets its conditional mean so drain/recoil
+    // scale sensibly.
+    const double span = est.maxPercent - est.minPercent;
+    const double pKo = std::clamp((est.maxPercent - hp) / span, 0.0, 1.0);
+    if (pKo > 0.0) {
+        const int dmg = static_cast<int>((est.maxPercent + hp) / 2.0);
+        out.push_back({pLand * pKo, {true, std::max(dmg, hp)}});
+    }
+    if (pKo < 1.0) {
+        const int dmg = static_cast<int>((est.minPercent + hp - 1) / 2.0);
+        out.push_back({pLand * (1.0 - pKo), {true, std::max(0, std::min(dmg, hp - 1))}});
+    }
+    return out;
+}
+
+struct Solver1v1 {
+    const data::Dex& dex;
+    const double rootEval;
+    std::unordered_map<uint64_t, double> memo;
+    std::unordered_map<uint64_t, int> onPath;  // repetition guard (heal loops)
+    int simBudget = 60000;
+    bool budgetBlown = false;
+    std::chrono::steady_clock::time_point deadline{};
+    bool timed = false;
+    unsigned clockTick = 0;
+
+    void spend() {
+        if (--simBudget < 0) budgetBlown = true;
+        if (timed && (++clockTick & 0xFFu) == 0 &&
+            std::chrono::steady_clock::now() >= deadline) {
+            budgetBlown = true;
+        }
+    }
+
+    double leaf(const SimState& s) const { return sigmoid(evaluate(s, dex) - rootEval); }
+
+    // Expected value of one joint action: sum over both sides' click branches
+    // (and both speed-tie orders when the tie is real) of the child's value.
+    double jointValue(const SimState& s, const Action& a, const Action& b,
+                      int depthLeft) {
+        const auto opensTurn = [](const Action& x) {
+            return x.kind == Action::Switch || (x.kind == Action::Move && x.tera);
+        };
+        SimState prelude;
+        const bool hasPrelude = opensTurn(a) || opensTurn(b);
+        if (hasPrelude) prelude = applyTurnPrelude(s, a, b, dex);
+        const SimState& mid = hasPrelude ? prelude : s;
+
+        const std::vector<ClickBranch> ours = clickBranches(mid, mid.us, mid.them, a, b, dex);
+        const std::vector<ClickBranch> theirs = clickBranches(mid, mid.them, mid.us, b, a, dex);
+
+        // A speed tie between equal priorities is itself a 50/50: branch both
+        // orders. Anything else is deterministic and one order suffices.
+        const double pa = clickPriority(a, dex), pb = clickPriority(b, dex);
+        const double sa = battle::calc::effectiveSpeed(mid.us.mons[mid.us.active].c,
+                                                       mid.us.cond.tailwind, mid.weather);
+        const double sb = battle::calc::effectiveSpeed(mid.them.mons[mid.them.active].c,
+                                                       mid.them.cond.tailwind, mid.weather);
+        const bool tie = pa == pb && sa == sb &&
+                         a.kind == Action::Move && b.kind == Action::Move;
+
+        double v = 0.0;
+        for (const auto& ob : ours) {
+            for (const auto& tb : theirs) {
+                const double pw = ob.p * tb.p;
+                if (pw <= 1e-9) continue;
+                spend();
+                if (budgetBlown) return leaf(s);
+                if (!tie) {
+                    const SimState next =
+                        simulateTurnForced(s, a, b, ob.f, tb.f, dex, false);
+                    v += pw * value(next, depthLeft - 1);
+                } else {
+                    const SimState n1 = simulateTurnForced(s, a, b, ob.f, tb.f, dex, false);
+                    const SimState n2 = simulateTurnForced(s, a, b, ob.f, tb.f, dex, true);
+                    v += pw * 0.5 * (value(n1, depthLeft - 1) + value(n2, depthLeft - 1));
+                }
+            }
+        }
+        return v;
+    }
+
+    double value(const SimState& s, int depthLeft) {
+        const bool usDead = !sideAlive(s.us);
+        const bool themDead = !sideAlive(s.them) && s.them.hiddenCount == 0;
+        // Genuine terminals: every branch is a real state, so faints are real.
+        if (usDead && themDead) return 0.5;
+        if (usDead) return 0.0;
+        if (themDead) return 1.0;
+        if (depthLeft <= 0 || budgetBlown) return leaf(s);
+
+        const uint64_t key = positionKey(s, depthLeft, /*chanceFree=*/true);
+        const auto it = memo.find(key);
+        if (it != memo.end()) return it->second;
+        // Heal loops revisit exact positions (HP is integer %): a cycle with
+        // neither side able to break it is a standoff — 0.5, not a stack
+        // overflow. Keyed depth-free so the SAME position deeper in the loop
+        // still matches.
+        const uint64_t cycleKey = positionKey(s, 0, true);
+        if (onPath[cycleKey] > 0) return 0.5;
+        ++onPath[cycleKey];
+
+        std::vector<Action> ours = legalActionsFor(s.us, true, dex);
+        std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
+        filterUselessMoves(ours, s, true, dex);
+        filterUselessMoves(theirs, s, false, dex);
+        if (ours.empty()) ours.push_back({Action::Move, "", 0, false});
+        if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
+
+        double best = -1.0;
+        for (const auto& a : ours) {
+            double worst = 2.0;
+            for (const auto& b : theirs) {
+                worst = std::min(worst, jointValue(s, a, b, depthLeft));
+                if (worst < best) break;
+            }
+            best = std::max(best, worst);
+        }
+        --onPath[cycleKey];
+        memo.emplace(key, best);
+        return best;
+    }
+};
+
 }  // namespace
+
+EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDepth,
+                              int budgetMs) {
+    EndgameResult out;
+    if (!sideAlive(s.us) || !sideAlive(s.them)) return out;
+    battle::calc::clearDamageMemo();
+
+    Solver1v1 solver{dex, evaluate(s, dex)};
+    if (budgetMs > 0) {
+        solver.timed = true;
+        solver.deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
+    }
+    std::vector<Action> ours = legalActionsFor(s.us, true, dex);
+    std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
+    filterUselessMoves(ours, s, true, dex);
+    filterUselessMoves(theirs, s, false, dex);
+    if (ours.empty()) return out;
+    if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
+
+    for (const auto& a : ours) {
+        double worst = 2.0;
+        for (const auto& b : theirs) {
+            worst = std::min(worst, solver.jointValue(s, a, b, maxDepth - 1));
+        }
+        out.entries.push_back({a, worst});
+        if (out.entries.size() == 1 || worst > out.bestValue) {
+            out.best = a;
+            out.bestValue = worst;
+        }
+    }
+    out.solved = !solver.budgetBlown;
+    return out;
+}
 
 uint64_t endgamePositionKey(const SimState& s, int depthLeft, bool chanceFree) {
     return positionKey(s, depthLeft, chanceFree);
