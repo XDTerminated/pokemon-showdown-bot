@@ -1,0 +1,55 @@
+# -*- coding: utf-8 -*-
+"""Standard session audit CLI.
+
+    python tools/audit/audit.py --log <grind-out.txt> --cache <replay-dir>
+        [--bot ExistingBalance376] [--decisions decisions.jsonl]
+
+Prints: record, implied strength (with the environment-term caveat), blown
+leads, loss taxonomy, WR by game length.
+"""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from session import Session, DECISIONS_DEFAULT  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--log", required=True)
+    ap.add_argument("--cache", required=True)
+    ap.add_argument("--bot", default="ExistingBalance376")
+    ap.add_argument("--decisions", default=DECISIONS_DEFAULT)
+    args = ap.parse_args()
+
+    s = Session(args.log, args.cache, args.bot, args.decisions)
+    gs = s.games()
+    w = sum(1 for _, _, r in gs if r == "W")
+    print(f"games {len(gs)}  record {w}-{len(gs) - w} ({w / max(1, len(gs)):.3f})")
+
+    print("fetching replays:", dict(s.fetch_replays()))
+    elo, se, n, wins, opp_mean = s.implied_strength()
+    print(f"implied strength {elo:.0f} +/- {se:.0f}  (n={n}, oppMean {opp_mean:.0f})")
+    print("  CAVEAT: sessions carry a +/-50-60 Elo environment term; never")
+    print("  compare builds across sessions - use tools/audit/paired.py.")
+
+    print("\nblown leads:")
+    for thr, (blown, reached) in s.blown_leads().items():
+        print(f"  pwin>={thr}: {blown}/{reached} = {blown / max(1, reached):.3f}")
+
+    print("\nloss taxonomy:")
+    for k, v in s.loss_taxonomy().most_common():
+        print(f"  {k:<15} {v}")
+
+    by = s.decisions()
+    length = {b: (by[b][-1]["turn"] if by.get(b) else 0) for _, b, _ in gs}
+    print("\nWR by length:")
+    for lo, hi in ((1, 14), (15, 24), (25, 34), (35, 999)):
+        sub = [(b, r) for _, b, r in gs if lo <= length[b] <= hi]
+        sw = sum(1 for _, r in sub if r == "W")
+        print(f"  {lo}-{hi}: {sw}/{len(sub)} = {sw / max(1, len(sub)):.3f}")
+
+
+if __name__ == "__main__":
+    main()
