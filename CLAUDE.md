@@ -23,6 +23,10 @@ environment, not the bot).
 
 ## Architecture
 
+Everything below `src/` compiles into ONE static library, `bot_core`
+(CMakeLists) — test targets and offline tools link it; `showdown-bot` adds
+`main.cpp`, `battle_manager` and the network layer on top.
+
 ```
 src/net/        websocket client, login (guest assertion), send queue
 src/protocol/   |line| parser -> Message{room,type,args}; fromTag() helper
@@ -31,8 +35,18 @@ src/battle/     battle_state   observed state from protocol (their side)
                 calc           damage calculator (mirrors sim rounding exactly)
                 opponent_model randbats set inference + world sampling
                 request        parses |request| JSON (our full side)
-src/bot/        smart_agent    the per-turn decision pipeline (the brain)
-                search         SimState/simulateTurn (the internal game model)
+src/bot/        smart_agent.cpp        choose() pipeline, combatant builders,
+                                       pWin plumbing (the brain's spine)
+                smart_agent_threat.cpp threat sizing, tera discipline,
+                                       sweep/wall analysis
+                smart_agent_switch.cpp switch candidate scoring (pickSwitch)
+                smart_agent_worlds.cpp sampled opponent worlds (sampleWorld)
+                smart_agent_internal.h shared free helpers (header-inline)
+                search.cpp             evaluation, action gen/filter, maximin
+                search_sim.cpp         the turn simulator: applyMove,
+                                       applySwitch, endOfTurn, replaceFainted,
+                                       applyTurnPrelude, simulateTurn(Forced)
+                search_internal.h      helpers both search TUs share
                 mcts           MCTS-DUCT over one sampled world
                 endgame        exact solvers (chance-free <=2v2, stochastic 1v1)
                 policy_prior   imitation-net prior over THEIR actions
@@ -42,7 +56,9 @@ src/bot/        smart_agent    the per-turn decision pipeline (the brain)
                 decision_log   decisions.jsonl writer
 src/data/       dex loader for data/*.json (pokedex, moves, randbats, ...)
 src/util/       config (json), id normalization
-tools/          replay_extract (ML rows), sim_fidelity (damage-model audit)
+tools/          replay_extract + sim_fidelity (C++, built by CMake);
+                audit/ (session.py library, audit.py + paired.py CLIs);
+                ml/ (distill_leaf.py + export_leaf_net.py) — see tools/README.md
 ab/             run-ab.ps1 local A/B harness + vendored Showdown server + bin/
 ml/             replay corpus (2000 games), imitation rows
 tests/          the 8 suites
@@ -163,11 +179,13 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
 - Rating API (`pokemonshowdown.com/users/<name>.json`) has been 404ing for
   these accounts; ratings come from replay `|player|`/`|raw|` lines instead
   (replays auto-uploaded per game; fetch `replay.pokemonshowdown.com/<id>.json`).
-- Audit tooling lives in the session scratchpad as `sNN_*.py` scripts
-  (implied strength w/ error bars, blown leads, loss taxonomy, per-length WR,
-  1v1 conversion). decisions.jsonl rows: per-decision state (actives, boosts,
-  hazards, alive counts, hidden), `v` (root search value), `d` (v - rootEval),
-  `pwin`, reason string.
+- **Audit tooling is in-repo** (`tools/audit/`): the standard post-session
+  report is `python tools/audit/audit.py --log <grind-out.txt> --cache <dir>
+  [--decisions <path>]` (each bot instance's decisions.jsonl lives in ITS
+  working directory — pass the right one), and paired-run comparison is
+  `tools/audit/paired.py`. decisions.jsonl rows: per-decision state (actives,
+  boosts, hazards, alive counts, hidden), `v` (root search value), `d`
+  (v - rootEval), `pwin`, reason string.
 
 ## Binary lineage (ab/bin/)
 
