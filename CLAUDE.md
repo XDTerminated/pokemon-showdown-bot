@@ -204,3 +204,60 @@ pwin>=0.7 per session. Long games (25+ turns): ~25-34% WR, mostly never-ahead
 grinds plus fast late collapses (~30% of collapses coincide with opponent
 setup). Best human randbats GXE is ~94% — "never loses to weaker players"
 does not exist in this format; strength and consistency are the same variable.
+
+## State: where everything lives on disk
+
+- **Repo root `decisions.jsonl`** — every decision of every single-bot ladder
+  session on the main account (~130k rows, sessions 22-37). Each bot instance
+  writes `decisions.jsonl` + reads `stop.grind` in its **own working
+  directory**, so paired-run decisions are NOT in the root file.
+- **Session data from the 2026-08 sessions** (grind logs, replay caches,
+  paired-run directories, legacy audit scripts, ML artifacts) lives in the
+  Claude session scratchpad:
+  `C:\Users\sgupt\AppData\Local\Temp\claude\c--ProgramFolder-pokemon-showdown-bot\e650a5f2-53e7-45f5-a484-14c9035cd74e\scratchpad\`
+  - `grind-out22.txt` … `grind-out37.txt` — per-session bot stdout (the
+    `[battle] WON/LOST` lines the audit parses)
+  - `r33-*.json` / `r34-*` / `r35-*` / `r36-*` / `r37-*` — replay caches per session
+  - `acctA\` / `acctB\` — paired-run homes: `grind.json` (config), `out*.txt` /
+    `err*.txt` (numbered per attempt; v3 = `out4.txt`), `pid`, own
+    `decisions.jsonl`, `replays\` cache
+  - `sNN_*.py`, `im2_*.py`, `s38_*` — the pre-consolidation script history
+    (superseded by `tools/`, kept as provenance), `s38_model.npz` (leaf net)
+  - NOTE: a NEW Claude session gets a DIFFERENT scratchpad path. Durable
+    artifacts belong in the repo; treat this path as a historical archive.
+- **`ab\logs\run-<stamp>\`** — every pool A/B: `botA/B-out.log`, per-side
+  `A\`/`B\` working dirs (configs + decisions), server logs.
+- **`ab\bin\`** — frozen binaries (lineage above) + `champion.exe`.
+  **champion.exe is currently fix21**; fix22/fix23 await the paired verdict.
+- **Auto-memory** (`C:\Users\sgupt\.claude\projects\c--ProgramFolder-pokemon-showdown-bot\memory\`)
+  — the closed-lane verdicts (compute, static eval, leaf distillation,
+  environment drift). Read before proposing eval/compute work.
+- Accounts: `ExistingBalance376` (main, ~1330-1440 band), `ExistingBalance377`
+  (challenger, ~1250 band). Both UNREGISTERED guest names — no password;
+  don't advertise them.
+
+## In flight + agreed next steps (status ledger — update when it changes)
+
+As of 2026-08-11:
+
+1. **IN FLIGHT: paired run v3** — fix23 (A/376) vs fix22 (B/377), 400 games
+   each, 2-concurrent, out4.txt, relaunched twice after machine restarts
+   (truncated windows preserved in out3.txt: 44-47 / 44-47). On completion run
+   `tools/audit/paired.py`; also check 1v1 conversion vs the 35.8% baseline
+   (fix23's stochastic solver is the change under test — pool legs were even,
+   which was expected for a 13%-of-games feature; the paired diff is the
+   verdict). Then the champion decision: fix23 vs staying on fix21/22.
+2. **Strength levers still open** (everything else is closed by measurement):
+   search-scope — extending the stochastic solver toward 2v1/1v2 (2v1 WR is
+   only 67.4%); opponent-model/search integration; the long-game weakness
+   (25+ turn WR ~25-34%) has no identified mechanism yet — mine before fixing.
+3. **Deferred engineering** (each wants its own pass): decomposing choose()
+   (~1200 lines) into pipeline-stage members; porting the im2 imitation
+   pipeline into tools/ml; review deferrals from the PP round (Struggle ⇒
+   all-moves-unselectable inference, Pressure's 2x PP drain, Zoroark ledger
+   migration).
+4. **The 2500 question** (user asked; honest answer): not reachable with this
+   architecture. 1375→~1600 = current loop; beyond ~1900 = self-play RL
+   (imperfect-info + simultaneous-move — CFR-style, not vanilla AlphaZero).
+   Revisit only after the incremental loop visibly flattens WITH correct
+   (paired) measurement.
