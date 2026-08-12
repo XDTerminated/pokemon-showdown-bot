@@ -1,0 +1,188 @@
+# pokemon-showdown-bot
+
+C++20 bot that plays **gen9randombattle** on the rated Pokémon Showdown ladder
+(wss://sim3.psim.us). Main account `ExistingBalance376`, challenger/paired
+account `ExistingBalance377` (both unregistered guest names, empty password).
+Long-term goal: break 1400/1500 Elo. Measured level as of 2026-08: ~1330-1440
+implied strength depending on the week (see "Measurement" — that spread is the
+environment, not the bot).
+
+## Build & test
+
+- **Build with the PowerShell tool, never the Git Bash tool** — msys2 g++
+  silently produces nothing under Git Bash here.
+- CMake + Ninja, MinGW (msys2 ucrt64), statically linked:
+  `cmake --build build/release -j 8` (configure once:
+  `cmake -S . -B build/release --preset mingw-release`).
+- Tests: `cd build/release; ctest` — 8 suites (dex, battle-state, calc,
+  search, agent, send-queue, mcts, policy-prior). All green is the bar for any
+  commit. Fixes to decision logic should be **mutation-tested**: temporarily
+  invert/neutralize the change and confirm specific checks fail.
+- Commit messages: no Claude co-author trailers. Write the message to a file
+  and use `git commit -F` (PowerShell here-strings mangle multiline `-m`).
+
+## Architecture
+
+```
+src/net/        websocket client, login (guest assertion), send queue
+src/protocol/   |line| parser -> Message{room,type,args}; fromTag() helper
+src/battle/     battle_state   observed state from protocol (their side)
+                battle_manager battle lifecycle, search/challenge loop, workers
+                calc           damage calculator (mirrors sim rounding exactly)
+                opponent_model randbats set inference + world sampling
+                request        parses |request| JSON (our full side)
+src/bot/        smart_agent    the per-turn decision pipeline (the brain)
+                search         SimState/simulateTurn (the internal game model)
+                mcts           MCTS-DUCT over one sampled world
+                endgame        exact solvers (chance-free <=2v2, stochastic 1v1)
+                policy_prior   imitation-net prior over THEIR actions
+                policy_net.h   exported 47-feature MLP (im2 pipeline)
+                win_prob       logistic v->P(win) calibration (AUC .77)
+                leaf_eval/.._net  distilled leaf net — config-gated OFF (closed)
+                decision_log   decisions.jsonl writer
+src/data/       dex loader for data/*.json (pokedex, moves, randbats, ...)
+src/util/       config (json), id normalization
+tools/          replay_extract (ML rows), sim_fidelity (damage-model audit)
+ab/             run-ab.ps1 local A/B harness + vendored Showdown server + bin/
+ml/             replay corpus (2000 games), imitation rows
+tests/          the 8 suites
+```
+
+## The per-turn decision pipeline (smart_agent::choose)
+
+Order matters; earlier stages preempt later ones.
+
+1. **Forced situations** — recharge, locked moves, only-one-option.
+2. **Guaranteed-KO shortcut** — only when the KO is provable and vetoed by:
+   revealed EQ-immune bench mon with no answer move, their unspent tera able
+   to blank it (Magnezone may roll tera Flying), 15% damage headroom when
+   slower.
+3. **Priority finisher** (Sucker Punch excluded — target must be attacking).
+4. **Sack logic** — scored sacks with a 2-sack-per-mon cap; revenge switch.
+5. **Stochastic 1v1 solver** (`endgameSolve1v1`) — true 1v1, everything
+   revealed: chance is *enumerated* (act-chance, accuracy, speed ties,
+   KO-straddling damage rolls become probability branches over real states via
+   `simulateTurnForced`), values are honest win probabilities, and it preempts
+   **even on losing sheets** (best available gamble). ~13% of games end 1v1;
+   pre-solver WR there was 35.8%.
+6. **Chance-free <=2v2 solver** (`endgameSolve`) — exact 0/1 only on provably
+   diceless lines, heuristic sigmoid leaf otherwise; may preempt only with a
+   sheet >= 0.5 (its sub-0.5 sheets are usually EV artifacts).
+7. **MCTS** — K=8 sampled opponent worlds (`sampleWorld`), 6000ms budget split
+   across worlds, depth cap 12, open-loop (every visit re-simulates the turn
+   with sampled chance). Leaves: `sigmoid(0.0125 * (evaluate(s) - rootEval))`.
+   Our side UCB1; their side PUCT (c=1.25) with the imitation prior. Root
+   aggregates **policies (visit weights), never values**, across worlds; picks
+   from the 0.75-of-best band by weight (collapses to top row when their
+   active's sweep census > 80).
+8. **Emission discipline** — anti-churn (repeat switch needs calibrated
+   ΔP(win) > 0.04 over best move), tera gates (probability-unit, e.g. blocked
+   at P < 0.10), win_prob logging.
+
+### The internal game model (search::SimState / simulateTurn)
+
+- `simulateTurn(s, ours, theirs, dex, rng)`: `rng == nullptr` = EV mode
+  (deterministic; chance smeared into expected values — what maximin and the
+  threat helpers use). Non-null = sampled mode (accuracy, rolls, full-turn
+  status loss, confusion, Protect actually roll — what MCTS playouts use).
+- `simulateTurnForced` = both clicks' dice pre-decided (`ForcedClick`), used
+  only by the stochastic solver.
+- EV mode **lies about coin flips** by construction. Anything that claims
+  exact 0/1 values must either prove the line diceless (chance-free gate) or
+  enumerate the dice (1v1 solver). This is the fix10/fix12 lesson; treat any
+  new exact-value pathway with the same suspicion.
+
+### Opponent modeling
+
+- `battle_state` accumulates everything revealed (species, moves + **per-move
+  click counts** for PP, items incl. `lastItem` after knock-off/consumption,
+  ability, tera, boosts, hazards). `[from] ability:` sourced move lines (Magic
+  Bounce/Dancer) touch nothing; move-sourced `[from]` lines (Sleep Talk
+  callee, locked continuation) reveal but don't spend PP and aren't decisions
+  (`OppActionRecord::called`). Struggle is never a revealed move.
+- `predictSet` filters randbats roles by everything revealed; `role.items` IS
+  complete (verified 101/102 — do not re-port the generator's item rules, see
+  memory). PP-exhausted moves are filtered **at this source**, so every
+  consumer sees it.
+- `sampleMoveset`/`sampleHiddenTeam` build concrete worlds honoring the
+  generator's team rules. A transformed (Imposter) mon keeps the root's copied
+  moveset — `sampleWorld` must not resample it.
+- Live profile (`OpponentProfile`): pivot/setup/status/threat-pivot rates from
+  this opponent's real decisions, Bayesian-shrunk to population rates.
+  **Stay-streak conditioning**: P(they switch) is scaled by how many turns
+  their active has already stayed (measured table, 7x range, the single
+  biggest validated gain: fix15, +73 Elo vs fix12 at p=0.005 across ~1250
+  games).
+
+## Validation methodology (hard-won; do not regress)
+
+- **Local pool** (`ab/run-ab.ps1 -BinaryA .. -BinaryB .. -Games 60
+  -Concurrent 3 [-LeafNetB 1]`): fast gate. Standard gauntlet = 2 legs vs
+  recent champions; losing a leg blocks ladder. 60 games resolve ~±12%; a
+  feature touching a small game-fraction will read even — add a **conditional
+  analysis** (e.g. record in games reaching 1v1, entry-pwin calibration)
+  before concluding anything.
+- **Ladder sessions carry a ±50-60 Elo environment term** (same binary
+  measured 1375 and 1439, p=0.013). NEVER compare builds across sessions.
+  Session-level implied strength (from replay opponent ratings) is
+  level-tracking only.
+- **Paired runs** are the real judge: two accounts, two binaries, same time
+  window, `concurrent_battles: 2` each (the per-IP limit is ~12 battle starts
+  per 3 min shared across accounts), both binaries MUST have the search-retry
+  fix (fix22+), accounts band-matched. The difference of implied strengths
+  cancels the environment term.
+- **No shipping on noise** (fix10 postmortem): no n=60 GXE spikes, no p>0.05
+  "wins". Pre-register decision rules before running experiments. Retract
+  publicly when a measurement was an artifact — three sim-fidelity artifacts
+  (post-faint attribution, Trick items, KO clipping) each made the bot look
+  broken when it wasn't.
+- **Stop-losses**: grind watchers create `stop.grind` (in the bot's working
+  directory) on WR < 0.40-0.42 after 120-150 games; the bot drains current
+  battles and exits cleanly on seeing it.
+
+## Closed-by-measurement ledger (do not reopen without new evidence)
+
+Details in auto-memory (`~/.claude/.../memory/`): compute scaling (think-time
+and worlds saturated), static position->P(win) eval (3 attempts), **leaf
+distillation** (net+eval tracks search values at sd 60 vs 93 offline, null in
+play — the correction a net learns from root values is what search adds by
+depth; code stays in-tree gated `leaf_net: false`), the randbats item-rule
+port (measurement bug), adaptive time, 12s/16-world/24-world budgets. Damage
+model measured healthy: envelope containment 0.886, median error 2.3pp
+(tools/sim-fidelity — beware its past artifacts, all fixed in-tree).
+
+## Operations
+
+- **Grind config** (positional arg, NOT --config):
+  `{"username": "...", "password": "", "format": "gen9randombattle",
+  "agent": "mcts", "search_time_ms": 6000, "sample_worlds": 8,
+  "max_battles": 400, "ladder": true, "concurrent_battles": 2-5,
+  "data_dir": "C:/ProgramFolder/pokemon-showdown-bot/data", "set_timer":
+  true, "leaf_net": false}`. Each bot instance needs its own working
+  directory (decisions.jsonl and stop.grind live in cwd).
+- Rating API (`pokemonshowdown.com/users/<name>.json`) has been 404ing for
+  these accounts; ratings come from replay `|player|`/`|raw|` lines instead
+  (replays auto-uploaded per game; fetch `replay.pokemonshowdown.com/<id>.json`).
+- Audit tooling lives in the session scratchpad as `sNN_*.py` scripts
+  (implied strength w/ error bars, blown leads, loss taxonomy, per-length WR,
+  1v1 conversion). decisions.jsonl rows: per-decision state (actives, boosts,
+  hazards, alive counts, hidden), `v` (root search value), `d` (v - rootEval),
+  `pwin`, reason string.
+
+## Binary lineage (ab/bin/)
+
+- fix15G: stay-streak prior (the validated strength gain) + pickGuard.
+- fix19: + Knock Off 1.5x, Facade, Acrobatics itemGone, Triple Axel/Kick.
+- fix21: + opponent PP tracking, [from]-source discrimination, Ditto
+  sampleWorld fix, decision-log `called`, review fixes.
+- fix22: + search-retry (rate-limited /search recovery) + gated leaf net.
+- fix23: + stochastic 1v1 endgame solver. Current champion-candidate;
+  paired-ladder validation vs fix22 in progress.
+
+## Measured baselines to beat
+
+1v1 endings: 13.2% of games, 35.8% WR pre-fix23. Blown leads: ~19-25% at
+pwin>=0.7 per session. Long games (25+ turns): ~25-34% WR, mostly never-ahead
+grinds plus fast late collapses (~30% of collapses coincide with opponent
+setup). Best human randbats GXE is ~94% — "never loses to weaker players"
+does not exist in this format; strength and consistency are the same variable.
