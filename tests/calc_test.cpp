@@ -550,8 +550,9 @@ int main(int argc, char** argv) {
     bsOnce.expectedHits = 1;
     bsOnce.variableMultihit = false;
     const int oneHit = battle::calc::estimateDamage(garchomp, blissey, bsOnce, dex).maxDamage;
+    // Gen 5+ 2-5 hit distribution (35/35/15/15): E[hits] = 3.1.
     CHECK(battle::calc::estimateDamage(garchomp, blissey, *bulletseed, dex).maxDamage ==
-          static_cast<int>(oneHit * 3.1667));
+          static_cast<int>(oneHit * 3.1));
     Combatant diceChomp = garchomp;
     diceChomp.item = "loadeddice";
     CHECK(battle::calc::estimateDamage(diceChomp, blissey, *bulletseed, dex).maxDamage ==
@@ -562,6 +563,32 @@ int main(int argc, char** argv) {
           static_cast<int>(oneHit * 5.0));
     const auto* tripleaxel = dex.move("Triple Axel");
     CHECK(tripleaxel && !tripleaxel->variableMultihit && tripleaxel->expectedHits == 3);
+
+    // --- Sturdy/Sash cap only the FIRST hit of a multi-hit move: the
+    // remaining hits complete the KO (Rock Blast into Sturdy is not a
+    // never-KO). Single hit stays capped at hp - 1. ---
+    Combatant sturdyMon = makeMon(dex, "Blissey", 80);
+    sturdyMon.ability = "sturdy";
+    sturdyMon.stats.hp = 10;  // any one Bullet Seed hit overkills from full
+    CHECK(battle::calc::estimateDamage(garchomp, sturdyMon, bsOnce, dex).maxDamage == 9);
+    CHECK(battle::calc::estimateDamage(garchomp, sturdyMon, *bulletseed, dex).maxDamage > 9);
+
+    // --- Sand's Rock SpD boost (and snow's Ice Def boost) key on CURRENT
+    // typing: tera INTO Rock earns it, tera OFF Rock loses it. ---
+    {
+        const auto* surf = dex.move("Surf");
+        DamageContext sand;
+        sand.weather = "Sandstorm";
+        const DamageContext calm;
+        Combatant teraRock = makeMon(dex, "Blissey", 80);
+        teraRock.teraType = "Rock";
+        CHECK(battle::calc::estimateDamage(greninja, teraRock, *surf, dex, sand).maxDamage <
+              battle::calc::estimateDamage(greninja, teraRock, *surf, dex, calm).maxDamage);
+        Combatant exRock = makeMon(dex, "Tyranitar", 80);
+        exRock.teraType = "Water";
+        CHECK(battle::calc::estimateDamage(greninja, exRock, *surf, dex, sand).maxDamage ==
+              battle::calc::estimateDamage(greninja, exRock, *surf, dex, calm).maxDamage);
+    }
     CHECK(battle::calc::estimateDamage(diceChomp, blissey, *tripleaxel, dex).maxDamage ==
           battle::calc::estimateDamage(garchomp, blissey, *tripleaxel, dex).maxDamage);
 

@@ -13,6 +13,11 @@ std::optional<Request> Request::parse(const std::string& json) {
         return std::nullopt;
     }
 
+    // allow_exceptions=false only covers the parse itself; typed access below
+    // (get<bool>, value() with a mismatched field type) still throws, and this
+    // runs on the websocket thread — a schema surprise must not take the
+    // process down, just drop the request like malformed JSON does.
+    try {
     Request req;
     req.rqid = j.value("rqid", 0);
     req.wait = j.value("wait", false);
@@ -64,6 +69,11 @@ std::optional<Request> Request::parse(const std::string& json) {
         }
     }
     return req;
+    } catch (const nlohmann::json::exception& e) {
+        std::cerr << "[battle] Request JSON schema surprise (" << e.what()
+                  << "): " << json << "\n";
+        return std::nullopt;
+    }
 }
 
 }  // namespace battle

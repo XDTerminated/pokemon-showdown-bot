@@ -145,6 +145,7 @@ double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex
     DamageContext ctx;
     ctx.weather = s.weather;
     ctx.terrain = s.terrain;
+    ctx.defenderSide = &def.cond;  // screens count here like every other call site
     double v = battle::calc::estimateDamage(atk.mons[atk.active].c, def.mons[def.active].c,
                                             *m, dex, ctx)
                    .expected();
@@ -242,6 +243,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
             battle::calc::DamageContext ctx;
             ctx.weather = s.weather;
             ctx.terrain = s.terrain;
+            ctx.defenderSide = &atkSide.cond;  // incoming lands through OUR screens
             const battle::calc::DamageEstimate est =
                 battle::calc::estimateDamage(target.c, user.c, *tm, dex, ctx);
             incoming = std::max(incoming, est.maxPercent);
@@ -334,7 +336,9 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     if (moveId == "stickyweb") return defSide.cond.stickyWeb;
     if (moveId == "substitute") return user.substitute || user.c.hpPercent <= 25;
     if (moveId == "leechseed") {
-        return target.leechSeed || target.substitute || hasType(target.c.types, "Grass");
+        // Current typing decides the Grass immunity (tera included).
+        return target.leechSeed || target.substitute ||
+               hasType(effectiveTypes(target.c), "Grass");
     }
     if (moveId == "reflect") return atkSide.cond.reflect;
     if (moveId == "lightscreen") return atkSide.cond.lightScreen;

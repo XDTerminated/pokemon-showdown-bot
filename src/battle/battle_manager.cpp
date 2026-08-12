@@ -64,10 +64,15 @@ void BattleManager::searchRetryLoop() {
     while (!stopping_) {
         retryCv_.wait(lock, [this] { return stopping_ || searchRetryArmed_; });
         if (stopping_) return;
-        // Sleep out the backoff; a stop or a re-arm (later popup) re-evaluates.
-        if (retryCv_.wait_until(lock, searchRetryAt_,
-                                [this] { return stopping_; })) {
-            return;
+        // Sleep out the backoff. wait_until captures the deadline by value, so
+        // a re-arm (later popup) that pushes searchRetryAt_ out must re-enter
+        // the wait — otherwise the retry fires on the stale earlier deadline.
+        while (!stopping_) {
+            const auto deadline = searchRetryAt_;
+            if (retryCv_.wait_until(lock, deadline, [this] { return stopping_; })) {
+                return;
+            }
+            if (std::chrono::steady_clock::now() >= searchRetryAt_) break;
         }
         searchRetryArmed_ = false;
         if (pendingSearch_) {
@@ -188,6 +193,7 @@ void BattleManager::handleMessage(const protocol::Message& msg) {
         if (acceptMode && allowed && format == format_ && canAccept) {
             std::cout << "[battle] Accepting challenge from " << challenger << "\n";
             pendingAccept_ = true;
+            pendingAcceptAt_ = std::chrono::steady_clock::now();
             client_.sendGlobal("/accept " + challenger);
         } else {
             std::cout << "[battle] Rejecting challenge from " << challenger << " ("
@@ -295,6 +301,13 @@ void BattleManager::tick() {
         challengeRetryAt_ = {};
         queueNext();
     }
+    // An /accept whose |init| never came (challenger cancelled first) would
+    // otherwise block every future accept — the room opens within seconds
+    // when the accept is good, so 30s of silence means it is dead.
+    if (pendingAccept_ && now - pendingAcceptAt_ > std::chrono::seconds(30)) {
+        std::cerr << "[battle] Accepted challenge never opened a room; re-enabling accepts\n";
+        pendingAccept_ = false;
+    }
     for (auto& [room, state] : battles_) {
         if (state.over || state.pendingChoice.empty()) continue;
         if (now - state.lastRoomMsg < std::chrono::seconds(25)) continue;
@@ -333,8 +346,11 @@ void BattleManager::observeTurnOrder(ActiveBattle& state, const protocol::Messag
         state.firstMoveId = util::toId(msg.args[1]);
         return;
     }
+    // The read requires opp-then-US: two consecutive opponent |move| lines
+    // (Sleep Talk caller + callee, Dancer) prove nothing about speed and
+    // were pinning phantom Scarves on Rest-Talk mons.
     if (state.movesThisTurn != 2 || state.turnTainted || !state.firstMoverWasOpp ||
-        state.ourEffSpeed <= 0) {
+        isOpp || state.ourEffSpeed <= 0) {
         return;
     }
 
@@ -514,6 +530,7 @@ void BattleManager::handleChallenges(const std::string& json) {
         if (acceptMode && rightFormat && canAccept) {
             std::cout << "[battle] Accepting challenge from " << user << "\n";
             pendingAccept_ = true;
+            pendingAcceptAt_ = std::chrono::steady_clock::now();
             client_.sendGlobal("/accept " + user);
         } else {
             std::cout << "[battle] Rejecting challenge from " << user << " ("

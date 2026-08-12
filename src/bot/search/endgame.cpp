@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "battle/calc.h"
+#include "bot/search/search_internal.h"
 
 namespace bot::search {
 
@@ -193,11 +194,16 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     return out;
 }
 
-// Mirrors search.cpp's actionPriority: switches resolve before every move.
-double clickPriority(const Action& a, const data::Dex& dex) {
+// Mirrors the simulator's actionPriority: switches resolve before every move,
+// and conditional priority (Prankster/Gale Wings/Triage/Grassy Glide) counts —
+// the chance-free race exemption and the tie branching must agree with the
+// order simulateTurn will actually use.
+double clickPriority(const SimSide& side, const Action& a, const data::Dex& dex,
+                     const std::string& terrain) {
     if (a.kind == Action::Switch) return 100;
     const data::MoveData* m = dex.move(a.moveId);
-    return m ? m->priority : 0;
+    if (!m) return 0;
+    return movePriorityOf(side.mons[side.active], *m, a.moveId, terrain);
 }
 
 // The whole turn is chance-free when neither click rolls dice — with one
@@ -222,7 +228,8 @@ bool turnChanceFree(const SimState& s, const Action& ours, const Action& theirs,
     const Click a = checkClick(mid, mid.us, mid.them, ours, theirs, dex);
     const Click b = checkClick(mid, mid.them, mid.us, theirs, ours, dex);
     if (a.chanceFree && b.chanceFree) return true;
-    const double pa = clickPriority(ours, dex), pb = clickPriority(theirs, dex);
+    const double pa = clickPriority(mid.us, ours, dex, mid.terrain);
+    const double pb = clickPriority(mid.them, theirs, dex, mid.terrain);
     const double sa = battle::calc::effectiveSpeed(mid.us.mons[mid.us.active].c,
                                                    mid.us.cond.tailwind, mid.weather);
     const double sb = battle::calc::effectiveSpeed(mid.them.mons[mid.them.active].c,
@@ -376,9 +383,13 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk,
     }
     // Straddled roll, uniform over [min, max]: P(KO) is the fraction at or
     // above the threshold. Each arm gets its conditional mean so drain/recoil
-    // scale sensibly.
+    // scale sensibly. Floor at 1/16: the real roll is 16 discrete values, so
+    // whenever the max roll reaches the threshold (possibleKO — including
+    // maxPercent == hp exactly, where the continuous fraction is 0) the KO
+    // arm is at least the max roll's own probability.
     const double span = est.maxPercent - est.minPercent;
-    const double pKo = std::clamp((est.maxPercent - hp) / span, 0.0, 1.0);
+    const double pKo =
+        std::clamp(std::max((est.maxPercent - hp) / span, 1.0 / 16.0), 0.0, 1.0);
     if (pKo > 0.0) {
         const int dmg = static_cast<int>((est.maxPercent + hp) / 2.0);
         out.push_back({pLand * pKo, {true, std::max(dmg, hp)}});
@@ -428,7 +439,8 @@ struct Solver1v1 {
 
         // A speed tie between equal priorities is itself a 50/50: branch both
         // orders. Anything else is deterministic and one order suffices.
-        const double pa = clickPriority(a, dex), pb = clickPriority(b, dex);
+        const double pa = clickPriority(mid.us, a, dex, mid.terrain);
+        const double pb = clickPriority(mid.them, b, dex, mid.terrain);
         const double sa = battle::calc::effectiveSpeed(mid.us.mons[mid.us.active].c,
                                                        mid.us.cond.tailwind, mid.weather);
         const double sb = battle::calc::effectiveSpeed(mid.them.mons[mid.them.active].c,

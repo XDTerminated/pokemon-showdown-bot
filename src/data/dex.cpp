@@ -186,7 +186,9 @@ Dex Dex::load(const std::string& dataDir) {
             if (mh.is_number()) {
                 m.expectedHits = mh.get<double>();
             } else if (mh.is_array() && mh.size() == 2) {
-                m.expectedHits = 3.1667;  // 2-5 hit distribution: (2+3)/3 + (4+5)/6
+                // Gen 5+ 2-5 hit distribution is 35/35/15/15:
+                // 2*.35 + 3*.35 + 4*.15 + 5*.15 = 3.1 (3.1667 is the gen 1-4 value).
+                m.expectedHits = 3.1;
                 m.variableMultihit = true;  // Loaded Dice / Skill Link raise the count
             }
         }

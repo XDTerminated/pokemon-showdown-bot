@@ -256,11 +256,12 @@ As of 2026-08-11:
    (~1200 lines) into pipeline-stage members; porting the im2 imitation
    pipeline into tools/ml; review deferrals from the PP round (Struggle ⇒
    all-moves-unselectable inference, Pressure's 2x PP drain, Zoroark ledger
-   migration); **36 behavior-affecting findings from the 2026-08-11 deep
-   review** (docs/review-2026-08-11.md — sim-model gaps like Roar-through-
-   Sub, replaceFainted skipping hazards, 1v1 accuracy double-count, false
-   Scarf pin from Sleep Talk, |replace| Illusion handling; each needs its
-   own mutation-tested A/B round).
+   migration); remaining open items from the 2026-08-11 deep review
+   (docs/review-2026-08-11.md — 28 of 36 findings FIXED in-tree with test
+   coverage; still open: Encore/confusion sim modeling, the |replace|
+   Illusion ledger, battles_ map growth, priority-finisher guard asymmetry).
+   The fixed batch has NOT been pool-gauntleted yet — run one gauntlet
+   before laddering a binary built from it.
 4. **The 2500 question** (user asked; honest answer): not reachable with this
    architecture. 1375→~1600 = current loop; beyond ~1900 = self-play RL
    (imperfect-info + simultaneous-move — CFR-style, not vanilla AlphaZero).

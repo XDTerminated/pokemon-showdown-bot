@@ -126,6 +126,17 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
     {
         battle::BattleState pre[2];
         for (const protocol::Message& m : protocol::parseFrame(log)) {
+            // The Trick erase below needs side->player resolved; the main loop
+            // hasn't run yet, so map |player| lines here too or the pre-pass
+            // erases the wrong side whenever players[] is not p1,p2-ordered.
+            if (m.type == "player" && m.args.size() > 1 &&
+                (m.args[0] == "p1" || m.args[0] == "p2")) {
+                const int side = m.args[0] == "p1" ? 0 : 1;
+                const std::string uid = util::toId(m.args[1]);
+                for (int i = 0; i < 2; ++i) {
+                    if (uid == userIds[i]) sideToPlayer[side] = i;
+                }
+            }
             pre[0].observe(m, userIds[0]);
             pre[1].observe(m, userIds[1]);
         }
@@ -404,6 +415,7 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
         state[0].observe(msg, userIds[0]);
         state[1].observe(msg, userIds[1]);
     }
+    flush();  // the log ends without a boundary; the last move is still pending
 }
 
 double pct(std::vector<double>& v, double q) {

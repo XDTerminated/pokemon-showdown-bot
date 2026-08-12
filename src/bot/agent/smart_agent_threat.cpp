@@ -380,7 +380,7 @@ bool SmartAgent::unbreakableWall(const battle::ObservedPokemon& opp,
     // mon — whatever sustains it (Poison Heal, drain, Regenerator cycling,
     // an unrevealed heal), it IS out-healing us. The enumerated path below
     // covered only 1 of 12 audited stall loops.
-    if (recentTurns_.size() >= 3) {
+    if (recentTurns_.size() >= 4) {
         const std::string oppId = util::toId(opp.species);
         bool observedWall = true;
         for (size_t i = recentTurns_.size() - 3; i < recentTurns_.size(); ++i) {
@@ -392,9 +392,13 @@ bool SmartAgent::unbreakableWall(const battle::ObservedPokemon& opp,
                 break;
             }
         }
-        if (observedWall &&
-            recentTurns_.back().oppHp >=
-                recentTurns_[recentTurns_.size() - 3].oppHp) {
+        // Each record pairs a move with the opp HP observed AFTER it resolved,
+        // so the delta of all 3 gated attacks needs the record BEFORE them as
+        // the baseline (same mon required) — comparing against the 3rd-last
+        // record spanned only 2 resolutions and fired one attack early.
+        const TurnRecord& base = recentTurns_[recentTurns_.size() - 4];
+        if (observedWall && base.oppSpecies == oppId &&
+            recentTurns_.back().oppHp >= base.oppHp) {
             return true;
         }
     }

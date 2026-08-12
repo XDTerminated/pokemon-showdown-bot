@@ -728,8 +728,10 @@ int main(int argc, char** argv) {
 
     // --- Phazing: Roar/Whirlwind drag the boosted defender out to the
     // lowest-index living bench mon, clearing boosts/volatiles/tox ramp and
-    // applying entry hazards; a Substitute blocks it. (The bot clicked Dragon
-    // Dance 7x into a thrice-revealed Roar before the sim modeled phazing.) ---
+    // applying entry hazards — THROUGH a Substitute (Roar is sound, Whirlwind
+    // has bypasssub; only damaging phazes are sub-blocked). (The bot clicked
+    // Dragon Dance 7x into a thrice-revealed Roar before the sim modeled
+    // phazing.) ---
     {
         SimState s;
         s.us.mons.push_back(makeMon(dex, "Skarmory", 80, {"whirlwind"}));
@@ -750,8 +752,8 @@ int main(int argc, char** argv) {
 
         SimState subbed = s;
         subbed.them.mons[0].substitute = true;
-        const SimState blocked = simulateTurn(subbed, ww, noop, dex);
-        CHECK(blocked.them.active == 0);               // a Sub blocks the phaze
+        const SimState throughSub = simulateTurn(subbed, ww, noop, dex);
+        CHECK(throughSub.them.active == 1);            // Whirlwind bypasses the Sub
     }
 
     // --- Dragon Tail: damages, then drags the survivor out. ---
@@ -767,6 +769,94 @@ int main(int argc, char** argv) {
         CHECK(after.them.active == 1);                // dragged out
         CHECK(after.them.mons[0].c.hpPercent < 100);  // after taking the hit
         CHECK(after.them.mons[0].c.boosts.spd == 0);  // boosts cleared on the way out
+    }
+
+    // --- Post-KO replacement pays entry like any switch-in (hazards chip
+    // it), and the fainted mon's death-stay volatiles are cleared (Revival
+    // Blessing must not resurrect them). ---
+    {
+        SimState s;
+        SimMon killer = makeMon(dex, "Garchomp", 100, {"earthquake"});
+        killer.c.boosts.atk = 6;
+        s.us.mons.push_back(killer);
+        SimMon dying = makeMon(dex, "Pikachu", 70, {"thunderbolt"});
+        dying.c.hpPercent = 1;
+        dying.leechSeed = true;
+        dying.toxCounter = 3;
+        s.them.mons.push_back(dying);
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"surf"}));
+        s.them.cond.stealthRock = true;
+        const SimState after = simulateTurn(s, {Action::Move, "earthquake", 0, false},
+                                            {Action::Move, "", 0, false}, dex);
+        CHECK(after.them.active == 1);
+        CHECK(after.them.mons[1].c.hpPercent < 100);  // SR chipped the replacement
+        CHECK(!after.them.mons[0].leechSeed);         // death-stay volatiles gone
+        CHECK(after.them.mons[0].toxCounter == 0);
+    }
+
+    // --- Forced mode (the 1v1 solver's branches): a sub-70%-accuracy status
+    // move's "landed" branch must actually inflict — the branch probability
+    // already priced the accuracy, re-gating it here double-counts. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Gengar", 80, {"hypnosis"}));
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        const ForcedClick lands{true, -1};
+        const ForcedClick idle{true, -1};
+        const SimState after = simulateTurnForced(
+            s, {Action::Move, "hypnosis", 0, false}, {Action::Move, "", 0, false},
+            lands, idle, dex, false);
+        CHECK(after.them.mons[0].c.status == "slp");
+    }
+
+    // --- Sucker Punch fails when the target has already moved this turn
+    // (their Extreme Speed at +2 resolves before our +1). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Honchkrow", 80, {"suckerpunch"}));
+        s.them.mons.push_back(makeMon(dex, "Dragonite", 80, {"extremespeed"}));
+        const SimState after =
+            simulateTurn(s, {Action::Move, "suckerpunch", 0, false},
+                         {Action::Move, "extremespeed", 0, false}, dex);
+        CHECK(after.them.mons[0].c.hpPercent == 100);
+    }
+
+    // --- Prankster gives status clicks +1: a slow Prankster's Thunder Wave
+    // resolves before a faster attacker's KO hit. ---
+    {
+        SimState s;
+        SimMon prank = makeMon(dex, "Grimmsnarl", 80, {"thunderwave"});
+        prank.c.ability = "prankster";
+        prank.c.hpPercent = 1;  // dies to their hit if they really moved first
+        s.us.mons.push_back(prank);
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        s.them.mons.push_back(makeMon(dex, "Dragapult", 80, {"dragondarts"}));
+        const SimState after =
+            simulateTurn(s, {Action::Move, "thunderwave", 0, false},
+                         {Action::Move, "dragondarts", 0, false}, dex);
+        CHECK(after.them.mons[0].c.status == "par");
+    }
+
+    // --- Leech Seed reads CURRENT typing: tera-Grass is immune, a Grass
+    // type tera'd off Grass is not. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Toxapex", 80, {"leechseed"}));
+        SimMon teraGrass = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        teraGrass.c.teraType = "Grass";
+        s.them.mons.push_back(teraGrass);
+        const SimState immune = simulateTurn(s, {Action::Move, "leechseed", 0, false},
+                                             {Action::Move, "", 0, false}, dex);
+        CHECK(!immune.them.mons[0].leechSeed);
+
+        SimState s2;
+        s2.us.mons.push_back(makeMon(dex, "Toxapex", 80, {"leechseed"}));
+        SimMon exGrass = makeMon(dex, "Rillaboom", 80, {"woodhammer"});
+        exGrass.c.teraType = "Water";
+        s2.them.mons.push_back(exGrass);
+        const SimState seeded = simulateTurn(s2, {Action::Move, "leechseed", 0, false},
+                                             {Action::Move, "", 0, false}, dex);
+        CHECK(seeded.them.mons[0].leechSeed);
     }
 
     // --- Haze resets both actives' stat stages; Clear Smog resets the

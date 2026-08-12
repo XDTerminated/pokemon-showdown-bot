@@ -38,6 +38,10 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
     bool stopping_ = false;
+    // True while drainLoop has popped a message but not finished send_() —
+    // the queues are empty in that window, and flush() must not return until
+    // the message is actually on the wire.
+    bool sendInFlight_ = false;
     std::chrono::steady_clock::time_point lastSend_;
     std::thread drain_;
 };

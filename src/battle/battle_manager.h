@@ -165,6 +165,10 @@ private:
     std::atomic<int> finished_{0};
     std::atomic<int> live_{0};   // battles started but not yet over
     bool pendingAccept_ = false;  // accepted a challenge whose room hasn't opened yet
+    // When the /accept went out. A challenger who cancels before the room
+    // opens leaves no |init| and no updatechallenges signal for OUR side, so
+    // tick() expires a stale pendingAccept_ instead of stranding accept mode.
+    std::chrono::steady_clock::time_point pendingAcceptAt_{};
     bool pendingSearch_ = false;  // /search sent, no |init| yet (server allows one)
     // /challenge sent, no |init| yet. Showdown allows ONE outstanding challenge
     // (but any number of live battles), so this mirrors pendingSearch_: cleared

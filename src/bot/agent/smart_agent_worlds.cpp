@@ -81,11 +81,35 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             zoro.c.species = zs->name;
             zoro.c.types = zs->types;
             zoro.c.stats = battle::calc::estimateRandbatsStats(zs->baseStats, zset->level);
+            zoro.c.nfe = zs->nfe;
+            zoro.c.weightKg = zs->weightkg;
             zoro.c.ability = "illusion";
             zoro.c.hpPercent = active.c.hpPercent;  // what the fake shows
             zoro.c.boosts = active.c.boosts;
             zoro.c.status = active.c.status;
             zoro.moves = zset->allMoves();
+            // Same population as the phantom-bench path below: a sampled role
+            // item, and the union threat flags the evaluator reads — an
+            // itemless, flagless Zoroark was invisible to the setup/heal/
+            // phaze terms and weightless for weight-based damage.
+            if (!zset->roles.empty()) {
+                const auto& role = zset->roles[std::uniform_int_distribution<size_t>(
+                    0, zset->roles.size() - 1)(rng_)];
+                if (!role.items.empty()) {
+                    zoro.c.item = util::toId(role.items[std::uniform_int_distribution<size_t>(
+                        0, role.items.size() - 1)(rng_)]);
+                }
+            }
+            for (const auto& mid : zoro.moves) {
+                if (mid == "bodypress") zoro.bodyPressThreat = true;
+                if (search::isPhazeMove(mid)) zoro.phazeThreat = true;
+                if (mid == "painsplit") zoro.painSplitThreat = true;
+                if (search::isSustainedRecoveryId(mid) && mid != "painsplit") {
+                    zoro.healThreat = true;
+                }
+                const data::MoveData* md = dex_.move(mid);
+                if (md && md->selfBoostSum > 0) zoro.setupThreat = true;
+            }
             world.them.mons[world.them.active] = std::move(zoro);
         }
     }

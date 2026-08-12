@@ -498,10 +498,15 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
             : (defendsWithDef ? defender.boosts.def : defender.boosts.spd);
     int defStat = boostedStat(rawDef, defStages);
     // Sand grants Rock-types 1.5x SpD; snow grants Ice-types 1.5x Def (gen 9).
-    if (!defendsWithDef && weather == "Sandstorm" && hasType(defender.types, "Rock")) {
+    // Keyed on CURRENT typing: tera replaces the defensive types wholesale.
+    const auto defenderHasType = [&](const char* t) {
+        return defender.teraType.empty() ? hasType(defender.types, t)
+                                         : defender.teraType == t;
+    };
+    if (!defendsWithDef && weather == "Sandstorm" && defenderHasType("Rock")) {
         defStat = defStat * 3 / 2;
     }
-    if (defendsWithDef && weather == "Snow" && hasType(defender.types, "Ice")) {
+    if (defendsWithDef && weather == "Snow" && defenderHasType("Ice")) {
         defStat = defStat * 3 / 2;
     }
     if (defStat < 1) defStat = 1;
@@ -638,12 +643,25 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
 
     out.minDamage = static_cast<int>(finish(85));
     out.maxDamage = static_cast<int>(finish(100));
-    // Sturdy / Focus Sash: cannot be taken from full HP to zero in one hit.
+    // Sturdy / Focus Sash: cannot be taken from full HP to zero in one HIT.
+    // Multi-hit moves break through: only the first hit is held at 1 HP (and
+    // only when that hit alone would overkill from full); the remaining hits
+    // land in full — Rock Blast into Sturdy is a KO, not a never-KO.
     if (defender.hpPercent >= 100 &&
         (defender.ability == "sturdy" || defender.item == "focussash")) {
         const int cap = std::max(1, defender.stats.hp - 1);
-        out.minDamage = std::min(out.minDamage, cap);
-        out.maxDamage = std::min(out.maxDamage, cap);
+        if (expectedHits > 1) {
+            const auto capMulti = [&](int total) {
+                const double perHit = total / expectedHits;
+                if (perHit < defender.stats.hp) return total;
+                return static_cast<int>(cap + perHit * (expectedHits - 1));
+            };
+            out.minDamage = capMulti(out.minDamage);
+            out.maxDamage = capMulti(out.maxDamage);
+        } else {
+            out.minDamage = std::min(out.minDamage, cap);
+            out.maxDamage = std::min(out.maxDamage, cap);
+        }
     }
     // Disguise: an intact Mimikyu blocks the first hit outright — it only
     // loses 1/8 max HP busting the disguise (a "guaranteed KO" into fresh

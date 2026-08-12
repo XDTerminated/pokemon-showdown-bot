@@ -36,7 +36,7 @@ void SendQueue::push(const std::string& text) {
 
 void SendQueue::flush() {
     std::unique_lock<std::mutex> lock(mutex_);
-    cv_.wait(lock, [this] { return urgent_.empty() && normal_.empty(); });
+    cv_.wait(lock, [this] { return urgent_.empty() && normal_.empty() && !sendInFlight_; });
 }
 
 void SendQueue::drainLoop() {
@@ -56,9 +56,11 @@ void SendQueue::drainLoop() {
         const std::string text = std::move(q.front());
         q.pop_front();
         lastSend_ = std::chrono::steady_clock::now();
+        sendInFlight_ = true;
         lock.unlock();
         send_(text);  // outside the lock: the socket write can block
         lock.lock();
+        sendInFlight_ = false;
         cv_.notify_all();  // flush()/destructor wait on the queues emptying
     }
 }

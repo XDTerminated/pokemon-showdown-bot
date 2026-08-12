@@ -1577,7 +1577,9 @@ int main(int argc, char** argv) {
     // --- Observed unbreakable-wall trigger: their active's HP not net-
     // decreased over our last 3 ATTACKING turns => wall, regardless of the
     // predicted moveset (Floatzel's union has zero recovery, so only the
-    // observed trigger can fire). Two turns must NOT trigger it. ---
+    // observed trigger can fire). Each record pairs a move with the HP seen
+    // AFTER it resolved, so measuring 3 resolved attacks takes 4 records (the
+    // extra one is the pre-window HP baseline); fewer must NOT trigger it. ---
     {
         const std::string base =
             ">battle-gen9randombattle-22\n"
@@ -1592,11 +1594,11 @@ int main(int argc, char** argv) {
 
         bot::SmartAgent agent(dex, 2);
         std::string frame = base;
-        for (int t = 2; t <= 4; ++t) {
+        for (int t = 2; t <= 5; ++t) {
             frame += "|move|p1a: Us|Seismic Toss|p2a: Foe\n|turn|" +
                      std::to_string(t) + "\n";
             const battle::BattleState st = makeState(frame);
-            if (t == 3) {  // only 2 attacking turns recorded: not a wall yet
+            if (t == 3 || t == 4) {  // <= 3 records: no 3-attack delta yet
                 CHECK(!agent.unbreakableWall(*st.opponentActive(), req, st));
             }
             agent.choose(req, st);

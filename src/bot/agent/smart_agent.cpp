@@ -277,8 +277,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // Magnezone clicked the same move 13 flat-HP turns while a Dunsparce
     // Coiled to +6). Drop that row and re-open the switch rows this turn.
     // Also note when their active out-healed our damage last turn (a 9-HP
-    // Moltres Roosted to 236 while switches stayed vetoed).
-    const bool oppOutHealedUs = !recentTurns_.empty() && oppHp > recentTurns_.back().oppHp;
+    // Moltres Roosted to 236 while switches stayed vetoed). Same-mon only:
+    // comparing HP across their switch would read a fresh switch-in as an
+    // out-heal and suppress finish discipline on a nearly-dead target.
+    const bool oppOutHealedUs = !recentTurns_.empty() &&
+                                oppHp > recentTurns_.back().oppHp &&
+                                recentTurns_.back().oppSpecies == util::toId(opp->species);
     const battle::Boosts& oppBoostsNow = state.opponentBoosts();
     const int oppBoostSum = std::max(0, oppBoostsNow.atk) + std::max(0, oppBoostsNow.def) +
                             std::max(0, oppBoostsNow.spa) + std::max(0, oppBoostsNow.spd) +
@@ -579,12 +583,16 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     auto withTera = [&](const MoveEval& e) {
         std::string choice = "move " + std::to_string(e.index + 1);
         if (!teraAvailable) return choice;
+        // Tera came up — record it BEFORE discipline rules, like the search
+        // path does, so a declined tera still logs proposed=true alongside
+        // the clause teraDiscipline writes (header contract: lastTeraClause_
+        // is non-empty only when tera actually came up).
+        lastTeraProposed_ = true;
         Combatant teraUs = us;
         teraUs.teraType = req.teraType;
         const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
         if (teraDiscipline(*e.data, e.damage, teraDmg, oppHp, teraFlipsDefense,
                            teraBreaks2HKO, sweepDenial, /*gateBlocked=*/false)) {
-            lastTeraProposed_ = true;
             choice += " terastallize";
         }
         return choice;
@@ -717,9 +725,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     }
                 }
             }
-            // Prefer: not lock-risky > robust to defensive tera > accuracy.
+            // Prefer: not lock-risky > not tera-BLANKED (a blanked pick nulls
+            // the whole shortcut below, so any non-blanked candidate must
+            // outrank every blanked one — teraSafe alone is weaker: a 2x hit
+            // dropped to 1x is "safe" yet can still be blanked) > tera-neutral
+            // > accuracy.
             const auto better = [](const KOPick& a, const KOPick& b) {
                 if (a.lockRisky != b.lockRisky) return !a.lockRisky;
+                if (a.teraBlanked != b.teraBlanked) return !a.teraBlanked;
                 if (a.teraSafe != b.teraSafe) return a.teraSafe;
                 return a.e->data->accuracyFraction() > b.e->data->accuracyFraction();
             };
@@ -1107,7 +1120,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         sim.them.mons.push_back(std::move(m));
     }
     sim.them.active = oppIdx;
-    sim.them.hiddenCount = static_cast<int>(6 - state.opponentTeam().size());
+    // max(0, ...) like contextPWinLogistic: a 7th observed entry (forme/
+    // Illusion bookkeeping) must not go negative and silently disable the
+    // hiddenCount == 0 solver gates.
+    sim.them.hiddenCount = std::max(0, static_cast<int>(6 - state.opponentTeam().size()));
     // Frozen root-information features for the leaf net: sampled worlds
     // materialize hidden mons (hiddenCount drops to 0 there), but the net was
     // trained on root-observed rows where `hidden` measured what we did NOT
@@ -1404,6 +1420,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             for (const Agg* a : band) {
                 if (!pick || a->weight > pick->weight) pick = a;
             }
+        } else if (bestW <= 0) {
+            // Every row weightless (all-zero weights are UB for
+            // discrete_distribution): nothing distinguishes them, take the first.
+            pick = band[0];
         } else {
             std::discrete_distribution<size_t> dist(ws.begin(), ws.end());
             pick = band[dist(rng_)];

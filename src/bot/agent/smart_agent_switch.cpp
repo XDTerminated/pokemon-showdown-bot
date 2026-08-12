@@ -22,7 +22,6 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
         double score;
         bool doomed;            // expected incoming over the move union kills it on arrival
         double survivalMargin;  // HP left after blended incoming + hazards (<= 0: doomed)
-        double stake;           // HP% + revenge + chip: what sacking it throws away
         double chip = 0;        // best expected attack into their active
         int revenge;            // revengeBonus vs their active (>0: preserve, don't sack)
         bool outspeeds = false; // faster than their active (after Sticky Web)
@@ -64,7 +63,6 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
         bool doomed = survivalMargin <= 0;
         if (doomed) score -= 200;  // never switch into a hazard faint
 
-        double stake = hpPct;
         double chipDamage = 0;
         int revenge = 0;
         bool outspeeds = false;
@@ -113,7 +111,6 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
             // chip signal and was part of why it got backed out).
             revenge = revengeBonus(slot, *opp, state);
             score += revenge;
-            stake += revenge + chip;
             // Hard answer: its best attack removes >=90% of their current HP
             // AND it gets to act (outspeeds, or survives the arrival hit) —
             // the counter must outrank a bigger raw chip that dies first.
@@ -132,7 +129,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
                 score += avertedCensus;
             }
         }
-        cands.push_back({i, score, doomed, survivalMargin, stake, chipDamage, revenge,
+        cands.push_back({i, score, doomed, survivalMargin, chipDamage, revenge,
                          outspeeds, fourXWeak, thrTypical, thrMax});
     }
     if (cands.empty()) {
@@ -150,10 +147,10 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
     // calibrated form of the old raw sweepPenalty > 80: it deletes most of
     // the team regardless — the census's survivability gate means a nearly
     // dead "sweeper" no longer qualifies): survival margin is noise then —
-    // SACK the lowest stake (HP + revenge + chip) instead, hard-preserving
-    // any revenge killer for the free turn after the sack unless it's the
-    // only option, and never feeding a full-HP mon while a chipped
-    // non-revenge candidate exists.
+    // SACK by the betterSack ordering below (never 4x-weak first, never a
+    // fresh >=90%-HP mon first, prefer a chipper that survives to move,
+    // lowest HP goes), hard-preserving any revenge killer for the free turn
+    // after the sack unless it's the only option.
     // Sack-chain cap: TWO scored sacks already fed to this same enemy species
     // is proof the chip line is not paying (audits: 3-4 mons fed one-per-turn
     // to a single sweeper) — the scored-sack branch closes for the rest of
