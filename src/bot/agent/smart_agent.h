@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <deque>
 #include <map>
 #include <random>
@@ -11,7 +12,7 @@
 #include "battle/calc.h"
 #include "battle/opponent_model.h"
 #include "battle/request.h"
-#include "bot/search.h"
+#include "bot/search/search.h"
 #include "data/dex.h"
 
 namespace bot {

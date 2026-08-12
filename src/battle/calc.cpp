@@ -171,9 +171,11 @@ uint64_t damageKey(const Combatant& attacker, const Combatant& defender,
 int typeModSteps(const std::string& moveType, const Combatant& defender,
                  const data::Dex& dex) {
     // Terastallization replaces the defensive typing with the tera type alone.
-    const std::vector<std::string> defTypes =
-        defender.teraType.empty() ? defender.types
+    const std::vector<std::string> teraTypes =
+        defender.teraType.empty() ? std::vector<std::string>{}
                                   : std::vector<std::string>{defender.teraType};
+    const std::vector<std::string>& defTypes =
+        defender.teraType.empty() ? defender.types : teraTypes;
     int steps = 0;
     for (const auto& t : defTypes) {
         const double eff = dex.effectiveness(moveType, {t});
@@ -210,10 +212,12 @@ double boostMultiplier(int stage) {
 }
 
 bool isGroundedMon(const Combatant& mon) {
-    const std::vector<std::string>& types =
-        mon.teraType.empty() ? mon.types : std::vector<std::string>{mon.teraType};
-    for (const auto& t : types) {
-        if (t == "Flying") return false;
+    if (!mon.teraType.empty()) {
+        if (mon.teraType == "Flying") return false;
+    } else {
+        for (const auto& t : mon.types) {
+            if (t == "Flying") return false;
+        }
     }
     return mon.ability != "levitate" && mon.item != "airballoon";
 }
@@ -227,7 +231,7 @@ double effectivenessVs(const std::string& moveType, const Combatant& defender,
 // STAB: 1.5 for original types; tera doubles it to 2.0 only when the tera type
 // matches an original type; tera into a new type gives that type 1.5 while
 // original types keep their 1.5. (Adaptability etc. ignored.)
-double stabMultiplier(const Combatant& attacker, const std::string& moveType) {
+static double stabMultiplier(const Combatant& attacker, const std::string& moveType) {
     const bool originalType = hasType(attacker.types, moveType);
     if (!attacker.teraType.empty() && attacker.teraType == moveType) {
         return originalType ? 2.0 : 1.5;

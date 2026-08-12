@@ -15,7 +15,7 @@ for any future eval-side attempt, whose bar is bench-structure features plus a
 DECISION-FLIP offline metric, not value fidelity. See memory
 leaf-distillation-null and CLAUDE.md.
 
-Feature order here must stay in exact lockstep with src/bot/leaf_eval.cpp;
+Feature order here must stay in exact lockstep with src/bot/eval/leaf_eval.cpp;
 the exporter emits reference vectors that agent-test pins the C++ forward
 pass against.
 """

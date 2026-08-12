@@ -1,4 +1,4 @@
-#include "bot/effective_agent.h"
+#include "bot/agent/effective_agent.h"
 
 #include <vector>
 

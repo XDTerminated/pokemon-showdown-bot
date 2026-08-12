@@ -3,7 +3,7 @@
 #include <cstdio>
 #include <string>
 
-#include "bot/mcts.h"
+#include "bot/search/mcts.h"
 #include "data/dex.h"
 
 static int failures = 0;

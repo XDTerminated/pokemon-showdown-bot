@@ -1,18 +1,18 @@
-#include "bot/smart_agent.h"
+#include "bot/agent/smart_agent.h"
 
-#include "bot/smart_agent_internal.h"
+#include "bot/agent/smart_agent_internal.h"
 
 #include <algorithm>
 #include <cmath>
 
 #include <map>
 
-#include "bot/endgame.h"
-#include "bot/leaf_eval.h"
-#include "bot/mcts.h"
-#include "bot/policy_prior.h"
-#include "bot/search.h"
-#include "bot/win_prob.h"
+#include "bot/search/endgame.h"
+#include "bot/eval/leaf_eval.h"
+#include "bot/search/mcts.h"
+#include "bot/eval/policy_prior.h"
+#include "bot/search/search.h"
+#include "bot/eval/win_prob.h"
 #include "util/ids.h"
 
 // Heuristic thresholds and weights come from the strategy research (see
@@ -20,15 +20,6 @@
 // evaluator, foul-play, and the Smogon randbats guides.
 
 namespace bot {
-
-namespace {
-
-using battle::calc::Combatant;
-using battle::calc::DamageContext;
-using battle::calc::DamageEstimate;
-
-
-}  // namespace
 
 SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts,
                        int searchTimeMs, int sampleWorlds, bool leafNet)
@@ -371,7 +362,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     }
 
     // Evaluate all usable moves (pessimistic over their hidden ability/item).
-    const battle::SideConditions oppCond = state.opponentConditions();
+    const battle::SideConditions& oppCond = state.opponentConditions();
     std::vector<MoveEval> evals;
     for (size_t i = 0; i < req.moves.size(); ++i) {
         const auto& option = req.moves[i];
@@ -520,7 +511,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         DamageContext prioCtx;
         prioCtx.weather = state.weather();
         prioCtx.terrain = state.terrain();
-        const battle::SideConditions ourSide = state.ourConditions();
+        const battle::SideConditions& ourSide = state.ourConditions();
         prioCtx.defenderSide = &ourSide;
         for (const auto& moveId : predicted.possibleMoves) {
             const data::MoveData* pm = dex_.move(moveId);
@@ -558,7 +549,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         DamageContext inCtx;
         inCtx.weather = state.weather();
         inCtx.terrain = state.terrain();
-        const battle::SideConditions ourSide = state.ourConditions();
+        const battle::SideConditions& ourSide = state.ourConditions();
         inCtx.defenderSide = &ourSide;
         Combatant teraUs = us;
         teraUs.teraType = req.teraType;
@@ -827,7 +818,6 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         const auto& slot = req.team[i];
         search::SimMon m;
         m.c = ourCombatant(slot, state, slot.active);
-        if (slot.fainted()) m.c.hpPercent = 0;
         m.pendingTeraType = slot.teraType;
         if (slot.active) {
             activeIdx = i;
@@ -886,7 +876,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // to this same enemy species close the scored-sack branch for the
         // rest of the battle — the survival-margin else below holds instead
         // of opening another donation row.
-        const bool sackCapped = sacksAgainst_[util::toId(opp->species)] >= 2;
+        const auto sackIt = sacksAgainst_.find(util::toId(opp->species));
+        const bool sackCapped = sackIt != sacksAgainst_.end() && sackIt->second >= 2;
         if (anySafe) {
             for (const auto& d : doomed) sim.us.mons[d.index].rootSwitchVeto = true;
         } else if (!doomed.empty() && !sackCapped &&
@@ -965,7 +956,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // outspeed-and-threaten); otherwise the best revenge candidate's
             // row stays open instead of another donation.
             const std::string oppId = util::toId(opp->species);
-            const bool sackedBefore = sacksAgainst_[oppId] >= 1;
+            const auto sbIt = sacksAgainst_.find(oppId);
+            const bool sackedBefore = sbIt != sacksAgainst_.end() && sbIt->second >= 1;
             const auto earns = [](const SackCand& c) {
                 return c.chip >= 15.0 || (c.outspeeds && c.chip > 0);
             };

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Export a distill_leaf.py model to src/bot/leaf_net.h.
+"""Export a distill_leaf.py model to src/bot/eval/leaf_net.h.
 
     python tools/ml/export_leaf_net.py --model leaf_model.npz \
-        --out src/bot/leaf_net.h
+        --out src/bot/eval/leaf_net.h
 
 Weights are emitted at .17g (full double round-trip): a .9g export failed the
 1e-9 forward-pass parity bar in agent-test. Reference vectors ride along so

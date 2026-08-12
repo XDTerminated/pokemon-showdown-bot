@@ -35,25 +35,26 @@ src/battle/     battle_state   observed state from protocol (their side)
                 calc           damage calculator (mirrors sim rounding exactly)
                 opponent_model randbats set inference + world sampling
                 request        parses |request| JSON (our full side)
-src/bot/        smart_agent.cpp        choose() pipeline, combatant builders,
+src/bot/agent/  smart_agent.cpp        choose() pipeline, combatant builders,
                                        pWin plumbing (the brain's spine)
                 smart_agent_threat.cpp threat sizing, tera discipline,
                                        sweep/wall analysis
                 smart_agent_switch.cpp switch candidate scoring (pickSwitch)
                 smart_agent_worlds.cpp sampled opponent worlds (sampleWorld)
                 smart_agent_internal.h shared free helpers (header-inline)
-                search.cpp             evaluation, action gen/filter, maximin
+                effective_agent, random_agent  baseline agents
+src/bot/search/ search.cpp             evaluation, action gen/filter, maximin
                 search_sim.cpp         the turn simulator: applyMove,
                                        applySwitch, endOfTurn, replaceFainted,
                                        applyTurnPrelude, simulateTurn(Forced)
                 search_internal.h      helpers both search TUs share
                 mcts           MCTS-DUCT over one sampled world
                 endgame        exact solvers (chance-free <=2v2, stochastic 1v1)
-                policy_prior   imitation-net prior over THEIR actions
+src/bot/eval/   policy_prior   imitation-net prior over THEIR actions
                 policy_net.h   exported 47-feature MLP (im2 pipeline)
                 win_prob       logistic v->P(win) calibration (AUC .77)
                 leaf_eval/.._net  distilled leaf net — config-gated OFF (closed)
-                decision_log   decisions.jsonl writer
+src/bot/        decision_log   decisions.jsonl writer
 src/data/       dex loader for data/*.json (pokedex, moves, randbats, ...)
 src/util/       config (json), id normalization
 tools/          replay_extract + sim_fidelity (C++, built by CMake);
@@ -255,7 +256,11 @@ As of 2026-08-11:
    (~1200 lines) into pipeline-stage members; porting the im2 imitation
    pipeline into tools/ml; review deferrals from the PP round (Struggle ⇒
    all-moves-unselectable inference, Pressure's 2x PP drain, Zoroark ledger
-   migration).
+   migration); **36 behavior-affecting findings from the 2026-08-11 deep
+   review** (docs/review-2026-08-11.md — sim-model gaps like Roar-through-
+   Sub, replaceFainted skipping hazards, 1v1 accuracy double-count, false
+   Scarf pin from Sleep Talk, |replace| Illusion handling; each needs its
+   own mutation-tested A/B round).
 4. **The 2500 question** (user asked; honest answer): not reachable with this
    architecture. 1375→~1600 = current loop; beyond ~1900 = self-play RL
    (imperfect-info + simultaneous-move — CFR-style, not vanilla AlphaZero).

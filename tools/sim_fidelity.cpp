@@ -54,7 +54,6 @@ struct Sample {
     // miss is a mechanics error rather than an information limit.
     double envMin = 0, envMax = 0;
     bool containedEnv = false;
-    int envCombos = 0;
     // Over-pruning probe: how wide is the defender's hypothesis space, and
     // does it actually CONTAIN the item/ability the mon is later revealed to
     // have? A true set outside the space is a strictly worse failure than a
@@ -63,7 +62,7 @@ struct Sample {
     bool oracleItemTested = false, oracleItemInSet = false;
     bool oracleAbilTested = false, oracleAbilInSet = false;
     std::string missedItem, missedSpecies;
-    int missedRolesCompatible = 0, missedRolesTotal = 0;
+    int missedRolesCompatible = 0;
     bool attackerItemKnown = false, attackerAbilityKnown = false;
     bool defenderItemKnown = false, defenderAbilityKnown = false;
     bool contained = false, containedOracle = false;
@@ -176,7 +175,6 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
 
     struct Pending {
         bool live = false;
-        int defSide = -1;
         std::string defIdent;
         double hpBefore = 0;
         double hpNow = 0;   // running, so multi-hit moves accumulate their hits
@@ -238,7 +236,7 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
             if (args.size() > 1) {
                 const std::string& cond = args[1];
                 const size_t slash = cond.find('/');
-                if (cond.compare(0, 1, "0") == 0 || cond.substr(0, 3) == "0 f") {
+                if (cond.compare(0, 1, "0") == 0) {
                     pending.hpNow = 0;
                     pending.sawDamage = true;
                 } else if (slash != std::string::npos) {
@@ -260,7 +258,7 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
 
         if (msg.type == "move" && args.size() > 2) {
             const int aSide = sideOf(args[0]);
-            const int dSide = args.size() > 2 ? sideOf(args[2]) : -1;
+            const int dSide = sideOf(args[2]);
             if (aSide >= 0 && dSide >= 0 && aSide != dSide && !hasFromTag(args)) {
                 const data::MoveData* md = dex.move(util::toId(args[1]));
                 if (md != nullptr && md->category != data::MoveCategory::Status &&
@@ -313,7 +311,6 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                         const auto dItems = opts(pd.possibleItems, def->item, 6);
                         const auto dAbils = opts(pd.possibleAbilities, def->ability, 3);
                         double eLo = 1e9, eHi = -1e9;
-                        int combos = 0;
                         for (const auto& ai : aItems) {
                             for (const auto& aa : aAbils) {
                                 for (const auto& di : dItems) {
@@ -327,14 +324,12 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                                             battle::calc::estimateDamage(Ae, De, *md, dex, ctx);
                                         eLo = std::min(eLo, e.minPercent);
                                         eHi = std::max(eHi, e.maxPercent);
-                                        ++combos;
                                     }
                                 }
                             }
                         }
                         if (est.maxPercent > 0) {
                             pending.live = true;
-                            pending.defSide = dSide;
                             pending.defIdent = args[2].substr(0, 3);
                             pending.hpBefore = def->hpPercent();
                             pending.hpNow = pending.hpBefore;
@@ -349,7 +344,6 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                             pending.s.oraExp = ora.expected();
                             pending.s.envMin = eLo;
                             pending.s.envMax = eHi;
-                            pending.s.envCombos = combos;
                             pending.s.nPossItems =
                                 static_cast<int>(pd.possibleItems.size());
                             pending.s.nPossAbils =
@@ -374,10 +368,7 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                                         // role filtering threw away the role
                                         // that carries it (i.e. our set data
                                         // disagrees with what was played)?
-                                        if (const data::RandbatsSet* rs =
-                                                dex.randbats(def->species)) {
-                                            pending.s.missedRolesTotal =
-                                                static_cast<int>(rs->roles.size());
+                                        if (dex.randbats(def->species) != nullptr) {
                                             pending.s.missedRolesCompatible =
                                                 static_cast<int>(pd.possibleTeraTypes.empty() &&
                                                                          pd.possibleMoves.empty()

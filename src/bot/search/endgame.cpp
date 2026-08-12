@@ -1,4 +1,4 @@
-#include "bot/endgame.h"
+#include "bot/search/endgame.h"
 
 #include <algorithm>
 #include <chrono>

@@ -1,26 +1,16 @@
 // SmartAgent: switch candidate scoring and selection.
 // Split from smart_agent.cpp; pure relocation.
 
-#include "bot/smart_agent.h"
+#include "bot/agent/smart_agent.h"
 
 #include <algorithm>
-#include <cmath>
 #include <map>
 
-#include "bot/endgame.h"
-#include "bot/leaf_eval.h"
-#include "bot/mcts.h"
-#include "bot/policy_prior.h"
-#include "bot/search.h"
-#include "bot/smart_agent_internal.h"
-#include "bot/win_prob.h"
+#include "bot/search/search.h"
+#include "bot/agent/smart_agent_internal.h"
 #include "util/ids.h"
 
 namespace bot {
-
-using battle::calc::Combatant;
-using battle::calc::DamageContext;
-using battle::calc::DamageEstimate;
 
 std::string SmartAgent::pickSwitch(const battle::Request& req,
                                    const battle::BattleState& state) {
@@ -168,7 +158,8 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
     // is proof the chip line is not paying (audits: 3-4 mons fed one-per-turn
     // to a single sweeper) — the scored-sack branch closes for the rest of
     // the battle and the survival-margin ranking below holds instead.
-    const bool sackCapped = opp && sacksAgainst_[util::toId(opp->species)] >= 2;
+    const auto sackIt = opp ? sacksAgainst_.find(util::toId(opp->species)) : sacksAgainst_.end();
+    const bool sackCapped = sackIt != sacksAgainst_.end() && sackIt->second >= 2;
     if (!anySafe && opp && !sackCapped && sweepCostsPWin(*opp, req, state, 0.0)) {
         // Breakability gate: when no living mon's best chip per turn beats the
         // threat's per-turn recovery, every sack is pure donation into an
@@ -219,7 +210,8 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
         // threaten — or the feeding stops (audit: 4 consecutive sacks fed
         // 4 mons to one Salazzle).
         const std::string oppId = util::toId(opp->species);
-        const bool sackedBefore = sacksAgainst_[oppId] >= 1;
+        const auto sbIt = sacksAgainst_.find(oppId);
+        const bool sackedBefore = sbIt != sacksAgainst_.end() && sbIt->second >= 1;
         const auto earns = [](const Candidate& c) {
             return c.chip >= 15.0 || (c.outspeeds && c.chip > 0);
         };

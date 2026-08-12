@@ -46,7 +46,7 @@ struct TeamSlot {
         return tok == "fnt" ? "" : tok;
     }
 
-    bool fainted() const { return condition == "0 fnt" || condition.rfind("0 ", 0) == 0; }
+    bool fainted() const { return condition.rfind("0 ", 0) == 0; }
     std::string speciesName() const {  // "Pikachu, L82, M" -> "Pikachu"
         size_t comma = details.find(',');
         return comma == std::string::npos ? details : details.substr(0, comma);

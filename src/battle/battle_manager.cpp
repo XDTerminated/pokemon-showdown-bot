@@ -21,6 +21,11 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
       userId_(net::toUserId(cfg.username)),
       format_(cfg.format),
       challengeUser_(cfg.challenge_user),
+      acceptFrom_([&cfg] {
+          std::vector<std::string> ids;
+          for (const auto& u : cfg.accept_from) ids.push_back(net::toUserId(u));
+          return ids;
+      }()),
       maxBattles_(cfg.max_battles),
       concurrent_(std::max(1, cfg.concurrent_battles)),
       ladder_(cfg.ladder),
@@ -30,11 +35,6 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
       searchTimeMs_(cfg.search_time_ms),
       sampleWorlds_(cfg.sample_worlds),
       leafNet_(cfg.leaf_net),
-      acceptFrom_([&cfg] {
-          std::vector<std::string> ids;
-          for (const auto& u : cfg.accept_from) ids.push_back(net::toUserId(u));
-          return ids;
-      }()),
       effectiveAgent_(dex) {
     // Choice worker pool: one worker per concurrent battle so no room ever
     // waits behind another room's search (a queued decision would otherwise
@@ -94,6 +94,9 @@ std::shared_ptr<bot::SmartAgent> BattleManager::agentFor(const std::string& room
 }
 
 void BattleManager::onLoggedIn() {
+    // Runs on the socket thread; pendingSearch_/pendingChallenge_/
+    // lastSearchSent_ are read under mutex_ by tick() and the retry loop.
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!challengeUser_.empty()) {
         std::cout << "[battle] Challenging " << challengeUser_ << " to " << format_ << "\n";
         client_.sendGlobal("/challenge " + challengeUser_ + ", " + format_);

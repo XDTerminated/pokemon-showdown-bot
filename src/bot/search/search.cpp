@@ -1,6 +1,6 @@
-#include "bot/search.h"
+#include "bot/search/search.h"
 
-#include "bot/search_internal.h"
+#include "bot/search/search_internal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,7 +18,7 @@ using battle::calc::DamageEstimate;
 constexpr double kAlive = 30, kHasItem = 10, kHidden = 140;  // hidden = alive+hp+item
 constexpr double kSR = 10, kSpikesLayer = 7, kTSpikes = 7, kWeb = 25;
 constexpr double kReflect = 20, kLightScreen = 20, kAuroraVeil = 40, kTailwind = 7;
-const double kBoostCurve[7] = {0, 1.0, 2.0, 2.5, 3.0, 3.15, 3.3};
+constexpr double kBoostCurve[7] = {0, 1.0, 2.0, 2.5, 3.0, 3.15, 3.3};
 
 double boostValue(int stage, double weight) {
     const double curve = kBoostCurve[std::min(std::abs(stage), 6)];
@@ -99,10 +99,6 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
     return score;
 }
 
-
-void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data::Dex& dex);
-
-
 std::vector<Action> legalActions(const SimSide& side, bool allowSwitch,
                                  const data::Dex& dex) {
     std::vector<Action> actions;
@@ -161,10 +157,16 @@ double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex
 void pruneActions(std::vector<Action>& actions, const SimState& s, bool ours, size_t keep,
                   const data::Dex& dex) {
     if (actions.size() <= keep) return;
-    std::stable_sort(actions.begin(), actions.end(), [&](const Action& a, const Action& b) {
-        return quickScore(s, a, ours, dex) > quickScore(s, b, ours, dex);
-    });
-    actions.resize(keep);
+    std::vector<double> score(actions.size());
+    for (size_t i = 0; i < actions.size(); ++i) score[i] = quickScore(s, actions[i], ours, dex);
+    std::vector<size_t> idx(actions.size());
+    for (size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+    std::stable_sort(idx.begin(), idx.end(),
+                     [&](size_t a, size_t b) { return score[a] > score[b]; });
+    std::vector<Action> kept;
+    kept.reserve(keep);
+    for (size_t i = 0; i < keep; ++i) kept.push_back(actions[idx[i]]);
+    actions = std::move(kept);
 }
 
 double searchValue(const SimState& s, const data::Dex& dex, int depth);
@@ -210,23 +212,6 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     if (moveId == "rest" && user.c.hpPercent >= 100) return true;
     if (moveId == "sleeptalk" && user.c.status != "slp") return true;
 
-    // What incoming damage does the user face this turn? Setup and recovery
-    // while losing the race were clicked ~10 times across the audited games.
-    double incoming = 0;         // worst case (max roll) — lethal-race checks
-    double incomingTypical = 0;  // expected roll — heal-vs-chip arithmetic
-    for (const auto& mid : target.moves) {
-        if (const data::MoveData* tm = dex.move(mid)) {
-            battle::calc::DamageContext ctx;
-            ctx.weather = s.weather;
-            ctx.terrain = s.terrain;
-            const battle::calc::DamageEstimate est =
-                battle::calc::estimateDamage(target.c, user.c, *tm, dex, ctx);
-            incoming = std::max(incoming, est.maxPercent);
-            incomingTypical =
-                std::max(incomingTypical, est.expected() * tm->accuracyFraction());
-        }
-    }
-
     // Powder moves: Grass-types, Overcoat, and Safety Goggles are immune
     // (audit: Spored a Grass-type twice in one loss).
     if (m->isPowder) {
@@ -245,6 +230,23 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
         if (user.c.ability == "prankster" &&
             hasType(effectiveTypes(target.c), "Dark")) {
             return true;
+        }
+    }
+
+    // What incoming damage does the user face this turn? Setup and recovery
+    // while losing the race were clicked ~10 times across the audited games.
+    double incoming = 0;         // worst case (max roll) — lethal-race checks
+    double incomingTypical = 0;  // expected roll — heal-vs-chip arithmetic
+    for (const auto& mid : target.moves) {
+        if (const data::MoveData* tm = dex.move(mid)) {
+            battle::calc::DamageContext ctx;
+            ctx.weather = s.weather;
+            ctx.terrain = s.terrain;
+            const battle::calc::DamageEstimate est =
+                battle::calc::estimateDamage(target.c, user.c, *tm, dex, ctx);
+            incoming = std::max(incoming, est.maxPercent);
+            incomingTypical =
+                std::max(incomingTypical, est.expected() * tm->accuracyFraction());
         }
     }
 
@@ -409,15 +411,17 @@ double sweepCensusOf(const SimState& s, const SimMon& threat, const SimSide& vic
     if (threat.c.boosts.spe > 0) {
         offStages += std::max(1, threat.c.boosts.spe / 2);
     }
-    std::vector<std::string> moves = threat.moves;
-    if (bodyPress &&
-        std::find(moves.begin(), moves.end(), "bodypress") == moves.end()) {
-        moves.push_back("bodypress");  // union threat, not in the sampled set
+    const std::vector<std::string>* moves = &threat.moves;
+    std::vector<std::string> withBodyPress;
+    if (bodyPress && !contains(threat.moves, "bodypress")) {
+        withBodyPress = threat.moves;
+        withBodyPress.push_back("bodypress");  // union threat, not in the sampled set
+        moves = &withBodyPress;
     }
     double penalty = 0;
     for (const auto& mon : victims.mons) {
         if (mon.fainted()) continue;
-        const double dmg = bestMoveDamagePct(s, threat, mon, moves, &victims.cond, dex);
+        const double dmg = bestMoveDamagePct(s, threat, mon, *moves, &victims.cond, dex);
         // Each victim's fear equals its stake (alive bonus + HP): an OHKO
         // is a whole mon on the ledger, a 2HKO nearly half of one. Bounded
         // by the stake, so the fee can never reward sacking the victim.

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "bot/search.h"
+#include "bot/search/search.h"
 #include "data/dex.h"
 
 namespace bot::leafeval {

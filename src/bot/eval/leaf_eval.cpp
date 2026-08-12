@@ -1,10 +1,10 @@
-#include "bot/leaf_eval.h"
+#include "bot/eval/leaf_eval.h"
 
 #include <algorithm>
 #include <string>
 #include <vector>
 
-#include "bot/leaf_net.h"
+#include "bot/eval/leaf_net.h"
 
 namespace bot::leafeval {
 

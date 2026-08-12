@@ -1,26 +1,16 @@
 // SmartAgent: sampled opponent worlds for the MCTS.
 // Split from smart_agent.cpp; pure relocation.
 
-#include "bot/smart_agent.h"
+#include "bot/agent/smart_agent.h"
 
-#include <algorithm>
-#include <cmath>
-#include <map>
+#include <utility>
 
-#include "bot/endgame.h"
-#include "bot/leaf_eval.h"
-#include "bot/mcts.h"
-#include "bot/policy_prior.h"
-#include "bot/search.h"
-#include "bot/smart_agent_internal.h"
-#include "bot/win_prob.h"
+#include "battle/opponent_model.h"
+#include "bot/search/search.h"
+#include "bot/agent/smart_agent_internal.h"
 #include "util/ids.h"
 
 namespace bot {
-
-using battle::calc::Combatant;
-using battle::calc::DamageContext;
-using battle::calc::DamageEstimate;
 
 search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
                                          const battle::BattleState& state, int w) {

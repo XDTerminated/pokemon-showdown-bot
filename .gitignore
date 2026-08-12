@@ -23,3 +23,7 @@ ab/server/
 ab/logs/
 ab/bin/
 *.stackdump
+
+# Python
+__pycache__/
+*.pyc

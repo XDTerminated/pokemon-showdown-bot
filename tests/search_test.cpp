@@ -4,9 +4,9 @@
 #include <cstdio>
 #include <string>
 
-#include "bot/endgame.h"
-#include "bot/search.h"
-#include "bot/win_prob_net.h"
+#include "bot/search/endgame.h"
+#include "bot/search/search.h"
+#include "bot/eval/win_prob_net.h"
 #include "data/dex.h"
 
 static int failures = 0;

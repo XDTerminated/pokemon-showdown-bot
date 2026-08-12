@@ -1,4 +1,4 @@
-#include "bot/random_agent.h"
+#include "bot/agent/random_agent.h"
 
 #include <vector>
 

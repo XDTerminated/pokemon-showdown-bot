@@ -11,13 +11,14 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 #include "battle/battle_state.h"
 #include "battle/request.h"
 #include "bot/decision_log.h"
-#include "bot/effective_agent.h"
-#include "bot/random_agent.h"
-#include "bot/smart_agent.h"
+#include "bot/agent/effective_agent.h"
+#include "bot/agent/random_agent.h"
+#include "bot/agent/smart_agent.h"
 #include "data/dex.h"
 #include "net/showdown_client.h"
 #include "protocol/message.h"

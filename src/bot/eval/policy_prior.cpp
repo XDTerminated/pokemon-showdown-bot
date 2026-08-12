@@ -18,7 +18,7 @@
 // Threat tables use the full randbats role-union pool (training's
 // threat_table), NOT the sim's sampled concrete movesets — the model was fit
 // on pool unions and its calibration depends on that.
-#include "bot/policy_prior.h"
+#include "bot/eval/policy_prior.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,8 +26,8 @@
 #include <unordered_map>
 #include <utility>
 
-#include "bot/policy_net.h"
-#include "bot/win_prob.h"
+#include "bot/eval/policy_net.h"
+#include "bot/eval/win_prob.h"
 #include "util/ids.h"
 
 namespace bot::policy {

@@ -1,26 +1,15 @@
 // SmartAgent: threat sizing, tera discipline, sweep/wall analysis.
 // Split from smart_agent.cpp; pure relocation.
 
-#include "bot/smart_agent.h"
+#include "bot/agent/smart_agent.h"
 
 #include <algorithm>
-#include <cmath>
-#include <map>
 
-#include "bot/endgame.h"
-#include "bot/leaf_eval.h"
-#include "bot/mcts.h"
-#include "bot/policy_prior.h"
-#include "bot/search.h"
-#include "bot/smart_agent_internal.h"
-#include "bot/win_prob.h"
+#include "bot/search/search.h"
+#include "bot/agent/smart_agent_internal.h"
 #include "util/ids.h"
 
 namespace bot {
-
-using battle::calc::Combatant;
-using battle::calc::DamageContext;
-using battle::calc::DamageEstimate;
 
 SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp,
                                               const battle::TeamSlot& target,
@@ -33,7 +22,7 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
     DamageContext ctx;
     ctx.weather = state.weather();
     ctx.terrain = state.terrain();
-    const battle::SideConditions ourSide = state.ourConditions();
+    const battle::SideConditions& ourSide = state.ourConditions();
     ctx.defenderSide = &ourSide;
     ctx.defenderSwitchedIn = targetSwitchingIn;  // Stakeout hits switch-ins for 2x
 
@@ -114,7 +103,7 @@ DamageEstimate SmartAgent::ourDamage(const Combatant& attacker,
     DamageContext ctx;
     ctx.weather = state.weather();
     ctx.terrain = state.terrain();
-    const battle::SideConditions oppSide = state.opponentConditions();
+    const battle::SideConditions& oppSide = state.opponentConditions();
     ctx.defenderSide = &oppSide;
 
     // Pessimistic over their possible defensive abilities/items, so

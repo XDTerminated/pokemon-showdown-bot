@@ -1,7 +1,7 @@
-#include "bot/mcts.h"
+#include "bot/search/mcts.h"
 
-#include "bot/leaf_eval.h"
-#include "bot/policy_prior.h"
+#include "bot/eval/leaf_eval.h"
+#include "bot/eval/policy_prior.h"
 
 #include <chrono>
 #include <cmath>
@@ -43,6 +43,7 @@ struct SideStats {
     // Random unvisited action, or SIZE_MAX once every action has a visit.
     size_t pickUnvisited(std::mt19937& rng) const {
         std::vector<size_t> unvisited;
+        unvisited.reserve(actions.size());
         for (size_t i = 0; i < actions.size(); ++i) {
             if (visits[i] == 0) unvisited.push_back(i);
         }
@@ -51,7 +52,7 @@ struct SideStats {
             0, unvisited.size() - 1)(rng)];
     }
 
-    size_t pickUcb(double parentVisits, std::mt19937& rng) {
+    size_t pickUcb(double parentVisits, std::mt19937& rng) const {
         // Try unvisited first (random order breaks ties).
         const size_t u = pickUnvisited(rng);
         if (u != SIZE_MAX) return u;
@@ -71,7 +72,7 @@ struct SideStats {
 
     // PUCT with the imitation prior (AlphaZero form, c_puct = 1.25): same
     // unvisited-first policy, then Q + c * P * sqrt(N) / (1 + n).
-    size_t pickPuct(double parentVisits, std::mt19937& rng) {
+    size_t pickPuct(double parentVisits, std::mt19937& rng) const {
         const size_t u = pickUnvisited(rng);
         if (u != SIZE_MAX) return u;
         double best = -1e18;

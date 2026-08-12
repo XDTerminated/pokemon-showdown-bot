@@ -27,12 +27,12 @@ parameterized paths.
 ## Python: tools/ml/
 
 - `distill_leaf.py` / `export_leaf_net.py` — the leaf-net distillation
-  pipeline (decisions.jsonl -> npz -> src/bot/leaf_net.h with parity
+  pipeline (decisions.jsonl -> npz -> src/bot/eval/leaf_net.h with parity
   vectors). Lane closed by measurement 2026-08-09; kept as the template for
   any future eval-side attempt (bar: bench-structure features + decision-flip
   offline metric).
 - The im2 imitation-policy pipeline (training data via replay-extract, then
-  build/train/export to src/bot/policy_net.h) predates this consolidation;
+  build/train/export to src/bot/eval/policy_net.h) predates this consolidation;
   its scripts live in the session scratchpad history. Reconstruct from
   policy_net.h's header comment if a retrain is ever needed — or better,
   port them here first.

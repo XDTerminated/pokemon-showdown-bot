@@ -36,11 +36,6 @@ inline int countRemaining(const std::vector<battle::TeamSlot>& team) {
     return alive;
 }
 
-inline int turnsToKO(double hpPercent, double damagePerTurn) {
-    if (damagePerTurn < 1) return 99;
-    return static_cast<int>(std::ceil(hpPercent / damagePerTurn));
-}
-
 inline double slotHpPercent(const battle::TeamSlot& slot) {
     return slot.maxHp() > 0 ? slot.currentHp() * 100.0 / slot.maxHp() : 100.0;
 }
@@ -67,27 +62,6 @@ inline void applyProteanType(Combatant& attacker, const battle::ObservedPokemon&
         return;
     }
     attacker.types = {move.type};
-}
-
-// Abilities that block a non-volatile status.
-inline bool abilityBlocksStatus(const std::string& ability, const std::string& status) {
-    if (ability == "comatose" || ability == "purifyingsalt" || ability == "shieldsdown") {
-        return true;
-    }
-    if (status == "par" && ability == "limber") return true;
-    if (status == "brn" && (ability == "waterveil" || ability == "thermalexchange" ||
-                            ability == "waterbubble")) {
-        return true;
-    }
-    if ((status == "psn" || status == "tox") &&
-        (ability == "immunity" || ability == "poisonheal")) {
-        return true;
-    }
-    if (status == "slp" && (ability == "insomnia" || ability == "vitalspirit" ||
-                            ability == "sweetveil")) {
-        return true;
-    }
-    return false;
 }
 
 }  // namespace bot

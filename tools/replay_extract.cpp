@@ -20,20 +20,20 @@
 // brings out, minus the active and the known-fainted. This leaks nothing: it
 // is the ACTOR's own private information, which the actor genuinely has.
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <set>
-#include <sstream>
 #include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "battle/battle_state.h"
-#include "bot/win_prob.h"  // hazardScore: 2*SR + spikes + tspikes + web
+#include "bot/eval/win_prob.h"  // hazardScore: 2*SR + spikes + tspikes + web
 #include "protocol/message.h"
 #include "util/ids.h"
 

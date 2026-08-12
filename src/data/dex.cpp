@@ -78,8 +78,10 @@ Dex Dex::load(const std::string& dataDir) {
         m.basePower = entry.value("basePower", 0);
         m.pp = entry.value("pp", 0);
         m.priority = entry.value("priority", 0);
-        // "accuracy": true means the move can't miss
-        m.accuracy = entry["accuracy"].is_number() ? entry["accuracy"].get<int>() : -1;
+        // "accuracy": true means the move can't miss (absent treated the same)
+        m.accuracy = entry.contains("accuracy") && entry["accuracy"].is_number()
+                         ? entry["accuracy"].get<int>()
+                         : -1;
         const std::string cat = entry.value("category", "Status");
         m.category = cat == "Physical" ? MoveCategory::Physical
                    : cat == "Special"  ? MoveCategory::Special

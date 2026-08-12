@@ -23,19 +23,19 @@ add_library(bot_core STATIC
     src/battle/calc.cpp
     src/battle/opponent_model.cpp
     src/battle/request.cpp
+    src/bot/agent/effective_agent.cpp
+    src/bot/agent/random_agent.cpp
+    src/bot/agent/smart_agent.cpp
+    src/bot/agent/smart_agent_switch.cpp
+    src/bot/agent/smart_agent_threat.cpp
+    src/bot/agent/smart_agent_worlds.cpp
     src/bot/decision_log.cpp
-    src/bot/effective_agent.cpp
-    src/bot/endgame.cpp
-    src/bot/leaf_eval.cpp
-    src/bot/mcts.cpp
-    src/bot/policy_prior.cpp
-    src/bot/random_agent.cpp
-    src/bot/search.cpp
-    src/bot/search_sim.cpp
-    src/bot/smart_agent.cpp
-    src/bot/smart_agent_switch.cpp
-    src/bot/smart_agent_threat.cpp
-    src/bot/smart_agent_worlds.cpp
+    src/bot/eval/leaf_eval.cpp
+    src/bot/eval/policy_prior.cpp
+    src/bot/search/endgame.cpp
+    src/bot/search/mcts.cpp
+    src/bot/search/search.cpp
+    src/bot/search/search_sim.cpp
     src/data/dex.cpp
     src/protocol/message.cpp
     src/util/config.cpp
@@ -46,7 +46,6 @@ target_link_libraries(bot_core PUBLIC nlohmann_json::nlohmann_json)
 add_executable(showdown-bot
     src/main.cpp
     src/battle/battle_manager.cpp
-    src/bot/random_agent.cpp
     src/net/login.cpp
     src/net/send_queue.cpp
     src/net/showdown_client.cpp

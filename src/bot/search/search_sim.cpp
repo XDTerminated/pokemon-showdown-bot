@@ -8,8 +8,8 @@
 #include <cmath>
 #include <random>
 
-#include "bot/search.h"
-#include "bot/search_internal.h"
+#include "bot/search/search.h"
+#include "bot/search/search_internal.h"
 
 namespace bot::search {
 
@@ -392,7 +392,7 @@ void replaceFainted(SimSide& side, const SimSide& other, const std::string& weat
             if (const data::MoveData* m = dex.move(mId)) {
                 DamageContext ctx;
                 ctx.weather = weather;
-    ctx.terrain = terrain;
+                ctx.terrain = terrain;
                 score = std::max(score,
                                  battle::calc::estimateDamage(side.mons[i].c, oppActive.c,
                                                               *m, dex, ctx)
@@ -405,12 +405,6 @@ void replaceFainted(SimSide& side, const SimSide& other, const std::string& weat
         }
     }
     if (bestIdx != side.active) {
-        // The faint is a switch-out too, so the Protean/Libero retype ends here
-        // exactly as it does in applySwitch. This path swaps the active
-        // directly and used to skip the restore, leaving the fainted mon its
-        // phantom single typing on the bench — and Revival Blessing can put
-        // that mon back on the field, where the phantom typing feeds the
-        // hazard math (Stealth Rock effectiveness, Spikes grounding).
         // The faint is a switch-out too, so the Protean/Libero retype ends here
         // exactly as it does in applySwitch. This path swaps the active
         // directly and used to skip the restore, leaving the fainted mon its
@@ -484,7 +478,7 @@ void endOfTurn(SimSide& side, SimSide& other) {
     }
 }
 
-double actionPriority(const SimSide& side, const Action& a, const data::Dex& dex) {
+double actionPriority(const SimSide& /*side*/, const Action& a, const data::Dex& dex) {
     if (a.kind == Action::Switch) return 100;  // switches resolve before moves
     const data::MoveData* m = dex.move(a.moveId);
     return m ? m->priority : 0;

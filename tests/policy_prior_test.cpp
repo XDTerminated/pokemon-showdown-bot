@@ -3,8 +3,8 @@
 #include <cstdio>
 #include <string>
 
-#include "bot/policy_net.h"
-#include "bot/policy_prior.h"
+#include "bot/eval/policy_net.h"
+#include "bot/eval/policy_prior.h"
 #include "data/dex.h"
 
 static int failures = 0;
