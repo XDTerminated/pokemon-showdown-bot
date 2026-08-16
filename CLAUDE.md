@@ -241,13 +241,17 @@ does not exist in this format; strength and consistency are the same variable.
 
 As of 2026-08-11:
 
-1. **IN FLIGHT: paired run v3** — fix23 (A/376) vs fix22 (B/377), 400 games
-   each, 2-concurrent, out4.txt, relaunched twice after machine restarts
-   (truncated windows preserved in out3.txt: 44-47 / 44-47). On completion run
-   `tools/audit/paired.py`; also check 1v1 conversion vs the 35.8% baseline
-   (fix23's stochastic solver is the change under test — pool legs were even,
-   which was expected for a 13%-of-games feature; the paired diff is the
-   verdict). Then the champion decision: fix23 vs staying on fix21/22.
+1. **IN FLIGHT: paired run v3** — fix23 (botFix23.exe, A/376) vs fix22
+   (botFix22.exe, B/377), 400 games each, 2-concurrent. Interrupted twice
+   (out3: 44-47 / 44-47; out4: 62-61 / 63-60 — cumulative 214/side);
+   relaunched 2026-08-15 for the remaining 186/side (max_battles 186,
+   out5.txt, stop-loss watcher armed). On completion run
+   `tools/audit/paired.py` over the v3 attempts; also check 1v1 conversion
+   vs the 35.8% baseline (fix23's stochastic solver is the change under
+   test — pool legs were even, which was expected for a 13%-of-games
+   feature; the paired diff is the verdict). Then the champion decision:
+   fix23 vs staying on fix21/22. NOTE: ab/bin/botFix23r.exe is a later
+   rebuild and is NOT part of this run.
 2. **Strength levers still open** (everything else is closed by measurement):
    search-scope — extending the stochastic solver toward 2v1/1v2 (2v1 WR is
    only 67.4%); opponent-model/search integration; the long-game weakness
