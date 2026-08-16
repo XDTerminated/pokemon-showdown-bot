@@ -195,8 +195,9 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
 - fix21: + opponent PP tracking, [from]-source discrimination, Ditto
   sampleWorld fix, decision-log `called`, review fixes.
 - fix22: + search-retry (rate-limited /search recovery) + gated leaf net.
-- fix23: + stochastic 1v1 endgame solver. Current champion-candidate;
-  paired-ladder validation vs fix22 in progress.
+- fix23: + stochastic 1v1 endgame solver. **CHAMPION as of 2026-08-16**
+  (paired v3 vs fix22: overall null at p=0.816, 1v1 conversion 33% vs 17%
+  at p≈0.07 — promoted as the no-downside superset).
 
 ## Measured baselines to beat
 
@@ -229,7 +230,7 @@ does not exist in this format; strength and consistency are the same variable.
 - **`ab\logs\run-<stamp>\`** — every pool A/B: `botA/B-out.log`, per-side
   `A\`/`B\` working dirs (configs + decisions), server logs.
 - **`ab\bin\`** — frozen binaries (lineage above) + `champion.exe`.
-  **champion.exe is currently fix21**; fix22/fix23 await the paired verdict.
+  **champion.exe is fix23** (promoted 2026-08-16 after the paired v3 verdict).
 - **Auto-memory** (`C:\Users\sgupt\.claude\projects\c--ProgramFolder-pokemon-showdown-bot\memory\`)
   — the closed-lane verdicts (compute, static eval, leaf distillation,
   environment drift). Read before proposing eval/compute work.
@@ -241,17 +242,16 @@ does not exist in this format; strength and consistency are the same variable.
 
 As of 2026-08-11:
 
-1. **IN FLIGHT: paired run v3** — fix23 (botFix23.exe, A/376) vs fix22
-   (botFix22.exe, B/377), 400 games each, 2-concurrent. Interrupted twice
-   (out3: 44-47 / 44-47; out4: 62-61 / 63-60 — cumulative 214/side);
-   relaunched 2026-08-15 for the remaining 186/side (max_battles 186,
-   out5.txt, stop-loss watcher armed). On completion run
-   `tools/audit/paired.py` over the v3 attempts; also check 1v1 conversion
-   vs the 35.8% baseline (fix23's stochastic solver is the change under
-   test — pool legs were even, which was expected for a 13%-of-games
-   feature; the paired diff is the verdict). Then the champion decision:
-   fix23 vs staying on fix21/22. NOTE: ab/bin/botFix23r.exe is a later
-   rebuild and is NOT part of this run.
+1. **RESOLVED 2026-08-16: paired run v3** — fix23 (A/376) vs fix22 (B/377),
+   ~400 games/side across 4 attempts (out3-out6 in acctA/acctB). Verdict:
+   **overall null** (A implied 1332±18, B 1338±18, paired diff -6 Elo,
+   p=0.816); **1v1 conversion favors fix23** (33.3% [18/54] vs 17.4% [8/46],
+   two-prop p≈0.07; reach rates 13.4%/11.5% match the 13.2% baseline). A
+   ~16pp gain in a 13% bucket ≈ 14 Elo, inside the run's sd 25 — conditional
+   and headline are consistent. **Champion decision: fix23 promoted**
+   (superset of fix22, equal overall, mechanism-consistent conditional, no
+   harm evidence); champion.exe = botFix23.exe as of 2026-08-16. NOTE:
+   botFix23r.exe is a later rebuild, not part of this measurement.
 2. **Strength levers still open** (everything else is closed by measurement):
    search-scope — extending the stochastic solver toward 2v1/1v2 (2v1 WR is
    only 67.4%); opponent-model/search integration; the long-game weakness
