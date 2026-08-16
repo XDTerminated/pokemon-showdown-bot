@@ -198,6 +198,10 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
 - fix23: + stochastic 1v1 endgame solver. **CHAMPION as of 2026-08-16**
   (paired v3 vs fix22: overall null at p=0.816, 1v1 conversion 33% vs 17%
   at p≈0.07 — promoted as the no-downside superset).
+- fix24: + the 28 deep-review bug fixes (sim rules, calc, manager, agent;
+  docs/review-2026-08-11.md). Gauntlet PASSED 2026-08-16: 28-32 vs fix23
+  (p=0.70), 30-30 vs fix21 (p=1.0) — both even, cleared as the base for
+  the next feature round. Not yet paired-validated on ladder.
 
 ## Measured baselines to beat
 
@@ -264,8 +268,9 @@ As of 2026-08-11:
    (docs/review-2026-08-11.md — 28 of 36 findings FIXED in-tree with test
    coverage; still open: Encore/confusion sim modeling, the |replace|
    Illusion ledger, battles_ map growth, priority-finisher guard asymmetry).
-   The fixed batch has NOT been pool-gauntleted yet — run one gauntlet
-   before laddering a binary built from it.
+   The fixed batch passed its gauntlet 2026-08-16 as fix24 (both legs even;
+   see binary lineage) — cleared for feature work on top; ladder use still
+   wants its own paired validation.
 4. **The 2500 question** (user asked; honest answer): not reachable with this
    architecture. 1375→~1600 = current loop; beyond ~1900 = self-play RL
    (imperfect-info + simultaneous-move — CFR-style, not vanilla AlphaZero).
