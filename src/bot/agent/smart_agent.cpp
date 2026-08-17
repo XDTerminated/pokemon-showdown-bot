@@ -1239,14 +1239,20 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         for (const auto& mon : state.opponentTeam()) {
             if (!mon.fainted) ++oppAliveCount;
         }
-        // TRUE 1v1, everything revealed: the stochastic solver owns this
-        // outright. Its values are honest win probabilities (chance is
-        // enumerated, not refused), so unlike the chance-free sheet below it
-        // may act on a LOSING sheet too — the maximin row is the best
-        // available gamble, and falling back to MCTS sampling noise from an
-        // exactly-solved position can only be worse. Measured motivation:
-        // 13.2% of games end 1v1 and the bot won 35.8% of them (S33-S36).
-        if (ourAliveCount == 1 && oppAliveCount == 1 && sim.them.hiddenCount == 0) {
+        // Stochastic-solver scope: at most 3 living mons total (1v1, 2v1,
+        // 1v2), everything revealed. The solver owns these outright: its
+        // values are honest win probabilities (chance is enumerated, not
+        // refused — act-chance, accuracy, KO-straddles, speed ties, Protect
+        // success), so unlike the chance-free sheet below it may act on a
+        // LOSING sheet too — the maximin row is the best available gamble,
+        // and falling back to MCTS sampling noise from an exactly-solved
+        // position can only be worse. With a bench mon the machinery is
+        // unchanged: switches are deterministic clicks, a faint's
+        // replacement is forced (one bench mon), and the memo key already
+        // carries full bench identity. Measured motivation: 13.2% of games
+        // end 1v1 at 35.8% pre-solver WR (S33-S36; paired v3 measured the
+        // solver at 33% vs 17% conversion); 2v1-ahead WR is only 67.4%.
+        if (ourAliveCount + oppAliveCount <= 3 && sim.them.hiddenCount == 0) {
             struct EgAgg {
                 double sum = 0;
                 search::Action action;

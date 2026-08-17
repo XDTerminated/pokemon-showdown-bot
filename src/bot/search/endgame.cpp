@@ -401,6 +401,51 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk,
     return out;
 }
 
+// Protect handling for the stochastic solver: success is a real branch, not
+// an EV smear. Certain when fresh, 1/3 on a consecutive click; conditioned on
+// the protector's own click resolving (a fully-slept Protect blocks nothing).
+struct ProtectSpec {
+    bool active = false;    // this side clicked Protect
+    double pSucceed = 0.0;  // block chance GIVEN the click resolves
+};
+
+ProtectSpec protectSpec(const SimSide& side, const Action& a) {
+    ProtectSpec out;
+    if (a.kind != Action::Move || a.moveId != "protect") return out;
+    out.active = true;
+    out.pSucceed = side.mons[side.active].lastMove == "protect" ? 1.0 / 3.0 : 1.0;
+    return out;
+}
+
+// Which clicks Protect intercepts: everything aimed at the foe. Future Sight
+// class is exempt — its damage bypasses Protect on the server, and the sim
+// prices the hit on the click turn.
+bool blockableByProtect(const Action& a, const data::Dex& dex) {
+    if (a.kind != Action::Move || a.moveId.empty()) return false;
+    if (a.moveId == "futuresight" || a.moveId == "doomdesire") return false;
+    const data::MoveData* m = dex.move(a.moveId);
+    if (!m) return false;
+    return m->category != data::MoveCategory::Status || m->targetsFoe;
+}
+
+// Split every acting branch into a blocked arm and a scaled-down original.
+// All blocked arms collapse into one (the successor state doesn't depend on
+// which damage roll Protect swallowed).
+std::vector<ClickBranch> withProtect(const std::vector<ClickBranch>& in, double pBlock) {
+    std::vector<ClickBranch> out;
+    double blockedP = 0.0;
+    for (const auto& br : in) {
+        if (!br.f.acts) {
+            out.push_back(br);
+            continue;
+        }
+        blockedP += br.p * pBlock;
+        if (pBlock < 1.0) out.push_back({br.p * (1.0 - pBlock), br.f});
+    }
+    if (blockedP > 0.0) out.push_back({blockedP, {true, -1, true}});
+    return out;
+}
+
 struct Solver1v1 {
     const data::Dex& dex;
     const double rootEval;
@@ -437,6 +482,20 @@ struct Solver1v1 {
         const std::vector<ClickBranch> ours = clickBranches(mid, mid.us, mid.them, a, b, dex);
         const std::vector<ClickBranch> theirs = clickBranches(mid, mid.them, mid.us, b, a, dex);
 
+        // Protect interception: the protected side's branches transform ONLY
+        // in the joint arms where the Protect click itself resolves — a fully
+        // statused protector blocks nothing, a correlation an independent
+        // product would miss. At most one side transforms (Protect never
+        // targets the foe, so two Protects never intercept each other).
+        const ProtectSpec ourProt = protectSpec(mid.us, a);
+        const ProtectSpec theirProt = protectSpec(mid.them, b);
+        const bool theyBlockUs = theirProt.active && blockableByProtect(a, dex);
+        const bool weBlockThem = ourProt.active && blockableByProtect(b, dex);
+        const std::vector<ClickBranch> oursBlocked =
+            theyBlockUs ? withProtect(ours, theirProt.pSucceed) : ours;
+        const std::vector<ClickBranch> theirsBlocked =
+            weBlockThem ? withProtect(theirs, ourProt.pSucceed) : theirs;
+
         // A speed tie between equal priorities is itself a 50/50: branch both
         // orders. Anything else is deterministic and one order suffices.
         const double pa = clickPriority(mid.us, a, dex, mid.terrain);
@@ -449,20 +508,39 @@ struct Solver1v1 {
                          a.kind == Action::Move && b.kind == Action::Move;
 
         double v = 0.0;
-        for (const auto& ob : ours) {
+        const auto pair = [&](const ClickBranch& ob, const ClickBranch& tb) {
+            const double pw = ob.p * tb.p;
+            if (pw <= 1e-9) return true;
+            spend();
+            if (budgetBlown) return false;
+            if (!tie) {
+                const SimState next = simulateTurnForced(s, a, b, ob.f, tb.f, dex, false);
+                v += pw * value(next, depthLeft - 1);
+            } else {
+                const SimState n1 = simulateTurnForced(s, a, b, ob.f, tb.f, dex, false);
+                const SimState n2 = simulateTurnForced(s, a, b, ob.f, tb.f, dex, true);
+                v += pw * 0.5 * (value(n1, depthLeft - 1) + value(n2, depthLeft - 1));
+            }
+            return true;
+        };
+        if (theyBlockUs) {
             for (const auto& tb : theirs) {
-                const double pw = ob.p * tb.p;
-                if (pw <= 1e-9) continue;
-                spend();
-                if (budgetBlown) return leaf(s);
-                if (!tie) {
-                    const SimState next =
-                        simulateTurnForced(s, a, b, ob.f, tb.f, dex, false);
-                    v += pw * value(next, depthLeft - 1);
-                } else {
-                    const SimState n1 = simulateTurnForced(s, a, b, ob.f, tb.f, dex, false);
-                    const SimState n2 = simulateTurnForced(s, a, b, ob.f, tb.f, dex, true);
-                    v += pw * 0.5 * (value(n1, depthLeft - 1) + value(n2, depthLeft - 1));
+                const auto& ourList = tb.f.acts ? oursBlocked : ours;
+                for (const auto& ob : ourList) {
+                    if (!pair(ob, tb)) return leaf(s);
+                }
+            }
+        } else if (weBlockThem) {
+            for (const auto& ob : ours) {
+                const auto& theirList = ob.f.acts ? theirsBlocked : theirs;
+                for (const auto& tb : theirList) {
+                    if (!pair(ob, tb)) return leaf(s);
+                }
+            }
+        } else {
+            for (const auto& ob : ours) {
+                for (const auto& tb : theirs) {
+                    if (!pair(ob, tb)) return leaf(s);
                 }
             }
         }

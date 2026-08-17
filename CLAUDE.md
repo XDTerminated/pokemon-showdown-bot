@@ -76,12 +76,16 @@ Order matters; earlier stages preempt later ones.
    slower.
 3. **Priority finisher** (Sucker Punch excluded — target must be attacking).
 4. **Sack logic** — scored sacks with a 2-sack-per-mon cap; revenge switch.
-5. **Stochastic 1v1 solver** (`endgameSolve1v1`) — true 1v1, everything
-   revealed: chance is *enumerated* (act-chance, accuracy, speed ties,
-   KO-straddling damage rolls become probability branches over real states via
-   `simulateTurnForced`), values are honest win probabilities, and it preempts
-   **even on losing sheets** (best available gamble). ~13% of games end 1v1;
-   pre-solver WR there was 35.8%.
+5. **Stochastic endgame solver** (`endgameSolve1v1`) — at most 3 living mons
+   total (1v1, 2v1, 1v2), everything revealed: chance is *enumerated*
+   (act-chance, accuracy, speed ties, KO-straddling damage rolls, and
+   Protect success — certain fresh, 1/3 consecutive, conditioned on the
+   protector acting — become probability branches over real states via
+   `simulateTurnForced`), values are honest win probabilities, and it
+   preempts **even on losing sheets** (best available gamble). Switches are
+   deterministic clicks; a faint's replacement is forced with one bench mon.
+   ~13% of games end 1v1 (solver measured 33% vs 17% conversion, paired v3);
+   2v1-ahead WR was 67.4% pre-extension.
 6. **Chance-free <=2v2 solver** (`endgameSolve`) — exact 0/1 only on provably
    diceless lines, heuristic sigmoid leaf otherwise; may preempt only with a
    sheet >= 0.5 (its sub-0.5 sheets are usually EV artifacts).
@@ -256,10 +260,14 @@ As of 2026-08-11:
    (superset of fix22, equal overall, mechanism-consistent conditional, no
    harm evidence); champion.exe = botFix23.exe as of 2026-08-16. NOTE:
    botFix23r.exe is a later rebuild, not part of this measurement.
-2. **Strength levers still open** (everything else is closed by measurement):
-   search-scope — extending the stochastic solver toward 2v1/1v2 (2v1 WR is
-   only 67.4%); opponent-model/search integration; the long-game weakness
-   (25+ turn WR ~25-34%) has no identified mechanism yet — mine before fixing.
+2. **IN FLIGHT: 2v1/1v2 solver extension (fix25)** — stochastic solver scope
+   widened to <=3 living mons + Protect-success enumeration (fixes a fix23
+   solver gap: damage previously sailed through Protect in forced mode;
+   mutation-tested). Gauntlet pending; pre-registered conditional: WR in
+   games reaching <=3-mon endgames, 2v1-ahead vs the 67.4% baseline.
+   **Other levers still open**: opponent-model/search integration; the
+   long-game weakness (25+ turn WR ~25-34%) has no identified mechanism
+   yet — mine before fixing.
 3. **Deferred engineering** (each wants its own pass): decomposing choose()
    (~1200 lines) into pipeline-stage members; porting the im2 imitation
    pipeline into tools/ml; review deferrals from the PP round (Struggle ⇒

@@ -1746,6 +1746,52 @@ int main(int argc, char** argv) {
         CHECK(r.solved);
         CHECK(r.bestValue > 0.02 && r.bestValue < 0.98);
     }
+    {
+        // (f) Protect is enumerated, not transparent: a tox-doomed attacker
+        // cannot cash its guaranteed KO through a fresh Protect. The blocked
+        // turn's end-of-turn tox kills us while they stand -> ~0.0 (the
+        // pre-enumeration solver let the forced damage through and read the
+        // double-KO 0.5).
+        SimState s;
+        SimMon atkr = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        atkr.c.hpPercent = 6;
+        atkr.c.status = "tox";
+        atkr.toxCounter = 1;  // next end-of-turn: 12% -> dead
+        atkr.c.boosts.atk = 6;  // +6 EQ overkills Toxapex: KO is guaranteed
+        s.us.mons.push_back(atkr);
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"protect"}));
+        const EndgameResult r = endgameSolve1v1(s, dex, 8);
+        CHECK(r.solved);
+        CHECK(r.bestValue < 0.1);
+    }
+    {
+        // (g) 2v1: the solver owns the sack-then-revenge line. Fodder Blissey
+        // dies to the boss, the forced replacement Dragapult outspeeds and
+        // its guaranteed darts finish the 45% Garchomp -> near 1.0.
+        SimState s;
+        SimMon fodder = makeMon(dex, "Blissey", 80, {"seismictoss"});
+        fodder.c.hpPercent = 15;
+        s.us.mons.push_back(fodder);
+        s.us.mons.push_back(makeMon(dex, "Dragapult", 80, {"dragondarts"}));
+        SimMon boss = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        boss.c.hpPercent = 45;
+        s.them.mons.push_back(boss);
+        const EndgameResult r = endgameSolve1v1(s, dex, 12);
+        CHECK(r.solved);
+        CHECK(r.bestValue > 0.7);
+    }
+    {
+        // (h) 1v2 the other way: a lone Seismic Toss Blissey into a setup
+        // sweeper with a healthy partner behind it is a lost sheet, and the
+        // solver must SAY so (honest probabilities preempt even losing).
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"swordsdance", "earthquake"}));
+        s.them.mons.push_back(makeMon(dex, "Dragapult", 80, {"dragondarts"}));
+        const EndgameResult r = endgameSolve1v1(s, dex, 12);
+        CHECK(r.solved);
+        CHECK(r.bestValue < 0.35);
+    }
 
     // --- Endgame wall clock: the node count is not a time unit. A node now
     // costs a doubled chance-free check and a full-identity memo probe, and a

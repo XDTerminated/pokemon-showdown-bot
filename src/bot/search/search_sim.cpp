@@ -49,7 +49,7 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
                const std::string& weather, const std::string& terrain, const data::Dex& dex,
                bool defenderSwitchedIn = false, double defenderProtectChance = 0.0,
                std::mt19937* rng = nullptr, int forcedDamagePercent = -1,
-               bool forceAct = false) {
+               bool forceAct = false, bool forcedBlocked = false) {
     SimMon& attacker = atkSide.mons[atkSide.active];
     SimMon& defender = defSide.mons[defSide.active];
     const data::MoveData* move = dex.move(moveId);
@@ -122,6 +122,10 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         if (attacker.fainted()) return false;
     }
     attacker.lastMove = moveId;
+    // The solver's Protect-block arm: the click was an attempt (lastMove
+    // stands, Protect chains and Encore see it) but Protect swallowed it —
+    // no damage, no effects, no Protean retype.
+    if (forcedBlocked) return false;
 
     // Protean / Libero: the user BECOMES the move's type as it uses it — the
     // changed move gets fresh STAB and the user's DEFENSIVE typing is the new
@@ -744,7 +748,8 @@ SimState simulateTurnForced(const SimState& s, const Action& ours, const Action&
         applyMove(atk, def, turn.action->moveId, next.weather, next.terrain, dex,
                   /*defenderSwitchedIn=*/defAct->kind == Action::Switch,
                   /*defenderProtectChance=*/turn.us ? themProtected : usProtected,
-                  /*rng=*/nullptr, turn.forced->damagePercent, /*forceAct=*/true);
+                  /*rng=*/nullptr, turn.forced->damagePercent, /*forceAct=*/true,
+                  /*forcedBlocked=*/turn.forced->blocked);
     }
 
     endOfTurn(next.us, next.them);

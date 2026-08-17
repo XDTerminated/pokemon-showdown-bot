@@ -211,12 +211,16 @@ struct ForcedClick {
     int damagePercent = -1;  // >= 0: a damaging move deals exactly this much
                              // (the solver passes the branch's conditional
                              // damage; -1 keeps the EV path)
+    bool blocked = false;    // the defender's Protect intercepted this click:
+                             // it resolves as an attempt (lastMove set) with
+                             // no damage and no effects
 };
 
 // simulateTurn with both clicks' dice pre-decided. Chance dimensions the
-// solver does NOT enumerate (secondaries, confusion self-hits, Protect odds)
-// stay EV-smeared. themFirstOnTie flips the deterministic speed-tie order so
-// the solver can branch the tie itself.
+// solver does NOT enumerate (secondaries, confusion self-hits) stay
+// EV-smeared; Protect success IS enumerated via ForcedClick::blocked.
+// themFirstOnTie flips the deterministic speed-tie order so the solver can
+// branch the tie itself.
 SimState simulateTurnForced(const SimState& s, const Action& ours, const Action& theirs,
                             const ForcedClick& oursF, const ForcedClick& theirsF,
                             const data::Dex& dex, bool themFirstOnTie = false);
