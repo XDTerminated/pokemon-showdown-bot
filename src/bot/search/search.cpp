@@ -422,54 +422,20 @@ double sweepCensusOf(const SimState& s, const SimMon& threat, const SimSide& vic
         withBodyPress.push_back("bodypress");  // union threat, not in the sampled set
         moves = &withBodyPress;
     }
-    double contested = 0, uncontested = 0;
-    const SimSide& threatSide = (&victims == &s.us) ? s.them : s.us;
-    const double threatSpe =
-        battle::calc::effectiveSpeed(threat.c, threatSide.cond.tailwind, s.weather);
-    for (size_t vi = 0; vi < victims.mons.size(); ++vi) {
-        const SimMon& mon = victims.mons[vi];
+    double penalty = 0;
+    for (const auto& mon : victims.mons) {
         if (mon.fainted()) continue;
         const double dmg = bestMoveDamagePct(s, threat, mon, *moves, &victims.cond, dex);
         // Each victim's fear equals its stake (alive bonus + HP): an OHKO
         // is a whole mon on the ledger, a 2HKO nearly half of one. Bounded
         // by the stake, so the fee can never reward sacking the victim.
         const double stake = kAlive + std::max(0, mon.c.hpPercent);
-        if (dmg >= mon.c.hpPercent) {
-            // UNCONTESTED cleanup kill: a CRIPPLED (<=25% HP) BENCH victim
-            // the threat outspeeds, holding no damaging priority — it will
-            // never act and has no counterplay left, so the kill is realized
-            // material, exempt from the boost scale below. The mined
-            // collapse class (5 sliver-HP mons swept by one healthy
-            // unboosted Jolteon at pwin 0.99) was half-priced by the 0.45
-            // floor exactly when the table couldn't fight back. HEALTHY or
-            // ACTIVE victims keep the scale: a healthy side still has
-            // switches, sacks and chip on the way down (that counterplay is
-            // what the 0.45 floor prices), and the active's imminent KO is
-            // the search tree's own business — banking it at the root
-            // flattens the relative sigmoid leaves.
-            bool victimPriority = false;
-            for (const auto& mid : mon.moves) {
-                const data::MoveData* md = dex.move(mid);
-                if (md && md->priority > 0 &&
-                    md->category != data::MoveCategory::Status) {
-                    victimPriority = true;
-                }
-            }
-            const double victimSpe =
-                battle::calc::effectiveSpeed(mon.c, victims.cond.tailwind, s.weather);
-            if (vi != victims.active && mon.c.hpPercent <= 25 && !victimPriority &&
-                threatSpe > victimSpe) {
-                uncontested += stake;
-            } else {
-                contested += stake;
-            }
-        } else if (2 * dmg >= mon.c.hpPercent) {
-            contested += 0.45 * stake;
-        }
+        if (dmg >= mon.c.hpPercent) penalty += stake;
+        else if (2 * dmg >= mon.c.hpPercent) penalty += 0.45 * stake;
     }
     const double scale = std::clamp(0.45 + 0.15 * offStages, 0.45, 1.0);
     const double survival = std::clamp(threat.c.hpPercent / 60.0, 0.15, 1.0);
-    return (contested * scale + uncontested) * survival;
+    return penalty * scale * survival;
 }
 
 // Maximin over the action matrix at this depth. At the root, instead of a
