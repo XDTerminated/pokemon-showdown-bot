@@ -290,6 +290,114 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 4; ++i) CHECK(pext[i] >= 0.5 / 4.0 - 1e-12);
     }
 
+    // (f) Golden pins: full-precision opponentActionPriors outputs captured
+    // from the pre-refactor implementation (before the feature builder moved
+    // to policy_features.cpp). The shared builder must stay BIT-IDENTICAL for
+    // live inference — these are exact-equality checks, not tolerances. If a
+    // deliberate model/feature change lands, regenerate them (print each
+    // prior with %.17g); never loosen them to a tolerance. The pins are tied
+    // to the SHIPPED net + tables, so a deliberately regenerated policy_net.h
+    // (tools/ml/export_policy_net.py) skips them via the bias fingerprint —
+    // sections (a)-(e) still cover parity and behavior for any net.
+    if (pn::kB2[0] != -0.208826631) {
+        std::printf("golden pins skipped: non-shipped policy_net.h\n");
+    } else {
+        auto pin = [&](const search::SimState& s,
+                       const std::vector<search::Action>& acts,
+                       const std::vector<double>& want) {
+            const auto p = policy::opponentActionPriors(s, acts, dex);
+            CHECK(p.size() == want.size());
+            for (size_t i = 0; i < p.size() && i < want.size(); ++i) {
+                if (p[i] != want[i]) {
+                    std::printf("FAIL golden[%zu]: got %.17g want %.17g\n", i, p[i],
+                                want[i]);
+                    ++failures;
+                }
+            }
+        };
+
+        {  // Plain move-only decision.
+            search::SimState s;
+            s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+            s.them.mons.push_back(
+                makeMon(dex, "Weavile", 80, {"icebeam", "thunderwave"}));
+            pin(s,
+                {{search::Action::Move, "icebeam", 0, false},
+                 {search::Action::Move, "thunderwave", 0, false}},
+                {0.6491683064800744, 0.3508316935199256});
+        }
+
+        {  // Rich state: boosts, status, hazards, hidden mons, lastMoves,
+           // turn, a tera variant and the "" placeholder move.
+            search::SimState s;
+            s.turn = 17;
+            s.us.mons.push_back(
+                makeMon(dex, "Heatran", 85, {"magmastorm", "earthpower"}));
+            s.us.mons.push_back(makeMon(dex, "Rotom-Wash", 84, {"hydropump"}));
+            s.them.mons.push_back(
+                makeMon(dex, "Weavile", 80, {"iceshard", "swordsdance", "knockoff"}));
+            s.them.mons.push_back(makeMon(dex, "Garchomp", 78, {"earthquake"}));
+            s.them.mons.push_back(makeMon(dex, "Slowbro", 88, {"scald"}));
+            s.us.mons[0].c.hpPercent = 63;
+            s.us.mons[0].c.status = "brn";
+            s.us.mons[0].c.boosts.spa = 2;
+            s.us.mons[0].lastMove = "magmastorm";
+            s.them.mons[0].c.hpPercent = 41;
+            s.them.mons[0].c.boosts.atk = 2;
+            s.them.mons[0].c.boosts.spe = 1;
+            s.them.mons[0].lastMove = "knockoff";
+            s.them.mons[1].c.hpPercent = 77;
+            s.them.mons[1].c.status = "tox";
+            s.them.mons[2].c.hpPercent = 100;
+            s.them.hiddenCount = 2;
+            s.them.cond.stealthRock = true;
+            s.them.cond.spikes = 1;
+            s.us.cond.stickyWeb = true;
+            s.themStayStreak = 3;
+            pin(s,
+                {{search::Action::Move, "iceshard", 0, false},
+                 {search::Action::Move, "swordsdance", 0, false},
+                 {search::Action::Move, "knockoff", 0, false},
+                 {search::Action::Move, "knockoff", 0, true},
+                 {search::Action::Move, "", 0, false},
+                 {search::Action::Switch, "", 1, false},
+                 {search::Action::Switch, "", 2, false}},
+                {0.10195930036554782, 0.099192857822071268, 0.24848356189634271,
+                 0.24848356189634271, 0.098704498841531291, 0.10219616340550489,
+                 0.10098005577265937});
+        }
+
+        {  // Profiled opponent, threatened context, stay streak.
+            search::SimState s;
+            s.us.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));
+            s.them.mons.push_back(
+                makeMon(dex, "Weavile", 80, {"iceshard", "swordsdance"}));
+            s.them.mons.push_back(makeMon(dex, "Rotom-Wash", 80, {"hydropump"}));
+            s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+            const std::vector<search::Action> acts = {
+                {search::Action::Move, "iceshard", 0, false},
+                {search::Action::Move, "swordsdance", 0, false},
+                {search::Action::Switch, "", 1, false},
+                {search::Action::Switch, "", 2, false}};
+            pin(s, acts,
+                {0.1702370668025405, 0.19490021144271025, 0.27607978285793605,
+                 0.35878293889681317});
+            s.themProfile.decisions = 20;
+            s.themProfile.pivotRate = 0.6;
+            s.themProfile.setupRate = 0.3;
+            s.themProfile.statusRate = 0.05;
+            pin(s, acts,
+                {0.13058824287095955, 0.17180333134847839, 0.28907029383088295,
+                 0.40853813194967914});
+            s.themProfile.threatPivotRate = 0.0;
+            s.themProfile.threatDecisions = 12;
+            s.themStayStreak = 7;
+            pin(s, acts,
+                {0.14922375339796393, 0.32788172561012174, 0.22502913632803601,
+                 0.29786538466387824});
+        }
+    }
+
     if (failures == 0) {
         std::printf("OK: policy prior checks passed\n");
         return 0;

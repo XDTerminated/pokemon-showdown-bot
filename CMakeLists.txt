@@ -31,6 +31,7 @@ add_library(bot_core STATIC
     src/bot/agent/smart_agent_worlds.cpp
     src/bot/decision_log.cpp
     src/bot/eval/leaf_eval.cpp
+    src/bot/eval/policy_features.cpp
     src/bot/eval/policy_prior.cpp
     src/bot/search/endgame.cpp
     src/bot/search/mcts.cpp
@@ -88,6 +89,12 @@ add_executable(replay-extract tools/replay_extract.cpp)
 target_link_libraries(replay-extract PRIVATE bot_core)
 if(MINGW)
     target_link_options(replay-extract PRIVATE -static)
+endif()
+
+add_executable(policy-featurize tools/policy_featurize.cpp)
+target_link_libraries(policy-featurize PRIVATE bot_core)
+if(MINGW)
+    target_link_options(policy-featurize PRIVATE -static)
 endif()
 
 add_executable(sim-fidelity tools/sim_fidelity.cpp)

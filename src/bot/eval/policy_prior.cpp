@@ -1,6 +1,10 @@
 // Opponent action priors from the im2 imitation policy. Every feature mirrors
 // im2_build.py's semantics with "our" = the ACTING side (here: them) and
-// "opp" = their opponent (here: us). Sim-side approximations, each set to the
+// "opp" = their opponent (here: us). The per-candidate feature builder lives
+// in policy_features.cpp (ONE implementation, shared with the offline
+// featurizer tools/policy_featurize.cpp); this file owns the SimState ->
+// DecisionView mapping and everything downstream of the net scores (softmax,
+// tendency reweight, uniform blend). Sim-side approximations, each set to the
 // value the training pipeline would have produced:
 //  - turn comes from SimState::turn (0 in unit tests; ladder roots set it from
 //    BattleState and simulateTurn increments it per simulated turn).
@@ -23,9 +27,9 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
-#include <unordered_map>
-#include <utility>
+#include <vector>
 
+#include "bot/eval/policy_features.h"
 #include "bot/eval/policy_net.h"
 #include "bot/eval/win_prob.h"
 #include "util/ids.h"
@@ -38,71 +42,6 @@ using search::Action;
 using search::SimMon;
 using search::SimSide;
 using search::SimState;
-
-// Feature indices, matching bot/policy_net.h's exported order exactly
-// (im2_build.py FEATS + im2_train.py PRIOR_FEATS).
-enum Feat {
-    kIsMove, kIsSwitch,
-    kMvPhysical, kMvSpecial, kMvStatus, kMvPriorityPos, kMvBp,
-    kMvStab, kMvEff, kMvEffLog2, kMvImmune, kMvDmgScore, kMvRepeat,
-    kSwBestStabEff, kSwOppThreat, kSwCandDmg, kSwThreatDelta, kSwDmgDelta,
-    kOurHp, kOppHp, kOurBoosts, kOppBoosts, kOurAlive, kOppAlive,
-    kTurn, kHazOur, kHazOpp, kOppLastStatus, kOurStatusBad,
-    kStOurBestDmg, kStOppThreatUs,
-    kSwxOurHp, kSwxOurBoosts, kSwxHazOur, kSwxTurn, kSwxOurStatus,
-    kSwxOppLastStatus, kSwxOurBestDmg, kSwxOppThreatUs,
-    kSwTgtHp, kSwTgtStatus, kSwOppRevmoveEff, kSwOppRevmoveKnown,
-    kPrSpActLog, kPrSpActFreq, kPrSwTargetPop, kPrMvPop,
-};
-static_assert(kPrMvPop + 1 == pn::kFeatures, "feature order out of sync");
-
-// Pokedex types by species, im2_build.py's species_types (Normal fallback).
-// Empty ids (test fixtures without a species name) skip the dex entirely —
-// Dex::species("")'s prefix-fallback loop underflows on an empty string.
-const std::vector<std::string>& speciesTypes(const std::string& species,
-                                             const data::Dex& dex) {
-    static const std::vector<std::string> kNormalOnly = {"Normal"};
-    const data::Species* sp = species.empty() ? nullptr : dex.species(species);
-    return (sp != nullptr && !sp->types.empty()) ? sp->types : kNormalOnly;
-}
-
-// Best pool damage proxy per attack type: bp/100 (60 for variable-power) with
-// a 1.5x STAB factor, maximized over the species' randbats role-union pool —
-// training's threat_table. Cached: MCTS calls this per initNode.
-using ThreatTable = std::vector<std::pair<std::string, double>>;
-const ThreatTable& threatTable(const std::string& speciesId, const data::Dex& dex) {
-    static thread_local std::unordered_map<std::string, ThreatTable> cache;
-    auto it = cache.find(speciesId);
-    if (it != cache.end()) return it->second;
-    const std::vector<std::string>& stypes = speciesTypes(speciesId, dex);
-    std::unordered_map<std::string, double> best;
-    const data::RandbatsSet* rb =
-        speciesId.empty() ? nullptr : dex.randbats(speciesId);
-    if (rb != nullptr) {
-        for (const std::string& mid : rb->allMoves()) {
-            const data::MoveData* md = dex.move(mid);
-            if (md == nullptr || md->category == data::MoveCategory::Status) continue;
-            const int bp = md->basePower > 0 ? md->basePower : 60;
-            const bool stab =
-                std::find(stypes.begin(), stypes.end(), md->type) != stypes.end();
-            const double v = bp / 100.0 * (stab ? 1.5 : 1.0);
-            double& cur = best[md->type];
-            if (v > cur) cur = v;
-        }
-    }
-    ThreatTable tt(best.begin(), best.end());
-    return cache.emplace(speciesId, std::move(tt)).first->second;
-}
-
-// max over the table of value x type effectiveness into defTypes.
-double bestEffDamage(const ThreatTable& tt, const std::vector<std::string>& defTypes,
-                     const data::Dex& dex) {
-    double best = 0.0;
-    for (const auto& [type, v] : tt) {
-        best = std::max(best, v * dex.effectiveness(type, defTypes));
-    }
-    return best;
-}
 
 // Population base rates of the profiled action classes, measured over the
 // S27 live rows (share of all opponent decisions that were voluntary
@@ -173,20 +112,6 @@ int aliveCount(const SimSide& side) {
 
 }  // namespace
 
-bool speciesThreatens(const std::string& attacker, const std::string& defender,
-                      const data::Dex& dex) {
-    const std::string atkSid = util::toId(attacker);
-    const std::string defSid = util::toId(defender);
-    if (atkSid.empty() || defSid.empty()) return false;
-    // threatTable's keys are exactly the types of the pool's damaging moves;
-    // the >= 2.0 bar is the same one the S27 baseline was measured under.
-    const std::vector<std::string>& defTypes = speciesTypes(defSid, dex);
-    for (const auto& [type, v] : threatTable(atkSid, dex)) {
-        if (dex.effectiveness(type, defTypes) >= 2.0) return true;
-    }
-    return false;
-}
-
 std::vector<double> opponentActionPriors(const SimState& s,
                                          const std::vector<Action>& theirActions,
                                          const data::Dex& dex) {
@@ -198,124 +123,41 @@ std::vector<double> opponentActionPriors(const SimState& s,
     // Acting side = them; "opp" from their perspective = us.
     const SimMon& act = s.them.mons[s.them.active];
     const SimMon& opp = s.us.mons[s.us.active];
-    const std::string actSid = util::toId(act.c.species);
-    const std::string oppSid = util::toId(opp.c.species);
-    const std::vector<std::string>& actTypes = speciesTypes(actSid, dex);
-    const std::vector<std::string>& oppTypes = speciesTypes(oppSid, dex);
-    const ThreatTable& actTt = threatTable(actSid, dex);
-    const ThreatTable& oppTt = threatTable(oppSid, dex);
-    const double stOurBestDmg = bestEffDamage(actTt, oppTypes, dex);
-    const double stOppThreatUs = bestEffDamage(oppTt, actTypes, dex);
 
-    const double ourHp = std::max(0, act.c.hpPercent) / 100.0;
-    const double oppHp = std::max(0, opp.c.hpPercent) / 100.0;
-    const double ourBoosts = positiveBoostSum(act.c.boosts);
-    const double oppBoosts = positiveBoostSum(opp.c.boosts);
-    const double ourAlive = aliveCount(s.them) / 6.0;
-    const double oppAlive = aliveCount(s.us) / 6.0;
-    const double turn = std::min(s.turn, 40) / 20.0;
-    const double hazOur = hazardScore(s.them.cond);
-    const double hazOpp = hazardScore(s.us.cond);
-    const double ourStatusBad = act.c.status.empty() ? 0.0 : 1.0;
-
-    // Their opponent's (= our) last move: category flag plus the revealed
-    // damaging type the switch-target features price incoming hits with.
-    const data::MoveData* oppLastMv =
-        opp.lastMove.empty() ? nullptr : dex.move(opp.lastMove);
-    const double oppLastStatus =
-        (oppLastMv != nullptr && oppLastMv->category == data::MoveCategory::Status)
-            ? 1.0
-            : 0.0;
-    const bool oppRevKnown =
-        oppLastMv != nullptr && oppLastMv->category != data::MoveCategory::Status;
-
-    const double spTot = pn::spTot(actSid);
+    DecisionView view;
+    view.actSpecies = act.c.species;
+    view.actHpPct = act.c.hpPercent;
+    view.actStatus = act.c.status;
+    view.actBoostSum = positiveBoostSum(act.c.boosts);
+    view.actLastMove = act.lastMove;
+    view.oppSpecies = opp.c.species;
+    view.oppHpPct = opp.c.hpPercent;
+    view.oppBoostSum = positiveBoostSum(opp.c.boosts);
+    view.oppLastMove = opp.lastMove;
+    view.actAlive = aliveCount(s.them);
+    view.oppAlive = aliveCount(s.us);
+    view.turn = s.turn;
+    view.hazAct = hazardScore(s.them.cond);
+    view.hazOpp = hazardScore(s.us.cond);
+    const DecisionContext ctx = makeDecisionContext(view, dex);
+    const PriorTables& tables = bakedPriorTables();
 
     std::vector<double> scores(n);
+    double f[pn::kFeatures];
     for (size_t ai = 0; ai < n; ++ai) {
         const Action& a = theirActions[ai];
-        double f[pn::kFeatures] = {};
-        f[kOurHp] = ourHp;
-        f[kOppHp] = oppHp;
-        f[kOurBoosts] = ourBoosts;
-        f[kOppBoosts] = oppBoosts;
-        f[kOurAlive] = ourAlive;
-        f[kOppAlive] = oppAlive;
-        f[kTurn] = turn;
-        f[kHazOur] = hazOur;
-        f[kHazOpp] = hazOpp;
-        f[kOppLastStatus] = oppLastStatus;
-        f[kOurStatusBad] = ourStatusBad;
-        f[kStOurBestDmg] = stOurBestDmg;
-        f[kStOppThreatUs] = stOppThreatUs;
-
-        int cnt = 0;  // leave-one-out species-action count (full at inference)
+        CandidateView cand;
         if (a.kind == Action::Move) {
-            f[kIsMove] = 1.0;
-            if (const data::MoveData* md = dex.move(a.moveId)) {
-                const bool status = md->category == data::MoveCategory::Status;
-                if (md->category == data::MoveCategory::Physical) {
-                    f[kMvPhysical] = 1.0;
-                } else if (md->category == data::MoveCategory::Special) {
-                    f[kMvSpecial] = 1.0;
-                } else {
-                    f[kMvStatus] = 1.0;
-                }
-                if (md->priority > 0) f[kMvPriorityPos] = 1.0;
-                const int bp =
-                    (md->basePower <= 0 && !status) ? 60 : std::max(md->basePower, 0);
-                f[kMvBp] = bp / 100.0;
-                const bool stab = std::find(actTypes.begin(), actTypes.end(),
-                                            md->type) != actTypes.end();
-                f[kMvStab] = stab ? 1.0 : 0.0;
-                if (!status) {
-                    const double e = dex.effectiveness(md->type, oppTypes);
-                    f[kMvEff] = e;
-                    f[kMvEffLog2] = std::log2(std::max(e, 0.125));
-                    if (e == 0) f[kMvImmune] = 1.0;
-                    f[kMvDmgScore] = bp / 100.0 * e * (stab ? 1.5 : 1.0);
-                }
-                if (a.moveId == act.lastMove) f[kMvRepeat] = 1.0;
-            }
-            cnt = pn::spActCount(actSid, a.moveId, /*isSwitch=*/false);
-            f[kPrMvPop] = std::log1p(pn::mvPop(a.moveId));
+            cand.isSwitch = false;
+            cand.moveId = a.moveId;
         } else {
             const SimMon& tgt = s.them.mons[a.switchTo];
-            const std::string tgtSid = util::toId(tgt.c.species);
-            const std::vector<std::string>& tgtTypes = speciesTypes(tgtSid, dex);
-            f[kIsSwitch] = 1.0;
-            double bestStab = 0.0;
-            for (const std::string& t : tgtTypes) {
-                bestStab = std::max(bestStab, dex.effectiveness(t, oppTypes));
-            }
-            f[kSwBestStabEff] = tgtTypes.empty() ? 1.0 : bestStab;
-            const double threat = bestEffDamage(oppTt, tgtTypes, dex);
-            const double candDmg =
-                bestEffDamage(threatTable(tgtSid, dex), oppTypes, dex);
-            f[kSwOppThreat] = threat;
-            f[kSwCandDmg] = candDmg;
-            f[kSwThreatDelta] = threat - stOppThreatUs;
-            f[kSwDmgDelta] = candDmg - stOurBestDmg;
-            f[kSwxOurBestDmg] = stOurBestDmg;
-            f[kSwxOppThreatUs] = stOppThreatUs;
-            f[kSwxOurHp] = ourHp;
-            f[kSwxOurBoosts] = ourBoosts;
-            f[kSwxHazOur] = hazOur;
-            f[kSwxTurn] = turn;
-            f[kSwxOurStatus] = ourStatusBad;
-            f[kSwxOppLastStatus] = oppLastStatus;
-            f[kSwTgtHp] = std::max(0, tgt.c.hpPercent) / 100.0;
-            f[kSwTgtStatus] = tgt.c.status.empty() ? 0.0 : 1.0;
-            if (oppRevKnown) {
-                f[kSwOppRevmoveEff] = dex.effectiveness(oppLastMv->type, tgtTypes);
-                f[kSwOppRevmoveKnown] = 1.0;
-            }
-            cnt = pn::spActCount(actSid, tgtSid, /*isSwitch=*/true);
-            f[kPrSwTargetPop] = std::log1p(pn::swPop(tgtSid));
+            cand.isSwitch = true;
+            cand.tgtSpecies = tgt.c.species;
+            cand.tgtHpPct = tgt.c.hpPercent;
+            cand.tgtStatus = tgt.c.status;
         }
-        f[kPrSpActLog] = std::log1p(cnt);
-        f[kPrSpActFreq] = cnt / (1.0 + spTot);
-
+        candidateFeatures(ctx, cand, dex, tables, f);
         scores[ai] = pn::policyScoreNet(f);
     }
 
