@@ -1673,6 +1673,36 @@ int main(int argc, char** argv) {
         CHECK(!endgameTurnChanceFree(t, eq, teraRoost, dex));
     }
 
+    // --- Sweep census: an uncontested cleanup kill — a crippled (<=25% HP)
+    // BENCH victim the threat outspeeds, with no damaging priority — is
+    // realized material: full stake, exempt from the unboosted 0.45 scale.
+    // A slower threat's identical OHKOs, and the ACTIVE victim (the search
+    // tree's own business), stay boost-scaled. (Mined collapse class:
+    // healthy unboosted cleanup sweeps of sliver-HP tables read pwin 0.99.) ---
+    {
+        SimMon active = makeMon(dex, "Blissey", 80, {"seismictoss"});
+        active.c.hpPercent = 3;
+        SimMon bench1 = makeMon(dex, "Skeledirge", 80, {"torchsong"});
+        bench1.c.hpPercent = 3;
+        SimMon bench2 = makeMon(dex, "Pikachu", 80, {"thunderbolt"});
+        bench2.c.hpPercent = 4;
+
+        SimState s;
+        s.us.mons = {active, bench1, bench2};
+        s.them.mons.push_back(makeMon(dex, "Jolteon", 80, {"thunderbolt"}));
+        const double fastFee = activeSweepCensus(s, dex);  // outspeeds the table
+
+        SimState s2;
+        s2.us.mons = {active, bench1, bench2};
+        s2.them.mons.push_back(makeMon(dex, "Copperajah", 80, {"earthquake"}));
+        const double slowFee = activeSweepCensus(s2, dex);  // slower than all
+
+        // fast: bench stakes (33 + 34) at full + active (33) scaled ~= 82;
+        // slow: all three scaled: ~45.
+        CHECK(fastFee > 75);
+        CHECK(fastFee > 1.5 * slowFee);
+    }
+
     // --- STOCHASTIC 1v1 solver: chance enumerated, not refused. The values
     // are honest win probabilities; the chance-free solver's whole failure
     // class ("a line we win 80% of the time reads as a forced loss") must
