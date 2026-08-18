@@ -308,8 +308,13 @@ As of 2026-08-11:
    0.631 held-out (shipped net: 0.318/0.628). Shipped policy_net.h
    unchanged — a retrained net is a ready A/B candidate (grow the corpus
    with ml/scrape.py first; rating-conditioning is the untried lever).
-   KNOWN FLAKE: agent-test occasionally fails at agent_test.cpp:1814
-   (fix25 endgame-vs-MCTS assertion, sampling noise; rerun passes).
+   (The agent-test "flake" at 1814 is FIXED 2026-08-18: it was a stale
+   pre-fix25 fixture — 2-ours-vs-1-theirs now correctly belongs to the
+   stochastic solver, so the chance-free never-preempt check needed a
+   genuine 2v2; 0/6 failures after.) NEXT: fix27 candidate = fix25 +
+   policy_net v4 (retrained, 5000-replay corpus, held-out 0.338/0.645 vs
+   shipped 0.318/0.628) — gauntlet pending; conditional: WR in games with
+   >= 15 logged opponent decisions (highest model blend weight).
    **Deferred engineering** (each wants its own pass): decomposing choose()
    (~1200 lines) into pipeline-stage members; review deferrals from the PP
    round (Struggle ⇒ all-moves-unselectable inference, Pressure's 2x PP

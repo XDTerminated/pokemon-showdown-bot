@@ -1796,8 +1796,11 @@ int main(int argc, char** argv) {
         }
         {  // LOSING 2v2 stays on the CHANCE-FREE solver, which may never
            // preempt toward a loss (its exact-looking 0s are usually
-           // EV-smearing artifacts): two of ours vs their Garchomp falls
-           // through to the search.
+           // EV-smearing artifacts). GENUINE 2v2 required: fix25 moved
+           // 2v1/1v2 into the stochastic solver (which rightly preempts on
+           // losing sheets), so the old 2-ours-vs-1-theirs fixture became a
+           // stochastic case whose outcome depended on solver timing — the
+           // agent-test "flake" at this line was that stale premise.
             battle::Request lostReq;
             lostReq.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
             lostReq.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
@@ -1805,8 +1808,18 @@ int main(int argc, char** argv) {
                 makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
             lostReq.team.push_back(
                 makeSlot(dex, "Chansey", 80, {"seismictoss"}, 100, false));
-            const battle::BattleState state =
-                makeState(endgameFrame("eg-lost2", "Blissey", "Garchomp"));
+            std::string frame2 =
+                ">battle-gen9randombattle-eg-lost2\n|player|p1|OurBot|169|\n";
+            frame2 += "|switch|p1a: Us|Blissey, L80|100/100\n";
+            for (int i = 0; i < 4; ++i) {
+                const std::string nick = "p2a: D" + std::to_string(i);
+                frame2 += "|switch|" + nick + "|" + std::string(deadFoes[i]) +
+                          ", L80|100/100\n";
+                frame2 += "|faint|" + nick + "\n";
+            }
+            frame2 += "|switch|p2a: Foe2|Dragonite, L80|100/100\n";
+            frame2 += "|switch|p2a: Foe|Garchomp, L80|100/100\n";
+            const battle::BattleState state = makeState(frame2);
             bot::SmartAgent agent(dex, 2, /*useMcts=*/true, /*searchTimeMs=*/400,
                                   /*sampleWorlds=*/2);
             const std::string choice = agent.choose(lostReq, state);
