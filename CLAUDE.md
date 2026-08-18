@@ -313,8 +313,13 @@ As of 2026-08-11:
    stochastic solver, so the chance-free never-preempt check needed a
    genuine 2v2; 0/6 failures after.) NEXT: fix27 candidate = fix25 +
    policy_net v4 (retrained, 5000-replay corpus, held-out 0.338/0.645 vs
-   shipped 0.318/0.628) — gauntlet pending; conditional: WR in games with
-   >= 15 logged opponent decisions (highest model blend weight).
+   shipped 0.318/0.628). Gauntlet MIXED 2026-08-18: leg 1 vs fix25 32-28;
+   leg 2 vs fix23 pooled 55-65 (45.8%, one game above the pre-declared
+   45% block line after a 60-game extension); >=15-decision conditional
+   flat-negative (45.3% vs 52.2%). Per the pre-declared rule, paired v5
+   decides: fix27 (A/376) vs fix25 (B/377), 400/side, out8.txt, launched
+   2026-08-18. Honest prior: likely null (offline-accuracy gains may not
+   convert — the leaf-distillation shape); revert the net if so.
    **Deferred engineering** (each wants its own pass): decomposing choose()
    (~1200 lines) into pipeline-stage members; review deferrals from the PP
    round (Struggle ⇒ all-moves-unselectable inference, Pressure's 2x PP
