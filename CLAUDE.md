@@ -213,11 +213,15 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
 
 ## Measured baselines to beat
 
-1v1 endings: 13.2% of games, 35.8% WR pre-fix23. Blown leads: ~19-25% at
-pwin>=0.7 per session. Long games (25+ turns): ~25-34% WR, mostly never-ahead
-grinds plus fast late collapses (~30% of collapses coincide with opponent
-setup). Best human randbats GXE is ~94% — "never loses to weaker players"
-does not exist in this format; strength and consistency are the same variable.
+1v1 endings: 13.2% of games, 35.8% WR pre-fix23 (fix25 measured 36% vs
+fix23's 28% in paired v4). Blown leads: ~19-25% at pwin>=0.7 per session.
+Long games: raw "25+ turns ~25-34% WR" is HALF selection artifact (forfeit
+asymmetry — see docs/longgame-mining-2026-08-18.md); the position-conditioned
+residual is ~10pp, driven by opponent setup while we lead, undiscounted
+hidden-mon/banked-tera optionality, and multi-mon cleanup misevaluation.
+A +1-mon lead at turn 25 converts only 41%. Best human randbats GXE is ~94%
+— "never loses to weaker players" does not exist in this format; strength
+and consistency are the same variable.
 
 ## State: where everything lives on disk
 
@@ -278,9 +282,18 @@ As of 2026-08-11:
    reach<=3 40.2% vs 33.7%, 2v1-ahead 66.7% vs 58.7%, 1v1 36.2% vs 28.0%.
    **fix25 PROMOTED to champion** (superset + passed gauntlet + positive
    headline + three aligned conditionals; champion.exe = botFix25.exe).
-   **Other levers still open**: opponent-model/search integration; the
-   long-game weakness (25+ turn WR ~25-34%) has no identified mechanism
-   yet — mine before fixing.
+   **Long-game weakness MINED 2026-08-18** (docs/longgame-mining-2026-08-18.md):
+   ~half the headline was forfeit-asymmetry selection (wins end early by
+   opponent forfeit, losses run long — never use raw length-bucketed WR);
+   real mechanisms, ranked: opponent setup converting while we're ahead
+   (~4-5% of games), leads not discounted for hidden mons + banked tera
+   (~2-3%), multi-mon cleanup misevaluation — 5v1 alive lead at sliver HP
+   priced 0.99 vs a healthy sweeper (~1-1.5%). NEXT FEATURE ROUND: eval
+   terms for exactly these three (lead-optionality discount, boost-accrual
+   pricing while ahead, HP-weighted cleanup vulnerability), on fix25 base.
+   **Other levers still open**: opponent-model/search integration;
+   never-ahead grinds (12% of games at 7.5% WR) are decided turns 2-10 —
+   separate early-game mining wanted.
 3. **Deferred engineering** (each wants its own pass): decomposing choose()
    (~1200 lines) into pipeline-stage members; porting the im2 imitation
    pipeline into tools/ml; review deferrals from the PP round (Struggle ⇒
