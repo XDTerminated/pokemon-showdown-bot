@@ -57,9 +57,11 @@ src/bot/eval/   policy_prior   imitation-net prior over THEIR actions
 src/bot/        decision_log   decisions.jsonl writer
 src/data/       dex loader for data/*.json (pokedex, moves, randbats, ...)
 src/util/       config (json), id normalization
-tools/          replay_extract + sim_fidelity (C++, built by CMake);
-                audit/ (session.py library, audit.py + paired.py CLIs);
-                ml/ (distill_leaf.py + export_leaf_net.py) — see tools/README.md
+tools/          replay_extract + sim_fidelity + policy_featurize (C++, built
+                by CMake); audit/ (session.py library, audit.py + paired.py
+                CLIs); ml/ (train_policy.py + export_policy_net.py for the
+                policy net; distill_leaf.py + export_leaf_net.py for the
+                closed leaf lane) — see tools/README.md
 ab/             run-ab.ps1 local A/B harness + vendored Showdown server + bin/
 ml/             replay corpus (2000 games), imitation rows
 tests/          the 8 suites
@@ -297,11 +299,22 @@ As of 2026-08-11:
    **Other levers still open**: opponent-model/search integration;
    never-ahead grinds (12% of games at 7.5% WR) are decided turns 2-10 —
    separate early-game mining wanted.
-3. **Deferred engineering** (each wants its own pass): decomposing choose()
-   (~1200 lines) into pipeline-stage members; porting the im2 imitation
-   pipeline into tools/ml; review deferrals from the PP round (Struggle ⇒
-   all-moves-unselectable inference, Pressure's 2x PP drain, Zoroark ledger
-   migration); remaining open items from the 2026-08-11 deep review
+3. **RESOLVED 2026-08-18: im2 pipeline rebuilt in-repo** (the original
+   scripts were lost with the old scratchpad): shared C++ featurizer
+   (src/bot/eval/policy_features.*, ONE implementation for live inference
+   and tools/policy_featurize) kills the train/serve skew by construction;
+   tools/ml/train_policy.py + export_policy_net.py complete the loop.
+   Refactor golden-pinned bit-identical; retrained-on-v3 net scores 0.329/
+   0.631 held-out (shipped net: 0.318/0.628). Shipped policy_net.h
+   unchanged — a retrained net is a ready A/B candidate (grow the corpus
+   with ml/scrape.py first; rating-conditioning is the untried lever).
+   KNOWN FLAKE: agent-test occasionally fails at agent_test.cpp:1814
+   (fix25 endgame-vs-MCTS assertion, sampling noise; rerun passes).
+   **Deferred engineering** (each wants its own pass): decomposing choose()
+   (~1200 lines) into pipeline-stage members; review deferrals from the PP
+   round (Struggle ⇒ all-moves-unselectable inference, Pressure's 2x PP
+   drain, Zoroark ledger migration); remaining open items from the
+   2026-08-11 deep review
    (docs/review-2026-08-11.md — 28 of 36 findings FIXED in-tree with test
    coverage; still open: Encore/confusion sim modeling, the |replace|
    Illusion ledger, battles_ map growth, priority-finisher guard asymmetry).
