@@ -205,7 +205,11 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
 - fix24: + the 28 deep-review bug fixes (sim rules, calc, manager, agent;
   docs/review-2026-08-11.md). Gauntlet PASSED 2026-08-16: 28-32 vs fix23
   (p=0.70), 30-30 vs fix21 (p=1.0) — both even, cleared as the base for
-  the next feature round. Not yet paired-validated on ladder.
+  the next feature round.
+- fix25: + 2v1/1v2 stochastic solver scope + Protect-success enumeration
+  (on fix24). **CHAMPION as of 2026-08-18** (gauntlet passed both legs;
+  paired v4 vs fix23 +16 Elo at p=0.52 with all three endgame
+  conditionals directionally positive; champion.exe = botFix25.exe).
 
 ## Measured baselines to beat
 
@@ -265,11 +269,15 @@ As of 2026-08-11:
    solver gap: damage previously sailed through Protect in forced mode;
    mutation-tested). Gauntlet PASSED 2026-08-18: leg 1 vs fix23 33-27
    pooled (17-19 + 16-8; runs 20260816-215112, 20260818-000624), leg 2 vs
-   fix21 33-27 (run 20260818-002701). Pre-registered conditionals landed:
-   fix25 won 75% (30/40) of its games reaching <=3-mon endgames vs 25-33%
-   for the opponents in theirs, and converted 2v1-ahead at 89.7% (26/29)
-   vs the 67.4% ladder baseline. Paired ladder run v4 (fix25 A/376 vs
-   fix23 B/377, 400/side, out7.txt) launched 2026-08-18 — the real verdict.
+   fix21 33-27 (run 20260818-002701). Pool conditionals: fix25 won 75%
+   (30/40) of its <=3-mon endgame games, 2v1-ahead 89.7% (26/29).
+   **Paired v4 RESOLVED 2026-08-18** (fix25 A/376 vs fix23 B/377,
+   ~400/side, out7.txt): headline +16 Elo for fix25 (A implied 1350±18 vs
+   B 1333±18, p=0.515 — inside noise, consistent with the ~14 Elo
+   predicted effect); ladder conditionals all directionally fix25:
+   reach<=3 40.2% vs 33.7%, 2v1-ahead 66.7% vs 58.7%, 1v1 36.2% vs 28.0%.
+   **fix25 PROMOTED to champion** (superset + passed gauntlet + positive
+   headline + three aligned conditionals; champion.exe = botFix25.exe).
    **Other levers still open**: opponent-model/search integration; the
    long-game weakness (25+ turn WR ~25-34%) has no identified mechanism
    yet — mine before fixing.
