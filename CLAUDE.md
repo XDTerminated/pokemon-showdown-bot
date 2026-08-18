@@ -263,12 +263,13 @@ As of 2026-08-11:
 2. **IN FLIGHT: 2v1/1v2 solver extension (fix25)** — stochastic solver scope
    widened to <=3 living mons + Protect-success enumeration (fixes a fix23
    solver gap: damage previously sailed through Protect in forced mode;
-   mutation-tested). Gauntlet leg 1 vs fix23 PARTIAL (user-stopped
-   2026-08-16): 17-19 of 36 games, p=0.87 (logs:
-   ab/logs/run-20260816-215112). TO RESUME: ~24 more games vs fix23 (pool
-   the counts), then leg 2 vs fix21; pre-registered conditional: WR in
-   games reaching <=3-mon endgames, 2v1-ahead vs the 67.4% baseline
-   (mine the per-side decisions.jsonl in the run dirs).
+   mutation-tested). Gauntlet PASSED 2026-08-18: leg 1 vs fix23 33-27
+   pooled (17-19 + 16-8; runs 20260816-215112, 20260818-000624), leg 2 vs
+   fix21 33-27 (run 20260818-002701). Pre-registered conditionals landed:
+   fix25 won 75% (30/40) of its games reaching <=3-mon endgames vs 25-33%
+   for the opponents in theirs, and converted 2v1-ahead at 89.7% (26/29)
+   vs the 67.4% ladder baseline. Paired ladder run v4 (fix25 A/376 vs
+   fix23 B/377, 400/side, out7.txt) launched 2026-08-18 — the real verdict.
    **Other levers still open**: opponent-model/search integration; the
    long-game weakness (25+ turn WR ~25-34%) has no identified mechanism
    yet — mine before fixing.
