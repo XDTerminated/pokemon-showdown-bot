@@ -75,3 +75,19 @@ should be shaped as (a) a lead-discount for hidden mons + banked tera,
 (b) pricing opponent boost accumulation harder while ahead, and (c)
 HP-weighted cleanup vulnerability (can their healthy fast mon run our
 crippled table?) — mechanisms 2-4 directly.
+
+## Attempt log
+
+- **fix26 (2026-08-18, NULLED and reverted)**: mechanism 4 via the sweep
+  census — uncontested cleanup kills of crippled (<=25% HP) bench mons
+  priced at full stake, exempt from the unboosted 0.45 scale. Gauntlet:
+  26-34 vs fix25 (p=0.37), 29-31 vs fix23 (p=0.90); pooled conditionals
+  went AGAINST it (held-lead@0.7: 83.1% vs opponents' 87.9%; +1-mon@t25:
+  64.3% vs 72.7%). No benefit signal anywhere; reverted (git 3b20054,
+  binary kept as ab/bin/botFix26.exe for the record). Lesson: the census
+  feeds gates beyond the eval (>80 band collapse, sack logic) — inflating
+  cleanup fees changes behavior in ways the mined mechanism didn't ask
+  for. The mechanism itself (cleanup misevaluation) remains valid and
+  unaddressed; the next attempt should price it OUTSIDE the census (e.g.,
+  a separate additive term that doesn't move the census-derived gates),
+  or at the pwin/gating layer instead of the eval.

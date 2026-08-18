@@ -288,9 +288,12 @@ As of 2026-08-11:
    real mechanisms, ranked: opponent setup converting while we're ahead
    (~4-5% of games), leads not discounted for hidden mons + banked tera
    (~2-3%), multi-mon cleanup misevaluation — 5v1 alive lead at sliver HP
-   priced 0.99 vs a healthy sweeper (~1-1.5%). NEXT FEATURE ROUND: eval
-   terms for exactly these three (lead-optionality discount, boost-accrual
-   pricing while ahead, HP-weighted cleanup vulnerability), on fix25 base.
+   priced 0.99 vs a healthy sweeper (~1-1.5%). First attempt (fix26,
+   census-side cleanup term) NULLED and reverted 2026-08-18 — headline
+   26-34/29-31, conditionals negative; see the attempt log in
+   docs/longgame-mining-2026-08-18.md before retrying (next attempt should
+   live OUTSIDE the census, whose value feeds the >80 band-collapse and
+   sack gates). Mechanisms remain valid and unaddressed.
    **Other levers still open**: opponent-model/search integration;
    never-ahead grinds (12% of games at 7.5% WR) are decided turns 2-10 —
    separate early-game mining wanted.
