@@ -317,9 +317,15 @@ As of 2026-08-11:
    leg 2 vs fix23 pooled 55-65 (45.8%, one game above the pre-declared
    45% block line after a 60-game extension); >=15-decision conditional
    flat-negative (45.3% vs 52.2%). Per the pre-declared rule, paired v5
-   decides: fix27 (A/376) vs fix25 (B/377), 400/side, out8.txt, launched
-   2026-08-18. Honest prior: likely null (offline-accuracy gains may not
-   convert — the leaf-distillation shape); revert the net if so.
+   decides: fix27 (A/376) vs fix25 (B/377), 400/side, out8.txt. PAUSED
+   2026-08-18 (user-stopped, clean drain) at A 88-93 / B 94-90 —
+   near-even, mildly negative. TO RESUME: clear stop.grind in acctA/acctB,
+   set max_battles to remaining (~219/216), relaunch botFix27/botFix25
+   into out9.txt, pool with out8 for the verdict. ALTERNATIVE (defensible
+   given the negative conditional): abandon fix27 now, revert the v4 net
+   commit (d17edb7 — net only, keep the test fix), keep fix25 champion.
+   Honest prior either way: likely null (offline-accuracy gains may not
+   convert — the leaf-distillation shape).
    **Deferred engineering** (each wants its own pass): decomposing choose()
    (~1200 lines) into pipeline-stage members; review deferrals from the PP
    round (Struggle ⇒ all-moves-unselectable inference, Pressure's 2x PP
