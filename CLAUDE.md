@@ -316,16 +316,22 @@ As of 2026-08-11:
    shipped 0.318/0.628). Gauntlet MIXED 2026-08-18: leg 1 vs fix25 32-28;
    leg 2 vs fix23 pooled 55-65 (45.8%, one game above the pre-declared
    45% block line after a 60-game extension); >=15-decision conditional
-   flat-negative (45.3% vs 52.2%). Per the pre-declared rule, paired v5
-   decides: fix27 (A/376) vs fix25 (B/377), 400/side, out8.txt. PAUSED
-   2026-08-18 (user-stopped, clean drain) at A 88-93 / B 94-90 —
-   near-even, mildly negative. TO RESUME: clear stop.grind in acctA/acctB,
-   set max_battles to remaining (~219/216), relaunch botFix27/botFix25
-   into out9.txt, pool with out8 for the verdict. ALTERNATIVE (defensible
-   given the negative conditional): abandon fix27 now, revert the v4 net
-   commit (d17edb7 — net only, keep the test fix), keep fix25 champion.
-   Honest prior either way: likely null (offline-accuracy gains may not
-   convert — the leaf-distillation shape).
+   flat-negative (45.3% vs 52.2%). **Paired v5 RESOLVED 2026-08-20:
+   fix27 REJECTED** — full 400/side across 5 attempts (out8-out12;
+   fragmented by a network outage and machine sleep, all games banked):
+   A(fix27) implied 1339±18 vs B(fix25) 1385±18, **paired diff -46 Elo
+   (z=-1.80, p=0.073)** — the most negative paired result recorded.
+   v4 net reverted (policy_net.h restored to shipped; golden pins
+   re-verified byte-original; the featurize/train/export tooling and the
+   5000-replay corpus stay). **fix25 remains champion.** POLICY-LANE
+   LESSON (2nd offline!=play confirmation, now on the prior side):
+   +2pp held-out imitation accuracy from 2.5x data made the PRIOR WORSE
+   in play — accuracy on human-predictable decisions is not prior
+   usefulness to MCTS. Before retrying: change the objective (weight
+   decisions by search disagreement, or rating-condition), not the
+   data volume. Machine-sleep note: overnight runs need sleep disabled
+   (3 of 5 v5 fragments were sleep/outage-caused; hung bots after wake
+   need killing — nametaken ghosts clear in ~5-90 min).
    **Deferred engineering** (each wants its own pass): decomposing choose()
    (~1200 lines) into pipeline-stage members; review deferrals from the PP
    round (Struggle ⇒ all-moves-unselectable inference, Pressure's 2x PP
