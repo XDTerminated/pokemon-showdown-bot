@@ -92,6 +92,16 @@ struct SideStats {
     }
 };
 
+struct Node;
+
+// One joint-action child plus the value sum backed up through that pair —
+// the root's joint table IS the payoff matrix regret matching solves.
+struct Child {
+    std::unique_ptr<Node> node;
+    double sum = 0;
+    double n = 0;
+};
+
 struct Node {
     SideStats us, them;
     double visits = 0;
@@ -100,7 +110,7 @@ struct Node {
     // every visit (open-loop MCTS), so a node's statistics average over the
     // real outcome distribution — an 80%-accurate lethal hit shows up as ~80%
     // losses instead of one frozen "expected damage" state that survives it.
-    std::map<std::pair<size_t, size_t>, std::unique_ptr<Node>> children;
+    std::map<std::pair<size_t, size_t>, Child> children;
 };
 
 void initNode(Node& node, const SimState& s, const data::Dex& dex) {
@@ -152,12 +162,15 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootE
                 : (!sideAlive(next.them) && next.them.hiddenCount == 0)
                     ? 1.0
                     : sigmoid(leafEval(next, dex) - rootEval);
-        node.children.emplace(key, std::make_unique<Node>());
+        child = node.children.emplace(key, Child{}).first;
+        child->second.node = std::make_unique<Node>();
     } else {
         // Descend into the child with THIS visit's sampled state (iterate's
         // entry checks handle a sample that ended the game).
-        value = iterate(*child->second, next, dex, rootEval, depthLeft - 1, rng);
+        value = iterate(*child->second.node, next, dex, rootEval, depthLeft - 1, rng);
     }
+    child->second.sum += value;
+    child->second.n += 1;
 
     node.visits += 1;
     node.us.visits[ui] += 1;
@@ -168,6 +181,52 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootE
 }
 
 }  // namespace
+
+std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q,
+                                   int iterations) {
+    const size_t m = q.size();
+    if (m == 0) return {};
+    const size_t n = q[0].size();
+    if (n == 0) return std::vector<double>(m, 1.0 / m);
+    std::vector<double> regU(m, 0.0), regT(n, 0.0), su(m, 1.0 / m), st(n, 1.0 / n);
+    std::vector<double> avg(m, 0.0), u(m), v(n);
+    const auto strategy = [](const std::vector<double>& reg, std::vector<double>& s) {
+        double sum = 0;
+        for (double r : reg) sum += std::max(0.0, r);
+        if (sum <= 0) {
+            std::fill(s.begin(), s.end(), 1.0 / s.size());
+            return;
+        }
+        for (size_t i = 0; i < s.size(); ++i) s[i] = std::max(0.0, reg[i]) / sum;
+    };
+    for (int t = 1; t <= iterations; ++t) {
+        strategy(regU, su);
+        strategy(regT, st);
+        double ev = 0;
+        for (size_t i = 0; i < m; ++i) {
+            u[i] = 0;
+            for (size_t j = 0; j < n; ++j) u[i] += st[j] * q[i][j];
+            ev += su[i] * u[i];
+        }
+        double evT = 0;
+        for (size_t j = 0; j < n; ++j) {
+            v[j] = 0;
+            for (size_t i = 0; i < m; ++i) v[j] += su[i] * q[i][j];
+            evT += st[j] * v[j];
+        }
+        // RM+: clamp cumulative regrets at zero (faster convergence, no
+        // stale negative regret to dig out of).
+        for (size_t i = 0; i < m; ++i) regU[i] = std::max(0.0, regU[i] + (u[i] - ev));
+        for (size_t j = 0; j < n; ++j) regT[j] = std::max(0.0, regT[j] + (evT - v[j]));
+        // Linear averaging: later iterates weigh more.
+        for (size_t i = 0; i < m; ++i) avg[i] += t * su[i];
+    }
+    double total = 0;
+    for (double a : avg) total += a;
+    if (total <= 0) return std::vector<double>(m, 1.0 / m);
+    for (double& a : avg) a /= total;
+    return avg;
+}
 
 std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
                                    int timeBudgetMs) {
@@ -215,14 +274,33 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
                      calls > 0 ? static_cast<double>(hits) / calls : 0.0);
     }
 
+    // Root payoff matrix from the joint table. A pair the tree never
+    // sampled falls back to our row's marginal average (0.5 if unvisited):
+    // unknown, not adversarially bad.
+    const size_t m = rootNode.us.actions.size(), n = rootNode.them.actions.size();
+    std::vector<std::vector<double>> q(m, std::vector<double>(n, 0.5));
+    for (size_t i = 0; i < m; ++i) {
+        const double rowAvg = rootNode.us.visits[i] > 0
+                                  ? rootNode.us.total[i] / rootNode.us.visits[i]
+                                  : 0.5;
+        for (size_t j = 0; j < n; ++j) {
+            const auto it = rootNode.children.find({i, j});
+            q[i][j] = (it != rootNode.children.end() && it->second.n > 0)
+                          ? it->second.sum / it->second.n
+                          : rowAvg;
+        }
+    }
+    const std::vector<double> mix = regretMatchRow(q);
+
     std::vector<PolicyEntry> policy;
-    for (size_t i = 0; i < rootNode.us.actions.size(); ++i) {
+    for (size_t i = 0; i < m; ++i) {
         PolicyEntry e;
         e.action = rootNode.us.actions[i];
         e.weight = rootNode.us.visits[i];
         e.avgScore = rootNode.us.visits[i] > 0
                          ? rootNode.us.total[i] / rootNode.us.visits[i]
                          : 0;
+        e.mixProb = i < mix.size() ? mix[i] : 0.0;
         policy.push_back(e);
     }
     return policy;

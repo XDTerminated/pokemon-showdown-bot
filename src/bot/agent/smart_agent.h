@@ -243,6 +243,7 @@ private:
     double lastSearchValue_ = 0;
     double lastSearchDelta_ = 0;
     bool lastTeraProposed_ = false;
+    bool lastMixedPick_ = false;  // MCTS root: mix picked a non-visit-best row (audit)
     std::string lastTeraClause_;
     double lastThreatTypical_ = -1;
     double lastThreatMax_ = -1;

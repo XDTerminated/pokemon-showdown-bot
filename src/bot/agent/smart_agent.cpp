@@ -182,6 +182,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     lastSearchValue_ = 0;
     lastSearchDelta_ = 0;
     lastTeraProposed_ = false;
+    lastMixedPick_ = false;
     lastTeraClause_.clear();
     lastThreatTypical_ = -1;
     lastThreatMax_ = -1;
@@ -1372,6 +1373,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // K sampled opponent worlds -> aggregate root POLICIES (never values).
         struct Agg {
             double weight = 0, scoreSum = 0;
+            double mixSum = 0;  // regret-matching probability, summed over worlds
             search::Action action;
         };
         std::map<std::string, Agg> agg;
@@ -1395,6 +1397,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 auto& slot = agg[key];
                 slot.weight += e.weight;
                 slot.scoreSum += e.avgScore * e.weight;
+                slot.mixSum += e.mixProb;
                 slot.action = e.action;
             }
         }
@@ -1431,10 +1434,44 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // discrete_distribution): nothing distinguishes them, take the first.
             pick = band[0];
         } else {
-            std::discrete_distribution<size_t> dist(ws.begin(), ws.end());
-            pick = band[dist(rng_)];
+            // Calibrated mix: the world-averaged regret-matching equilibrium
+            // (policies aggregated, never values). Decoupled UCT's visit
+            // shares converge to a best-response spiral — readable and
+            // exploitable in Protect / Sucker Punch / double-switch spots —
+            // while the equilibrium mix is unexploitable by construction.
+            // Rows under a 0.10 floor are noise from sparse joint samples
+            // and are dropped; if nothing clears the floor (or the mix never
+            // materialized) the visit-weighted band stands in.
+            std::vector<const Agg*> mixRows;
+            std::vector<double> mixWs;
+            double mixTotal = 0;
+            for (const auto& [k, v] : agg) mixTotal += v.mixSum;
+            if (mixTotal > 0) {
+                for (const auto& [k, v] : agg) {
+                    const double p = v.mixSum / mixTotal;
+                    if (p >= 0.10) {
+                        mixRows.push_back(&v);
+                        mixWs.push_back(p);
+                    }
+                }
+            }
+            if (!mixRows.empty()) {
+                std::discrete_distribution<size_t> dist(mixWs.begin(), mixWs.end());
+                pick = mixRows[dist(rng_)];
+            } else {
+                std::discrete_distribution<size_t> dist(ws.begin(), ws.end());
+                pick = band[dist(rng_)];
+            }
         }
         best.action = pick->action;
+        // Audit flag: did the calibrated mix deviate from the visit-best row?
+        {
+            const Agg* top = nullptr;
+            for (const auto& [k, v] : agg) {
+                if (!top || v.weight > top->weight) top = &v;
+            }
+            lastMixedPick_ = top != nullptr && top != pick;
+        }
         // Map [0,1] win-prob back onto the eval scale (200 pts ~ certain).
         const double avg = pick->weight > 0 ? pick->scoreSum / pick->weight : 0.5;
         best.value = rootEval + (avg - 0.5) * 400.0;
@@ -1457,7 +1494,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     lastSearchValue_ = best.value;
     lastSearchDelta_ = best.value - rootEval;
     lastPWin_ = contextPWin(req, state, best.value);
-    const std::string decisionTag = endgameDecided ? "endgame solve" : "search";
+    const std::string decisionTag =
+        endgameDecided ? "endgame solve" : (lastMixedPick_ ? "search mix" : "search");
     std::string fallbackReason = "search empty";
     if (best.action.kind == search::Action::Switch) {
         // Anti-churn tiebreak: a repeat switch (turnsSinceSwitch_ <= 1) is
