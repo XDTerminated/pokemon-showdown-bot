@@ -332,6 +332,16 @@ As of 2026-08-11:
    data volume. Machine-sleep note: overnight runs need sleep disabled
    (3 of 5 v5 fragments were sleep/outage-caused; hung bots after wake
    need killing — nametaken ghosts clear in ~5-90 min).
+   **IN FLIGHT: fix28 = fix25 + MCTS root regret-matching** (commit
+   f0928fe): the root's joint child table is now a real payoff matrix;
+   RM+ solves it into an equilibrium mix per world, world-averaged
+   (policies, not values), sampled with a 0.10 floor in place of the
+   0.75-of-best visit band; >80-census collapse and all downstream gates
+   unchanged. Pre-registered: standard two-leg gauntlet, then paired vs
+   fix25. Sanity metric: "search mix" decision-log tag rate (mix picked a
+   non-visit-best row) expected 5-15%; >40% means the sparse joint table
+   is noise-dominated. Exploitability changes show on the LADDER (humans
+   adapt in-game); a flat pool result is not disqualifying by itself.
    **Deferred engineering** (each wants its own pass): decomposing choose()
    (~1200 lines) into pipeline-stage members; review deferrals from the PP
    round (Struggle ⇒ all-moves-unselectable inference, Pressure's 2x PP
