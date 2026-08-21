@@ -337,8 +337,10 @@ As of 2026-08-11:
    RM+ solves it into an equilibrium mix per world, world-averaged
    (policies, not values), sampled with a 0.10 floor in place of the
    0.75-of-best visit band; >80-census collapse and all downstream gates
-   unchanged. Pre-registered: standard two-leg gauntlet, then paired vs
-   fix25. Sanity metric: "search mix" decision-log tag rate (mix picked a
+   unchanged. Gauntlet PASSED 2026-08-21: 34-26 vs fix25 (p=0.37), 32-28
+   vs fix23 (p=0.70); mixed-pick rate 11.5% (in the 5-15% window). Paired
+   v6 (fix28 A/376 vs fix25 B/377, 400/side, out13.txt) launched
+   2026-08-21 via the ghost-safe retry launcher. Sanity metric: "search mix" decision-log tag rate (mix picked a
    non-visit-best row) expected 5-15%; >40% means the sparse joint table
    is noise-dominated. Exploitability changes show on the LADDER (humans
    adapt in-game); a flat pool result is not disqualifying by itself.
