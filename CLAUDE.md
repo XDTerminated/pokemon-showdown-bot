@@ -339,8 +339,17 @@ As of 2026-08-11:
    0.75-of-best visit band; >80-census collapse and all downstream gates
    unchanged. Gauntlet PASSED 2026-08-21: 34-26 vs fix25 (p=0.37), 32-28
    vs fix23 (p=0.70); mixed-pick rate 11.5% (in the 5-15% window). Paired
-   v6 (fix28 A/376 vs fix25 B/377, 400/side, out13.txt) launched
-   2026-08-21 via the ghost-safe retry launcher. Sanity metric: "search mix" decision-log tag rate (mix picked a
+   v6 (fix28 A/376 vs fix25 B/377, 400/side) launched 2026-08-21. PAUSED
+   2026-08-21 evening (user-stopped, clean drain): A 70-67 (137 games,
+   logs out13+out15), B 86-93 (179, out13+out14; ~55 of B's were solo
+   while A was down after a false-start relaunch -- paired.py clips to
+   the overlap). TO RESUME: clear stop.grind, max_battles A=263 B=221,
+   relaunch botFix28/botFix25 into out16 (verify login for >= 100s: the
+   launcher's 45s check was fooled by a slow nametaken), then pool
+   out13+out15+out16 (A) / out13+out14+out16 (B). DEFERRED ENGINEERING:
+   bot-side login retry with backoff on |nametaken| (exit-on-nametaken
+   has cost 5 restarts across v5/v6; a binary change mid-measurement
+   would break the comparison, so it lands on the NEXT base). Sanity metric: "search mix" decision-log tag rate (mix picked a
    non-visit-best row) expected 5-15%; >40% means the sparse joint table
    is noise-dominated. Exploitability changes show on the LADDER (humans
    adapt in-game); a flat pool result is not disqualifying by itself.
