@@ -95,9 +95,11 @@ Order matters; earlier stages preempt later ones.
    across worlds, depth cap 12, open-loop (every visit re-simulates the turn
    with sampled chance). Leaves: `sigmoid(0.0125 * (evaluate(s) - rootEval))`.
    Our side UCB1; their side PUCT (c=1.25) with the imitation prior. Root
-   aggregates **policies (visit weights), never values**, across worlds; picks
-   from the 0.75-of-best band by weight (collapses to top row when their
-   active's sweep census > 80).
+   aggregates **policies, never values**, across worlds: each world's joint
+   child table is solved by regret matching (RM+) into an equilibrium mix
+   (fix28), the world-averaged mix is sampled with a 0.10 floor (collapses
+   to the top-weight row when their active's sweep census > 80; non-best
+   picks are tagged "search mix" in the decision log, ~15% of decisions).
 8. **Emission discipline** — anti-churn (repeat switch needs calibrated
    ΔP(win) > 0.04 over best move), tera gates (probability-unit, e.g. blocked
    at P < 0.10), win_prob logging.
