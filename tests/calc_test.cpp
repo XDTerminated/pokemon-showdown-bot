@@ -572,18 +572,18 @@ int main(int argc, char** argv) {
     // --- Sand's Rock SpD boost (and snow's Ice Def boost) key on CURRENT
     // typing: tera INTO Rock earns it, tera OFF Rock loses it. ---
     {
-        const auto* surf = dex.move("Surf");
+        const auto* surfMove = dex.move("Surf");
         DamageContext sand;
         sand.weather = "Sandstorm";
         const DamageContext calm;
         Combatant teraRock = makeMon(dex, "Blissey", 80);
         teraRock.teraType = "Rock";
-        CHECK(battle::calc::estimateDamage(greninja, teraRock, *surf, dex, sand).maxDamage <
-              battle::calc::estimateDamage(greninja, teraRock, *surf, dex, calm).maxDamage);
+        CHECK(battle::calc::estimateDamage(greninja, teraRock, *surfMove, dex, sand).maxDamage <
+              battle::calc::estimateDamage(greninja, teraRock, *surfMove, dex, calm).maxDamage);
         Combatant exRock = makeMon(dex, "Tyranitar", 80);
         exRock.teraType = "Water";
-        CHECK(battle::calc::estimateDamage(greninja, exRock, *surf, dex, sand).maxDamage ==
-              battle::calc::estimateDamage(greninja, exRock, *surf, dex, calm).maxDamage);
+        CHECK(battle::calc::estimateDamage(greninja, exRock, *surfMove, dex, sand).maxDamage ==
+              battle::calc::estimateDamage(greninja, exRock, *surfMove, dex, calm).maxDamage);
     }
     // Loaded Dice skips Triple Axel's per-hit accuracy rolls (all three hits
     // land, 120 total) — strictly more than the 90%-per-hit expectation.
@@ -597,21 +597,21 @@ int main(int argc, char** argv) {
     }
 
     // --- Air Lock / Cloud Nine: weather mods vanish while either active has
-    // it; weather-dependent accuracy (Thunder in rain) is suppressed too. ---
+    // it; weather-dependent accuracy (Thunder in rainCtx) is suppressed too. ---
     {
-        DamageContext rain;
-        rain.weather = "RainDance";
-        const auto boosted = battle::calc::estimateDamage(greninja, blissey, *surf, dex, rain);
+        DamageContext rainCtx;
+        rainCtx.weather = "RainDance";
+        const auto rainBoosted = battle::calc::estimateDamage(greninja, blissey, *surf, dex, rainCtx);
         const auto calm = battle::calc::estimateDamage(greninja, blissey, *surf, dex);
-        CHECK(boosted.maxDamage > calm.maxDamage);  // rain boosts Water
+        CHECK(rainBoosted.maxDamage > calm.maxDamage);  // rainCtx boosts Water
         Combatant cloudNine = blissey;
         cloudNine.ability = "cloudnine";
         const auto suppressed =
-            battle::calc::estimateDamage(greninja, cloudNine, *surf, dex, rain);
+            battle::calc::estimateDamage(greninja, cloudNine, *surf, dex, rainCtx);
         CHECK(suppressed.maxDamage == calm.maxDamage);  // defender's Cloud Nine
         Combatant airLockAtk = greninja;
         airLockAtk.ability = "airlock";
-        CHECK(battle::calc::estimateDamage(airLockAtk, blissey, *surf, dex, rain).maxDamage ==
+        CHECK(battle::calc::estimateDamage(airLockAtk, blissey, *surf, dex, rainCtx).maxDamage ==
               calm.maxDamage);  // attacker's Air Lock
 
         const data::MoveData* thunder = dex.move("thunder");
@@ -740,11 +740,11 @@ int main(int argc, char** argv) {
         arcWater.species = "Arceus-Water";
         Combatant arceus = makeMon(dex, "Arceus", 80);
         arceus.species = "Arceus";
-        Combatant absorber = vaporeon;
-        absorber.ability = "waterabsorb";
+        Combatant waterAbsorber = vaporeon;
+        waterAbsorber.ability = "waterabsorb";
         CHECK(arcWater.types == std::vector<std::string>{"Water"});
-        CHECK(dmg(arcWater, absorber, *judgment) == 0);
-        CHECK(dmg(arceus, absorber, *judgment) > 0);
+        CHECK(dmg(arcWater, waterAbsorber, *judgment) == 0);
+        CHECK(dmg(arceus, waterAbsorber, *judgment) > 0);
 
         // Revelation Dance takes the user's primary type (tera type once
         // terastallized): Oricorio-Sensu (Ghost) can't touch Blissey.
@@ -757,15 +757,15 @@ int main(int argc, char** argv) {
         CHECK(dmg(sensuTera, blissey, *revdance) > 0);
 
         // Weather Ball: type change AND 50 -> 100 power in weather.
-        const auto* weatherball = dex.move("Weather Ball");
-        CHECK(weatherball && weatherball->basePower == 50);
+        const auto* wball = dex.move("Weather Ball");
+        CHECK(wball && wball->basePower == 50);
         DamageContext sunCtx;
         sunCtx.weather = "SunnyDay";
-        data::MoveData fire100 = *weatherball;
+        data::MoveData fire100 = *wball;
         fire100.name = "Weather Ball Ref";
         fire100.type = "Fire";
         fire100.basePower = 100;
-        CHECK(dmg(blissey, garchomp, *weatherball, sunCtx) == dmg(blissey, garchomp, fire100, sunCtx));
+        CHECK(dmg(blissey, garchomp, *wball, sunCtx) == dmg(blissey, garchomp, fire100, sunCtx));
 
         // Tera Stellar keeps the original defensive typing.
         const auto* shadowball = dex.move("Shadow Ball");
@@ -809,10 +809,10 @@ int main(int argc, char** argv) {
         // Population Bomb gains STAB only (1.5x), not 3x per hit.
         const auto* popbomb = dex.move("Population Bomb");
         CHECK(popbomb && popbomb->multiaccuracy && popbomb->expectedHits == 10);
-        Combatant teraNormalChomp = garchomp;
-        teraNormalChomp.teraType = "Normal";
-        CHECK(dmg(teraNormalChomp, blissey, *popbomb) <= 2 * dmg(garchomp, blissey, *popbomb));
-        CHECK(dmg(teraNormalChomp, blissey, *popbomb) > dmg(garchomp, blissey, *popbomb));
+        Combatant teraNormChomp = garchomp;
+        teraNormChomp.teraType = "Normal";
+        CHECK(dmg(teraNormChomp, blissey, *popbomb) <= 2 * dmg(garchomp, blissey, *popbomb));
+        CHECK(dmg(teraNormChomp, blissey, *popbomb) > dmg(garchomp, blissey, *popbomb));
         // Per-hit accuracy: given the first hit lands, 10 x 90% hits average
         // (1 - 0.9^10) / 0.1 = 6.513 hits; No Guard restores all 10.
         data::MoveData pbOnce = *popbomb;
@@ -863,14 +863,14 @@ int main(int argc, char** argv) {
         CHECK(dmg(urshifu, bulkedPex, wbRef) < dmg(urshifu, toxapex, wbRef));
         battle::SideConditions reflectSide;
         reflectSide.reflect = true;
-        DamageContext reflected;
-        reflected.defenderSide = &reflectSide;
-        CHECK(dmg(urshifu, toxapex, *wickedblow, reflected) == dmg(urshifu, toxapex, *wickedblow));
-        CHECK(dmg(urshifu, toxapex, wbRef, reflected) < dmg(urshifu, toxapex, wbRef));
+        DamageContext reflectCtx;
+        reflectCtx.defenderSide = &reflectSide;
+        CHECK(dmg(urshifu, toxapex, *wickedblow, reflectCtx) == dmg(urshifu, toxapex, *wickedblow));
+        CHECK(dmg(urshifu, toxapex, wbRef, reflectCtx) < dmg(urshifu, toxapex, wbRef));
         // Infiltrator bypasses screens the same way.
         Combatant infiltrator = urshifu;
         infiltrator.ability = "infiltrator";
-        CHECK(dmg(infiltrator, toxapex, wbRef, reflected) == dmg(urshifu, toxapex, wbRef));
+        CHECK(dmg(infiltrator, toxapex, wbRef, reflectCtx) == dmg(urshifu, toxapex, wbRef));
 
         // Foul Play uses the TARGET's Attack modifiers (its Choice Band), not
         // the user's; Body Press ignores the user's Choice Band.
@@ -890,17 +890,17 @@ int main(int argc, char** argv) {
         // Tera Blast goes physical when the user's Attack beats its Special
         // Attack: tera-Ground Garchomp's Tera Blast equals a physical Ground
         // 80 BP reference.
-        const auto* terablast = dex.move("Tera Blast");
-        Combatant teraChomp = garchomp;
-        teraChomp.teraType = "Ground";
-        data::MoveData physGround = *terablast;
+        const auto* tblast = dex.move("Tera Blast");
+        Combatant teraGroundChomp = garchomp;
+        teraGroundChomp.teraType = "Ground";
+        data::MoveData physGround = *tblast;
         physGround.name = "Tera Blast Ref";
         physGround.type = "Ground";
         physGround.category = data::MoveCategory::Physical;
-        CHECK(dmg(teraChomp, blissey, *terablast) == dmg(teraChomp, blissey, physGround));
+        CHECK(dmg(teraGroundChomp, blissey, *tblast) == dmg(teraGroundChomp, blissey, physGround));
         data::MoveData specGround = physGround;
         specGround.category = data::MoveCategory::Special;
-        CHECK(dmg(teraChomp, blissey, *terablast) > dmg(teraChomp, blissey, specGround));
+        CHECK(dmg(teraGroundChomp, blissey, *tblast) > dmg(teraGroundChomp, blissey, specGround));
 
         // Hex doubles into a statused target; Eruption scales with the user's
         // HP; Hydro Steam is boosted, not halved, by sun.
@@ -918,11 +918,11 @@ int main(int argc, char** argv) {
 
         // Disguise / Multiscale only absorb the FIRST hit of a multi-hit move.
         const auto* rockblast = dex.move("Rock Blast");
-        Combatant mimikyu = makeMon(dex, "Mimikyu", 80);
-        mimikyu.species = "Mimikyu";
-        mimikyu.ability = "disguise";
-        CHECK(dmg(garchomp, mimikyu, *earthquake) == std::max(1, mimikyu.stats.hp / 8));
-        CHECK(dmg(garchomp, mimikyu, *rockblast) > mimikyu.stats.hp / 8);
+        Combatant mimi = makeMon(dex, "Mimikyu", 80);
+        mimi.species = "Mimikyu";
+        mimi.ability = "disguise";
+        CHECK(dmg(garchomp, mimi, *earthquake) == std::max(1, mimi.stats.hp / 8));
+        CHECK(dmg(garchomp, mimi, *rockblast) > mimi.stats.hp / 8);
         CHECK(dmg(garchomp, multiscaleNite, *rockblast) > dmg(garchomp, plainNite, *rockblast) / 2);
         CHECK(dmg(garchomp, multiscaleNite, *rockblast) < dmg(garchomp, plainNite, *rockblast));
 
@@ -941,8 +941,8 @@ int main(int argc, char** argv) {
 
         // Struggle is typeless: hits Ghosts, no STAB for Normal users.
         const auto* struggle = dex.move("Struggle");
-        Combatant mismagius = makeMon(dex, "Mismagius", 80);
-        CHECK(dmg(garchomp, mismagius, *struggle) > 0);
+        Combatant misma = makeMon(dex, "Mismagius", 80);
+        CHECK(dmg(garchomp, misma, *struggle) > 0);
         Combatant normalChomp = garchomp;
         normalChomp.types = {"Normal"};
         CHECK(dmg(normalChomp, blissey, *struggle) == dmg(garchomp, blissey, *struggle));
@@ -951,8 +951,8 @@ int main(int argc, char** argv) {
         const auto* poltergeist = dex.move("Poltergeist");
         Combatant barePex = toxapex;
         barePex.itemGone = true;
-        CHECK(dmg(mismagius, barePex, *poltergeist) == 0);
-        CHECK(dmg(mismagius, toxapex, *poltergeist) > 0);
+        CHECK(dmg(misma, barePex, *poltergeist) == 0);
+        CHECK(dmg(misma, toxapex, *poltergeist) > 0);
 
         // Protosynthesis / Quark Drive boost the HIGHEST stat: Great Tusk's
         // Booster Energy lands on Attack (not Speed); Iron Bundle's on Speed.
@@ -1006,7 +1006,7 @@ int main(int argc, char** argv) {
         // Garchomp EQ vector is modify(182, chain(2048, 5324) = 2662) = 118.
         Combatant orbChomp = garchomp;
         orbChomp.item = "lifeorb";
-        CHECK(dmg(orbChomp, toxapex, *earthquake, reflected) == 118);
+        CHECK(dmg(orbChomp, toxapex, *earthquake, reflectCtx) == 118);
     }
 
     // --- Damage memo: a repeated identical query is a memo hit returning
@@ -1029,14 +1029,14 @@ int main(int argc, char** argv) {
         // bigger, not return the unboosted entry (the mutation this guards:
         // dropping boosts from hashCombatant).
         atk.boosts.atk = 2;
-        const auto boosted = battle::calc::estimateDamage(atk, def, *earthquake, dex);
-        CHECK(boosted.maxDamage > first.maxDamage);
-        // Same again for a defender-side key field: a burned attacker's
+        const auto boostedHit = battle::calc::estimateDamage(atk, def, *earthquake, dex);
+        CHECK(boostedHit.maxDamage > first.maxDamage);
+        // Same again for a defender-side key field: a burnedHit attacker's
         // physical hit halves — status must not collide with the clean entry.
         atk.boosts.atk = 0;
         atk.status = "brn";
-        const auto burned = battle::calc::estimateDamage(atk, def, *earthquake, dex);
-        CHECK(burned.maxDamage < first.maxDamage);
+        const auto burnedHit = battle::calc::estimateDamage(atk, def, *earthquake, dex);
+        CHECK(burnedHit.maxDamage < first.maxDamage);
     }
 
     return finishSuite("damage-calc");

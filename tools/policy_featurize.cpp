@@ -375,20 +375,22 @@ int main(int argc, char** argv) {
             }
             buf += ']';
         };
+        // One view reused across the loop: a fresh CandidateView per
+        // iteration trips GCC's std::string -Wmaybe-uninitialized at -O3.
+        policy::CandidateView moveCand;
+        moveCand.isSwitch = false;
         for (const std::string& m : r.poolMoves) {
-            policy::CandidateView c;
-            c.isSwitch = false;
-            c.moveId = m;
-            policy::candidateFeatures(ctx, c, dex, t, f);
+            moveCand.moveId = m;
+            policy::candidateFeatures(ctx, moveCand, dex, t, f);
             emit();
         }
+        policy::CandidateView switchCand;  // reused: see moveCand above
+        switchCand.isSwitch = true;
         for (const BenchMon& b : r.bench) {
-            policy::CandidateView c;
-            c.isSwitch = true;
-            c.tgtSpecies = b.species;
-            c.tgtHpPct = b.hpPct;
-            c.tgtStatus = b.status;
-            policy::candidateFeatures(ctx, c, dex, t, f);
+            switchCand.tgtSpecies = b.species;
+            switchCand.tgtHpPct = b.hpPct;
+            switchCand.tgtStatus = b.status;
+            policy::candidateFeatures(ctx, switchCand, dex, t, f);
             emit();
         }
         buf += "]}\n";

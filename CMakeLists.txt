@@ -46,6 +46,11 @@ add_library(bot_core STATIC
 )
 target_include_directories(bot_core PUBLIC src)
 target_link_libraries(bot_core PUBLIC nlohmann_json::nlohmann_json)
+# Warnings for every target that links bot_core (PUBLIC propagates): the
+# tree compiled at the compiler default until the 2026-08-26 audit.
+if(NOT MSVC)
+    target_compile_options(bot_core PUBLIC -Wall -Wextra -Wshadow)
+endif()
 
 add_executable(showdown-bot
     src/main.cpp

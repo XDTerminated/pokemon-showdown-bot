@@ -396,14 +396,6 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // Contrary inverts every stat change applied to its owner: Leaf Storm /
     // Superpower / Overheat users GAIN instead of dropping.
     const int selfBoostDir = attacker.c.ability == "contrary" ? -1 : 1;
-    // EV-mode gate for boolean effects (status, boosts, hazards): apply when
-    // more likely than not. Sampled mode rolls each; forced mode already did.
-    const auto booleanGate = [&](double p) {
-        if (o.forceAct || o.forcedDamagePercent >= 0) return o.defenderProtectChance < 0.5;
-        if (rng) return chance(p) && !(o.defenderProtectChance > 0 && chance(o.defenderProtectChance));
-        return p * actChance >= 0.5 && o.defenderProtectChance < 0.5;
-    };
-
     if (move->category == data::MoveCategory::Status) {
         // A sleeping/frozen attacker's status click mostly fizzles: boolean
         // effects (boosts, hazards, volatiles) can't be EV-scaled, so gate

@@ -829,12 +829,12 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
         const bool soulDew = attacker.item == "souldew" &&
                              (moveType == "Psychic" || moveType == "Dragon");
         const bool originOrb =
-            (attacker.item == "adamantcrystal" || attacker.item == "adamantorb") &&
-                (moveType == "Steel" || moveType == "Dragon") ||
-            (attacker.item == "lustrousglobe" || attacker.item == "lustrousorb") &&
-                (moveType == "Water" || moveType == "Dragon") ||
-            (attacker.item == "griseouscore" || attacker.item == "griseousorb") &&
-                (moveType == "Ghost" || moveType == "Dragon");
+            ((attacker.item == "adamantcrystal" || attacker.item == "adamantorb") &&
+             (moveType == "Steel" || moveType == "Dragon")) ||
+            ((attacker.item == "lustrousglobe" || attacker.item == "lustrousorb") &&
+             (moveType == "Water" || moveType == "Dragon")) ||
+            ((attacker.item == "griseouscore" || attacker.item == "griseousorb") &&
+             (moveType == "Ghost" || moveType == "Dragon"));
         if ((!boosted.empty() && boosted == moveType) || mask || soulDew || originOrb) {
             bpMod = chainMod(bpMod, 4915);
         }

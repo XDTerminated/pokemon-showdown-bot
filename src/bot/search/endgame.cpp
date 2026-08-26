@@ -261,6 +261,7 @@ bool turnChanceFree(const SimState& s, const Action& ours, const Action& theirs,
 }
 
 struct Solver {
+    Solver(const data::Dex& d, double root) : dex(d), rootEval(root) {}
     const data::Dex& dex;
     const double rootEval;
     std::unordered_map<uint64_t, double> memo;
@@ -483,6 +484,7 @@ std::vector<ClickBranch> withProtect(const std::vector<ClickBranch>& in, double 
 }
 
 struct Solver1v1 {
+    Solver1v1(const data::Dex& d, double root) : dex(d), rootEval(root) {}
     const data::Dex& dex;
     const double rootEval;
     std::unordered_map<uint64_t, double> memo;
@@ -637,7 +639,7 @@ EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDe
     if (!sideAlive(s.us) || !sideAlive(s.them)) return out;
     battle::calc::clearDamageMemo();
 
-    Solver1v1 solver{dex, evaluate(s, dex)};
+    Solver1v1 solver(dex, evaluate(s, dex));
     if (budgetMs > 0) {
         solver.timed = true;
         solver.deadline =
@@ -680,7 +682,7 @@ EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth
     if (!sideAlive(s.us) || !sideAlive(s.them)) return out;
     battle::calc::clearDamageMemo();  // per-solve hygiene, same as runSearch
 
-    Solver solver{dex, evaluate(s, dex)};
+    Solver solver(dex, evaluate(s, dex));
     if (budgetMs > 0) {
         solver.timed = true;
         solver.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
