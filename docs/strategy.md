@@ -1,6 +1,10 @@
 # Bot strategy notes (gen 9 random battles)
 
-Distilled from primary sources, August 2026. This is the basis of `bot/smart_agent.cpp`.
+> **Historical (dated August 2026, pre-MCTS).** The current pipeline and status
+> live in CLAUDE.md. Paths below refer to the pre-split layout: the agent is
+> now `src/bot/agent/smart_agent*.cpp` and the search is `src/bot/search/`.
+
+Distilled from primary sources, August 2026. This is the basis of `src/bot/agent/smart_agent.cpp`.
 
 ## Sources
 
@@ -77,7 +81,7 @@ Anti-loop guards: never twice in a row, candidates arriving under 15% are reject
 - Move extras: secondary status chances (Scald burn etc.) scored as expected value, recoil
   penalized, drain credited, multi-hit expected hits (3.17 for 2-5) multiplied in.
 
-## Depth: the maximin search (bot/search.{h,cpp})
+## Depth: the maximin search (src/bot/search/search.{h,cpp} + search_sim.cpp)
 
 The smart agent now looks ahead `search_depth` simulated turns (default 2, depth 3 runs in
 ~100ms). Each node resolves a full simultaneous turn: switches first (hazard chip applied),

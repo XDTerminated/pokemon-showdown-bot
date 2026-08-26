@@ -3,7 +3,7 @@
 Ranked facts not yet exploited (feeds round-2 opponent modeling):
 
 1. **Tera↔move joint constraint**: every role except Bulky Support always carries an attack of its tera type (if one exists in the pool). Revealed tera → pin a matching attack; known 4 moves → eliminate tera types whose matching attack is absent.
-2. **Role-forced moves in pools >4**: setup roles always include the setup move; bulky roles always include recovery if in pool; Wallbreaker forces STAB priority; AV Pivot forces Volt Switch/U-turn; Tera Blast role always runs Tera Blast; all roles except Bulky Support have ≥2 attacks. → `guaranteedMoves` must NOT be cleared for pool>4 roles (opponent_model.cpp:81 is over-conservative); apply these per-role enforcement rules instead.
+2. **Role-forced moves in pools >4**: setup roles always include the setup move; bulky roles always include recovery if in pool; Wallbreaker forces STAB priority; AV Pivot forces Volt Switch/U-turn; Tera Blast role always runs Tera Blast; all roles except Bulky Support have ≥2 attacks. → `guaranteedMoves` must NOT be cleared for pool>4 roles (`predictSet` in src/battle/opponent_model.cpp clears them whenever any surviving role has a pool larger than 4 — over-conservative); apply these per-role enforcement rules instead.
 3. **Setup and hazards incompatible in one set** (unless pool too small): revealed setup move deletes SR/Spikes from that mon's samples, and vice versa.
 4. **Max one Tera Blast user per team** → cross-mon role filter once one is revealed.
 5. **Fast Support item coupling**: Life Orb ⇔ ≥3 attacks; Leftovers ⇔ ≤2 attacks; **Focus Sash if lead slot**. Reverse-infer moveset shape from item and vice versa.
