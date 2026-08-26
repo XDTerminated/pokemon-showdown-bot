@@ -1,7 +1,9 @@
 # ML training-data scraper
 
 Collects a corpus of **public, high-rated `gen9randombattle` replays** from
-Pokémon Showdown for imitation learning.
+Pokémon Showdown for imitation learning. The downstream pipelines (policy
+net, leaf-net distillation, P(win) calibration) live in `tools/ml/`; the
+paired-run operations scripts in `tools/ops/`; see `tools/README.md`.
 
 ## Usage
 
@@ -25,12 +27,17 @@ Options:
 The scraper is **resumable**: replays are written to `ml/corpus/<id>.json`
 (the full replay JSON, including `log` and `inputlog`), an append-only
 `ml/manifest.jsonl` records `id / players / rating / turns / uploadtime /
-format`, and `ml/rejected.jsonl` records ids that were fetched but discarded
-(404, private, below rating cutoff) so reruns never re-request them.
-Already-downloaded ids are skipped on rerun.
+format`, and `ml/rejected.jsonl` records ids that were **fetched** and then
+discarded (`404`, `private-or-empty`, `low-rating` when the full replay's
+rating fell below the cutoff) so reruns never re-request them. Listings that
+are skipped on the listing's own `rating` (unrated or below the cutoff)
+never cost a request and are not recorded. Already-downloaded ids are
+skipped on rerun.
 
-Politeness: a hard throttle keeps requests below 2/sec, and transient errors
-(429/5xx/network) are retried with exponential backoff (2s → 32s, 5 tries).
+Politeness: a hard throttle keeps requests below 2/sec, and 429/5xx and
+network/JSON errors are retried with exponential backoff — 5 attempts,
+sleeping 2, 4, 8, 16 s between them (4 sleeps; the 5th failure raises).
+404 returns immediately.
 
 ## API endpoints (verified 2026-08-02)
 
@@ -94,6 +101,8 @@ ml/
   manifest.jsonl        # one line per stored replay
   rejected.jsonl        # fetched-but-discarded ids (never re-requested)
   corpus/<id>.json      # full replay JSON incl. log + inputlog
+  calibration.json      # output of tools/ml/calibrate_winprob.py
+  imitation_rows*.jsonl # replay-extract output (tracked; large)
 ```
 
-The corpus is intentionally **not committed** (large, regenerable).
+The corpus itself is intentionally **not committed** (large, regenerable).

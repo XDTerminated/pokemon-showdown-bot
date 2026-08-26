@@ -26,6 +26,7 @@ import json
 import math
 import os
 import re
+import sys
 
 import numpy as np
 
@@ -45,6 +46,11 @@ def main():
     ap.add_argument("--epochs", type=int, default=60)
     args = ap.parse_args()
 
+    for needed in (os.path.join(args.data_dir, "pokedex.json"),
+                   os.path.join(args.data_dir, "typechart.json"),
+                   args.decisions):
+        if not os.path.exists(needed):
+            sys.exit(f"error: input file not found: {needed}")
     pd = json.load(io.open(os.path.join(args.data_dir, "pokedex.json"),
                            encoding="utf-8"))
     tc = json.load(io.open(os.path.join(args.data_dir, "typechart.json"),
@@ -90,9 +96,15 @@ def main():
                 continue
             if r.get("type") != "decision":
                 continue
+            # Search-valued rows only. The tag is "search", "search mix"
+            # (fix28 equilibrium-mix pick) or "endgame solve" (fix23+ solver),
+            # each followed by " v=" or " switch v="; the shortcut rows
+            # (guaranteed KO, sack, priority finisher, ...) carry no root
+            # search value and are skipped.
             reason = r.get("reason", "")
-            if not (reason.startswith("search v=")
-                    or reason.startswith("search switch")):
+            if not reason.startswith(("search v=", "search switch",
+                                      "search mix v=", "search mix switch",
+                                      "endgame solve v=", "endgame solve switch")):
                 continue
             v, d = r.get("v"), r.get("d")
             if v is None or d is None:

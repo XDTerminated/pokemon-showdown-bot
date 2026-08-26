@@ -24,6 +24,8 @@ a scratch path, swap in, build + ctest, and only ship after an A/B round
 """
 import argparse
 import json
+import os
+import sys
 
 import numpy as np
 
@@ -127,6 +129,11 @@ def main():
     ap.add_argument("--features", required=True)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
+
+    for label, path in (("model", args.model), ("tables", args.tables),
+                        ("features", args.features)):
+        if not os.path.exists(path):
+            sys.exit(f"error: --{label} file not found: {path}")
 
     m = np.load(args.model)
     W1, b1, W2, b2 = m["W1"], m["b1"], m["W2"], m["b2"]

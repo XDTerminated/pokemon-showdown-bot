@@ -45,7 +45,12 @@ def load(path):
     groups = []
     splits = []
     off = 0
-    with open(path, "r", encoding="utf-8") as fh:
+    try:
+        fh = open(path, "r", encoding="utf-8")
+    except FileNotFoundError:
+        sys.exit(f"error: features file not found: {path} "
+                 "(produce it with build/release/policy-featurize)")
+    with fh:
         for line in fh:
             if not line.strip():
                 continue

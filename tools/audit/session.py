@@ -10,13 +10,20 @@ Usage:
     s = Session(log_path, cache_dir, bot_name="ExistingBalance376")
     s.fetch_replays()
     print(s.implied_strength())        # (elo, se, n, wins, opp_mean)
+
+Module-level helpers shared with tools/audit/conditionals.py:
+    iter_decisions(path)   tolerant decisions.jsonl reader
+    outcomes(log_path)     battle id -> won? from a grind log
+    endgame_buckets(...)   / lead_buckets(...)  conditional-analysis sets
 """
 import io
 import json
 import math
 import os
 import re
+import sys
 import time
+import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -25,6 +32,104 @@ from html import unescape
 DECISIONS_DEFAULT = r"c:\ProgramFolder\pokemon-showdown-bot\decisions.jsonl"
 
 _RESULT = re.compile(r"\[battle\] (WON|LOST|TIED) (battle-\S+)")
+_BID_NUM = re.compile(r"battle-gen9randombattle-(\d+)")
+
+
+def open_or_die(path, what, **kw):
+    """open() with a clear message when the input file is missing."""
+    try:
+        return io.open(path, encoding="utf-8", **kw)
+    except FileNotFoundError:
+        sys.exit(f"error: {what} not found: {path}")
+
+
+def bid_num(bid):
+    """Numeric part of a battle id (ids are globally chronological)."""
+    m = _BID_NUM.match(bid)
+    return int(m.group(1)) if m else 0
+
+
+def iter_decisions(path, wanted=None):
+    """Yield the JSON rows of a decisions.jsonl file. Tolerant: several
+    objects glued onto one line (concurrent writers) are split with
+    raw_decode, unparseable fragments are skipped. `wanted` (a set of battle
+    ids) filters rows by their "battle" field."""
+    dec = json.JSONDecoder()
+    with open_or_die(path, "decision log", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            pos = 0
+            while pos < len(line):
+                try:
+                    r, end = dec.raw_decode(line, pos)
+                except json.JSONDecodeError:
+                    break
+                pos = end
+                while pos < len(line) and line[pos] in " \t,":
+                    pos += 1
+                if not isinstance(r, dict):
+                    continue
+                if wanted is not None and r.get("battle") not in wanted:
+                    continue
+                yield r
+
+
+def outcomes(log_path):
+    """battle id -> True (won) / False (lost) from a grind log; ties dropped."""
+    out = {}
+    with open_or_die(log_path, "grind log", errors="replace") as f:
+        for line in f:
+            m = _RESULT.search(line)
+            if m and m.group(1) != "TIED":
+                out[m.group(2)] = m.group(1) == "WON"
+    return out
+
+
+def endgame_buckets(decisions_path, battles):
+    """Sets of battle ids that ever reached (all opponent mons revealed,
+    hidden == 0): <=3 living mons total, 2v1 ahead, and a true 1v1.
+    Returns {"reach<=3": set, "2v1-ahead": set, "true 1v1": set}."""
+    reach3, ahead21, one1 = set(), set(), set()
+    for r in iter_decisions(decisions_path, battles):
+        if r.get("hidden") != 0:
+            continue
+        oa, pa = r.get("ourAlive"), r.get("oppAlive")
+        if oa is None or pa is None:
+            continue
+        if oa + pa <= 3:
+            b = r["battle"]
+            reach3.add(b)
+            if oa == 2 and pa == 1:
+                ahead21.add(b)
+            if oa == 1 and pa == 1:
+                one1.add(b)
+    return {"reach<=3": reach3, "2v1-ahead": ahead21, "true 1v1": one1}
+
+
+def lead_buckets(decisions_path, battles, pwin_thr=0.7, late_turn=25):
+    """Sets of battle ids that ever held pwin >= pwin_thr, and that ever sat
+    at exactly +1 living mon at turn >= late_turn.
+    Returns {"held-lead@0.7": set, "+1-mon@t25": set}."""
+    lead, plus1 = set(), set()
+    for r in iter_decisions(decisions_path, battles):
+        b = r["battle"]
+        if (r.get("pwin") or 0) >= pwin_thr:
+            lead.add(b)
+        if (r.get("turn") or 0) >= late_turn and r.get("ourAlive") is not None:
+            if r["ourAlive"] - (r.get("oppAlive") or 0) == 1:
+                plus1.add(b)
+    return {f"held-lead@{pwin_thr}": lead, f"+1-mon@t{late_turn}": plus1}
+
+
+def bucket_report(label, results, buckets):
+    """Print 'label: bucket: w/k = pct% (k/n of games)' per bucket."""
+    n = len(results)
+    for name, bucket in buckets.items():
+        k = len(bucket)
+        w = sum(1 for b in bucket if results.get(b))
+        pct = 100.0 * w / k if k else 0.0
+        share = 100.0 * k / n if n else 0.0
+        print(f"{label}: {name}: {w}/{k} = {pct:.1f}%  ({k}/{n} = {share:.1f}% of games)")
 
 
 class Session:
@@ -40,7 +145,7 @@ class Session:
     def games(self):
         """[(index, battle_id, 'W'|'L')] in completion order; ties dropped."""
         out = []
-        with io.open(self.log_path, encoding="utf-8", errors="replace") as f:
+        with open_or_die(self.log_path, "grind log", errors="replace") as f:
             for line in f:
                 m = _RESULT.search(line)
                 if m and m.group(1) != "TIED":
@@ -69,22 +174,47 @@ class Session:
                     with open(path, "wb") as f:
                         f.write(data)
                     return "ok"
-                except Exception as e:
-                    if "404" in str(e):
+                except urllib.error.HTTPError as e:
+                    if e.code == 404:
                         return "404"
+                    delay = 2 * (attempt + 1)
+                    if e.code == 429:
+                        # Honour Retry-After (seconds) when the server sends it.
+                        ra = e.headers.get("Retry-After") if e.headers else None
+                        if ra and ra.strip().isdigit():
+                            delay = max(delay, int(ra.strip()))
+                    time.sleep(delay)
+                except Exception:
                     time.sleep(2 * (attempt + 1))
             return "fail"
 
         with ThreadPoolExecutor(workers) as ex:
             return Counter(ex.map(fetch, self.games()))
 
-    def ratings(self, battle_id):
-        """(our_pre, opp_pre, our_post) from the cached replay, None if absent."""
+    def _load_replay(self, battle_id):
+        """Cached replay JSON, or None. A corrupt cache file (truncated
+        download, disk hiccup) is deleted so the next fetch_replays() refetches
+        it instead of every reader crashing on it."""
         path = self.replay_path(battle_id)
         if not os.path.exists(path):
+            return None
+        try:
+            with io.open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (ValueError, UnicodeDecodeError, OSError) as e:
+            print(f"[warn] corrupt replay cache {path} ({e}); deleting for refetch",
+                  file=sys.stderr)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            return None
+
+    def ratings(self, battle_id):
+        """(our_pre, opp_pre, our_post) from the cached replay, None if absent."""
+        d = self._load_replay(battle_id)
+        if d is None or not isinstance(d.get("log"), str):
             return None, None, None
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
         our_pre = opp_pre = our_post = None
         for ln in d["log"].split("\n"):
             if ln.startswith("|player|"):
@@ -107,6 +237,16 @@ class Session:
     # ---- implied strength ----
     @staticmethod
     def _implied(opps, wins):
+        """(elo, se) solving sum(E[win_i]) == wins by bisection. Degenerate
+        inputs (no games, or a perfect/zero record) have no finite solution:
+        the bisection would pin at the 600/2400 bracket edge and the SE would
+        collapse, so return nan for both and say so."""
+        n = len(opps)
+        if n == 0 or wins <= 0 or wins >= n:
+            print(f"[warn] implied strength undefined for {wins}/{n} wins "
+                  "(needs at least one win and one loss)", file=sys.stderr)
+            return float("nan"), float("nan")
+
         def expected(r):
             return sum(1.0 / (1.0 + 10 ** ((o - r) / 400.0)) for o in opps)
         lo, hi = 600.0, 2400.0
@@ -141,21 +281,9 @@ class Session:
         session's games."""
         wanted = {b for _, b, _ in self.games()}
         by = defaultdict(list)
-        dec = json.JSONDecoder()
-        with io.open(self.decisions_path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                pos = 0
-                while pos < len(line):
-                    try:
-                        r, end = dec.raw_decode(line, pos)
-                    except json.JSONDecodeError:
-                        break
-                    pos = end
-                    while pos < len(line) and line[pos] in " \t,":
-                        pos += 1
-                    if r.get("type") == "decision" and r.get("battle") in wanted:
-                        by[r["battle"]].append(r)
+        for r in iter_decisions(self.decisions_path, wanted):
+            if r.get("type") == "decision":
+                by[r["battle"]].append(r)
         for b in by:
             seen = set()
             out = []
@@ -199,20 +327,30 @@ class Session:
         return cat
 
 
-def paired_difference(sess_a, sess_b, clip_to_overlap=True):
+def clip_to_overlap(ga, gb):
+    """Restrict two game lists to the battle-id window both sessions cover:
+    ids are globally chronological, so the overlap is [max of the two first
+    ids, min of the two last ids]. A side that started late or ran on longer
+    contributes nothing outside the window."""
+    if not ga or not gb:
+        return ga, gb
+    start = max(min(bid_num(b) for _, b, _ in ga),
+                min(bid_num(b) for _, b, _ in gb))
+    cut = min(max(bid_num(b) for _, b, _ in ga),
+              max(bid_num(b) for _, b, _ in gb))
+    ga = [g for g in ga if start <= bid_num(g[1]) <= cut]
+    gb = [g for g in gb if start <= bid_num(g[1]) <= cut]
+    return ga, gb
+
+
+def paired_difference(sess_a, sess_b, clip=True):
     """Drift-free build comparison: implied-strength difference of two
-    sessions played in the SAME time window on two accounts. Clips the longer
-    session to the shorter's last battle id (ids are globally chronological).
+    sessions played in the SAME time window on two accounts. Both sides are
+    clipped to the overlapping battle-id window (see clip_to_overlap).
     Returns (diff, sd, z, p, detail_a, detail_b)."""
     ga, gb = sess_a.games(), sess_b.games()
-    if clip_to_overlap and ga and gb:
-        def bid_num(bid):
-            m = re.match(r"battle-gen9randombattle-(\d+)", bid)
-            return int(m.group(1)) if m else 0
-        cut = min(max(bid_num(b) for _, b, _ in ga),
-                  max(bid_num(b) for _, b, _ in gb))
-        ga = [g for g in ga if bid_num(g[1]) <= cut]
-        gb = [g for g in gb if bid_num(g[1]) <= cut]
+    if clip:
+        ga, gb = clip_to_overlap(ga, gb)
     a = sess_a.implied_strength(ga)
     b = sess_b.implied_strength(gb)
     diff = a[0] - b[0]
