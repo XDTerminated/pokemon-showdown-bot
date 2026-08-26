@@ -2,29 +2,23 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <utility>
 
+#include "battle/request.h"
 #include "util/ids.h"
 
 namespace battle {
 
 namespace {
 
-// "p2a: Skarmory" -> {"p2", "Skarmory"}. Position letters (a/b) only matter
-// in doubles; we play singles.
-struct Ident {
-    std::string side;
-    std::string nickname;
-};
-
-Ident parseIdent(const std::string& identArg) {
-    Ident id;
+// "p2a: Skarmory" -> "Skarmory". The side prefix is what isOpponent() reads
+// straight off the arg; position letters (a/b) only matter in doubles.
+std::string nicknameOf(const std::string& identArg) {
     size_t colon = identArg.find(':');
-    if (colon == std::string::npos) return id;
-    id.side = identArg.substr(0, 2);  // "p1"/"p2"
+    if (colon == std::string::npos) return "";
     size_t nameStart = colon + 1;
     while (nameStart < identArg.size() && identArg[nameStart] == ' ') ++nameStart;
-    id.nickname = identArg.substr(nameStart);
-    return id;
+    return identArg.substr(nameStart);
 }
 
 std::string speciesFromDetails(const std::string& details) {
@@ -32,15 +26,38 @@ std::string speciesFromDetails(const std::string& details) {
     return comma == std::string::npos ? details : details.substr(0, comma);
 }
 
+// "45/100 par" -> "par"; "100/100" and "0 fnt" -> "". The status token rides
+// on every condition the server sends, so each HP line is also a status read
+// (a missed |-status|/|-curestatus| self-heals on the next one).
+std::string statusFromCondition(const std::string& condition) {
+    size_t space = condition.find(' ');
+    if (space == std::string::npos) return "";
+    std::string tok = condition.substr(space + 1);
+    return tok == "fnt" ? "" : tok;
+}
+
+// The arg carrying "[of] p2a: X", or nullptr.
+const std::string* ofTag(const std::vector<std::string>& args) {
+    for (const auto& a : args) {
+        if (a.rfind("[of] ", 0) == 0) return &a;
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 int ObservedPokemon::hpPercent() const {
     if (fainted) return 0;
     size_t slash = condition.find('/');
-    if (slash == std::string::npos) return condition.rfind("0", 0) == 0 ? 0 : 100;
+    if (slash == std::string::npos) return isFaintedCondition(condition) ? 0 : 100;
     int num = std::atoi(condition.c_str());
     int den = std::atoi(condition.c_str() + slash + 1);
     return den > 0 ? (num * 100) / den : 100;
+}
+
+void BattleState::noteItem(ObservedPokemon& mon, const std::string& itemId) {
+    mon.item = itemId;
+    if (!mon.itemSwapped && mon.originalItem.empty()) mon.originalItem = itemId;
 }
 
 void BattleState::observe(const protocol::Message& msg, const std::string& ourUserId) {
@@ -55,6 +72,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
     if (msg.type == "turn") {
         ++ourTurnsOnField_;
         lastMoveWasOurs_ = false;  // nobody has clicked yet this turn
+        oppSwitchForced_ = false;
         turn_ = args.empty() ? turn_ + 1 : std::atoi(args[0].c_str());
         if (ourFutureSightPending_ > 0) --ourFutureSightPending_;
         if (ourWishPending_ > 0) --ourWishPending_;
@@ -62,16 +80,21 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
     }
     if (msg.type == "-weather") {
         // |-weather|RainDance / |-weather|none  ([upkeep] repeats keep it set)
+        // |-weather|SunnyDay|[from] ability: Drought|[of] p2a: Torkoal
         if (!args.empty()) weather_ = (args[0] == "none") ? "" : args[0];
+        harvestSourceTags(msg);
         return;
     }
     if (msg.type == "-fieldstart" || msg.type == "-fieldend") {
-        // |-fieldstart|move: Psychic Terrain  (Trick Room etc. also arrive here)
+        // |-fieldstart|move: Psychic Terrain  /  |-fieldstart|move: Trick Room|[of] ...
         if (!args.empty()) {
+            const bool start = msg.type == "-fieldstart";
             std::string id = util::toId(args[0]);           // "movepsychicterrain"
             if (id.rfind("move", 0) == 0) id = id.substr(4);
             if (id.find("terrain") != std::string::npos) {
-                terrain_ = msg.type == "-fieldstart" ? id : "";
+                terrain_ = start ? id : "";
+            } else if (id == "trickroom") {
+                trickRoom_ = start;
             }
         }
         return;
@@ -81,19 +104,24 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         if (args.size() > 1) applySideCondition(args[0], args[1], msg.type == "-sidestart");
         return;
     }
+    if (msg.type == "-swapsideconditions") {
+        // Court Change: every side condition changes sides. The line has NO
+        // args, so it must be handled before the empty-args return below.
+        std::swap(ourConditions_, oppConditions_);
+        return;
+    }
     if (msg.type == "-boost" || msg.type == "-unboost") {
         if (args.size() > 2) {
             int delta = std::atoi(args[2].c_str());
             applyBoost(args[0], args[1], msg.type == "-boost" ? delta : -delta);
         }
+        harvestSourceTags(msg);  // |-boost|...|[from] ability: Intimidate|[of] ...
         return;
     }
     if (msg.type == "-setboost") {
-        // |-setboost|p2a: Eiscue|atk|6 (Belly Drum, Anger Point)
-        if (args.size() > 2) {
-            applyBoost(args[0], args[1], 12);  // clamp drives it to +6...
-            applyBoost(args[0], args[1], std::atoi(args[2].c_str()) - 6);  // ...then set exact
-        }
+        // |-setboost|p2a: Eiscue|atk|6 (Belly Drum, Anger Point): an absolute
+        // stage, not a delta.
+        if (args.size() > 2) setBoost(args[0], args[1], std::atoi(args[2].c_str()));
         return;
     }
     if (msg.type == "-clearnegativeboost") {
@@ -125,11 +153,22 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
     if (args.empty()) return;
 
     // Boosts and volatiles belong to the active slot: switches reset them.
-    if ((msg.type == "switch" || msg.type == "drag" || msg.type == "replace") &&
-        !ourSide_.empty()) {
-        (isOpponent(args[0]) ? oppBoosts_ : ourBoosts_).reset();
+    // NOT |replace|: Illusion breaking changes the species label, not the
+    // mon — its boosts, volatiles and time on the field all stay.
+    // Shed Tail hands its Substitute to the arrival (|switch|...|[from] Shed
+    // Tail); Baton Pass hands over boosts and the volatiles it passes.
+    if ((msg.type == "switch" || msg.type == "drag") && !ourSide_.empty()) {
+        const std::string* from = protocol::fromTag(args, 2);
+        const bool shedTail = from && from->find("Shed Tail") != std::string::npos;
+        const bool batonPass = from && from->find("Baton Pass") != std::string::npos;
+        if (!batonPass) (isOpponent(args[0]) ? oppBoosts_ : ourBoosts_).reset();
         if (!isOpponent(args[0])) {
-            ourSubstitute_ = ourLeechSeed_ = ourConfused_ = ourEncored_ = false;
+            const bool keepSub = ourSubstitute_ && (shedTail || batonPass);
+            const bool keepPassed = batonPass;
+            ourSubstitute_ = keepSub;
+            ourLeechSeed_ = keepPassed && ourLeechSeed_;
+            ourConfused_ = keepPassed && ourConfused_;
+            ourEncored_ = false;
             ourTurnsOnField_ = 0;
             ourActiveAbility_.clear();
             if (args.size() > 1) {  // -transform snapshots these
@@ -154,6 +193,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         } else {
             ourBoosts_ = oppBoosts_;
         }
+        harvestSourceTags(msg);  // [from] ability: Imposter
     }
 
     // Volatile starts/ends (both sides).
@@ -191,6 +231,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         } else {
             apply(ourSubstitute_, ourLeechSeed_, ourConfused_, ourEncored_);
         }
+        harvestSourceTags(msg);  // |-start|...|confusion|[from] ability: Poison Puppeteer|[of]
     }
 
     // A delayed move landing is its own action, not ours. Future Sight / Doom
@@ -206,6 +247,17 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         if (ended == "movefuturesight" || ended == "movedoomdesire") {
             lastMoveWasOurs_ = false;
         }
+    }
+
+    // Item/ability evidence rides on lines of every type and on EITHER
+    // side's ident (Rocky Helmet chip lands on OUR mon with "[of] p2a: X").
+    // Switch lines are excluded: their [from] names the OUTGOING mon's item
+    // (Eject Button) and is read in handleOpponentSwitch.
+    if (msg.type == "-heal" || msg.type == "-damage" || msg.type == "-status" ||
+        msg.type == "-curestatus" || msg.type == "-fail" || msg.type == "-activate" ||
+        msg.type == "-immune" || msg.type == "-enditem" || msg.type == "-block" ||
+        msg.type == "-item") {
+        harvestSourceTags(msg);
     }
 
     if (!isOpponent(args[0])) {
@@ -240,6 +292,14 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
                 ourLastMoveFailTarget_ = them->species;
             }
         }
+        // |replace|p1a: Zoroark|Zoroark, L80: OUR Illusion broke. Nothing
+        // switched (boosts, volatiles, turn counters all stay); only the
+        // species the -transform snapshot reads changes.
+        if (msg.type == "replace" && args.size() > 1) {
+            ourActiveSpecies_ = speciesFromDetails(args[1]);
+            size_t pos = args[1].find(", L");
+            ourActiveLevel_ = pos == std::string::npos ? 100 : std::atoi(args[1].c_str() + pos + 3);
+        }
         if (msg.type == "switch" || msg.type == "drag") {
             ourLastMove_.clear();
             ourLastMoveFailed_ = false;
@@ -264,74 +324,48 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         if (msg.type == "-ability" && args.size() > 1) {
             ourActiveAbility_ = util::toId(args[1]);
         }
+        // |-item|p1a: Us|Leftovers|[from] move: Trick — the item that just
+        // landed on OUR slot is the one THEIR active was generated with.
+        if (msg.type == "-item" && args.size() > 1) {
+            const std::string* from = protocol::fromTag(args, 2);
+            const bool trick = from && (from->find("Trick") != std::string::npos ||
+                                        from->find("Switcheroo") != std::string::npos);
+            if (trick) {
+                if (ObservedPokemon* them = opponentActiveMutable()) {
+                    if (them->originalItem.empty()) them->originalItem = util::toId(args[1]);
+                }
+            }
+        }
         return;
     }
 
-    if (msg.type == "switch" || msg.type == "drag" || msg.type == "replace") {
-        // THEIR active changing ends our click's claim on the lines that
-        // follow it. An Intimidate replacement's |-fail|p1a: Us|unboost|[from]
-        // ability: Clear Body and a Toxic Spikes |-immune| on the incoming mon
-        // both arrive after our move already resolved, and charging them to it
-        // vetoed a move on the very turn it scored the KO. The standing verdict
-        // itself is kept: it is pinned to the species it was recorded against
-        // (ourLastMoveFailTarget_), so it cannot land on the arriving mon.
-        lastMoveWasOurs_ = false;
-        // |switch|p2a: Nick|Great Tusk, L77|100/100
-        // Profile log: a |switch| is one of their decisions (|drag| is forced
-        // by a phaze, |replace| is Illusion bookkeeping — neither is). It's a
-        // pivot READ only if their previous active was still standing; a
-        // fainted previous active (its faint handler cleared the active flag,
-        // so nobody is active now) makes the switch rule-forced.
-        if (msg.type == "switch") {
-            bool hadActive = false;
-            std::string outgoingSpecies;  // the mon that DECIDED to leave
-            for (const auto& mon : opponents_) {
-                if (mon.active) {
-                    hadActive = true;
-                    outgoingSpecies = mon.species;
-                }
-            }
-            const bool afterOwnFaint = !hadActive && !opponents_.empty();
-            // Their LEAD is not a decision anyone can read (no team preview in
-            // randbats) — the offline extractor skips it, so the population
-            // pivot baseline the profile is scored against was measured with
-            // leads excluded. Logging it gave every opponent one phantom pivot.
-            if (oppLeadSwitchSeen_) {
-                oppActions_.push_back({turn_, /*isSwitch=*/true, "", afterOwnFaint,
-                                       ourActiveSpecies_, outgoingSpecies});
-            }
-            oppLeadSwitchSeen_ = true;
-        }
-        for (auto& mon : opponents_) {
-            mon.active = false;
-            mon.substitute = mon.leechSeed = mon.confused = mon.encored = false;
-            mon.transformedInto.clear();  // Transform ends on switch-out
-            mon.transformedLevel = 0;
-            mon.typesOverride.clear();    // typechange reverts on switch-out
-        }
-        ObservedPokemon* mon = upsertOpponent(args[0], args.size() > 1 ? args[1] : "");
-        if (args.size() > 2) mon->condition = args[2];
-        // Revival Blessing: a previously-fainted mon can re-enter alive. The
-        // stale fainted flag made hpPercent() return 0 forever — the gKO
-        // fast-path fired "guaranteed" KOs into a phantom 0%-HP target (S31
-        // g154: Rampardos at 3% clicked Life Orb EQ and died to recoil).
-        if (mon->fainted && args.size() > 2 && args[2].rfind("0", 0) != 0) {
-            mon->fainted = false;
-        }
-        mon->active = true;
-        mon->lastMove.clear();  // switching breaks a choice lock
-        if (oppConditions_.stealthRock || oppConditions_.spikes > 0) {
-            mon->enteredWithHazards = true;  // if no chip follows -> likely Boots
-        }
-    } else if (msg.type == "detailschange" || msg.type == "-formechange") {
+    if (msg.type == "switch" || msg.type == "drag") {
+        handleOpponentSwitch(msg);
+    } else if (msg.type == "replace") {
+        handleReplace(args);
+    } else if (msg.type == "detailschange") {
+        // |detailschange|p2a: X|Ogerpon-Wellspring-Tera, L80: full details.
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
             mon->details = args[1];
             mon->species = speciesFromDetails(args[1]);
+        }
+    } else if (msg.type == "-formechange") {
+        // |-formechange|p2a: X|Cramorant-Gorging| carries the BARE species —
+        // taking it as the details dropped the level token and level() read
+        // 100 (Cramorant, Minior, Morpeko, Darmanitan, Cherrim, Meloetta).
+        // Only the species token of the existing details changes.
+        if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
+            const std::string species = speciesFromDetails(args[1]);
+            const size_t comma = mon->details.find(',');
+            mon->details = comma == std::string::npos ? species
+                                                      : species + mon->details.substr(comma);
+            mon->species = species;
         }
     } else if (msg.type == "move") {
         // |move|p2a: Nick|Knock Off|p1a: Us[|[from] ...]
         ObservedPokemon* mon = findOpponent(args[0]);
         lastMoveWasOurs_ = false;  // their click is now the most recent action
+        oppSwitchForced_ = false;  // they acted: whatever popped is resolved
         if (mon && args.size() > 1) {
             const std::string moveId = util::toId(args[1]);
             // Classify the line once by its [from] tag (protocol::fromTag —
@@ -348,6 +382,9 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             //     and not a PP spend of the named move.
             //   - Struggle: never one of their four moves; a stay, not a
             //     reveal.
+            //   - a TRANSFORMED mon (Impostor Ditto) is clicking OUR copied
+            //     moves: recording them would file our moveset under Ditto
+            //     for the rest of the game (the copy ends on switch-out).
             const std::string* from = protocol::fromTag(args, 2);
             const bool fromAbility =
                 from != nullptr && from->find("ability:") != std::string::npos;
@@ -357,7 +394,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
                                        ourActiveSpecies_, mon->species,
                                        /*called=*/from != nullptr || isStruggle});
                 mon->lastMove = moveId;
-                if (!isStruggle) {
+                if (!isStruggle && mon->transformedInto.empty()) {
                     size_t idx = mon->moves.size();
                     for (size_t i = 0; i < mon->moves.size(); ++i) {
                         if (mon->moves[i] == moveId) { idx = i; break; }
@@ -394,22 +431,66 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             ourLastMoveImmune_ = true;
             if (immuneMon) ourLastMoveFailTarget_ = immuneMon->species;
         }
+    } else if (msg.type == "-fail") {
+        // |-fail|p2a: Foe|par (Thunder Wave into a paralyzed mon), |-fail|p2a:
+        // Foe|move: Substitute — a fizzle reported on THEIR slot right after
+        // OUR click is our click's verdict just like |-immune| is; it used to
+        // fall through, so a re-applied status never counted as no-progress.
+        // Their own moves failing on their own slot (Protect, Substitute at
+        // low HP) arrive after their |move| line, which retired our claim.
+        if (lastMoveWasOurs_) {
+            ourLastMoveFailed_ = true;
+            if (const ObservedPokemon* mon = findOpponent(args[0])) {
+                ourLastMoveFailTarget_ = mon->species;
+            }
+        }
     } else if (msg.type == "-ability") {
+        // |-ability|p2a: Foe|Intimidate|boost. A traced ability is announced
+        // as |-ability|p2a: Foe|<copied>|Trace|[from] ability: Trace|[of] ...:
+        // the mon's OWN ability is Trace, which is what set inference wants.
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
-            mon->ability = util::toId(args[1]);
+            const std::string* from = protocol::fromTag(args, 2);
+            mon->ability = from && from->find("Trace") != std::string::npos
+                               ? "trace"
+                               : util::toId(args[1]);
         }
     } else if (msg.type == "-item") {
+        // |-item|p2a: Foe|Choice Scarf ([from] ability: Frisk|[of] p1a: Us)
+        // reveals the held item. With "[from] move: Trick" the item shown is
+        // the one they just RECEIVED — the live item, not the generated one.
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
-            mon->item = util::toId(args[1]);
+            const std::string id = util::toId(args[1]);
+            const std::string* from = protocol::fromTag(args, 2);
+            const bool trick = from && (from->find("Trick") != std::string::npos ||
+                                        from->find("Switcheroo") != std::string::npos);
+            if (trick) {
+                mon->item = id;
+                mon->itemSwapped = true;
+            } else {
+                noteItem(*mon, id);
+            }
         }
     } else if (msg.type == "-enditem") {
+        // |-enditem|p2a: Foe|Sitrus Berry|[eat] / |[from] move: Knock Off /
+        // |[silent]|[from] move: Trick (they tricked it away and got nothing).
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
-            mon->lastItem = util::toId(args[1]);
+            const std::string id = util::toId(args[1]);
+            mon->lastItem = id;
+            if (!mon->itemSwapped && mon->originalItem.empty()) mon->originalItem = id;
             mon->item.clear();
+            const std::string* from = protocol::fromTag(args, 2);
+            if (from && (from->find("Trick") != std::string::npos ||
+                         from->find("Switcheroo") != std::string::npos)) {
+                mon->itemSwapped = true;
+            }
+            // Eject Button / Eject Pack pop right before the switch they
+            // force: that switch is the rules' doing, not a decision.
+            if (id == "ejectbutton" || id == "ejectpack") oppSwitchForced_ = true;
         }
     } else if (msg.type == "-damage" || msg.type == "-heal" || msg.type == "-sethp") {
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
             mon->condition = args[1];
+            mon->status = statusFromCondition(args[1]);
             // Revival Blessing in singles arrives as a |-heal| on the BENCHED
             // slot with no |switch| at all, so clearing `fainted` only in the
             // switch handler left a live 50%-HP mon reading as dead until it
@@ -435,12 +516,296 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
             mon->teraType = args[1];
         }
+    } else if (msg.type == "-activate") {
+        // |-activate|p2a: Foe|ability: Emergency Exit — the switch that
+        // follows is forced. (Bare "ability: X" / "item: X" reveals are
+        // harvested above for every -activate line.)
+        if (args.size() > 1) {
+            const std::string what = util::toId(args[1]);
+            if (what == "abilityemergencyexit" || what == "abilitywimpout") {
+                oppSwitchForced_ = true;
+            }
+        }
     } else if (msg.type == "faint") {
         if (ObservedPokemon* mon = findOpponent(args[0])) {
             mon->fainted = true;
             mon->active = false;
             mon->condition = "0 fnt";
         }
+    }
+}
+
+void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
+    const auto& args = msg.args;
+    // THEIR active changing ends our click's claim on the lines that
+    // follow it. An Intimidate replacement's |-fail|p1a: Us|unboost|[from]
+    // ability: Clear Body and a Toxic Spikes |-immune| on the incoming mon
+    // both arrive after our move already resolved, and charging them to it
+    // vetoed a move on the very turn it scored the KO. The standing verdict
+    // itself is kept: it is pinned to the species it was recorded against
+    // (ourLastMoveFailTarget_), so it cannot land on the arriving mon.
+    lastMoveWasOurs_ = false;
+    // |switch|p2a: Nick|Great Tusk, L77|100/100[|[from] U-turn]
+    const std::string* from = protocol::fromTag(args, 2);
+    // Item/ability-forced switches. The live server announces the trigger
+    // on the line BEFORE the switch (|-enditem| Eject Button/Pack, see
+    // oppSwitchForced_); a sim build that tags the switch itself with
+    // "[from] item: Eject Button" / "[from] ability: Emergency Exit" is read
+    // here too, and that tag names the OUTGOING mon's item/ability.
+    const bool fromItem = from && from->find("item:") != std::string::npos;
+    const bool fromAbility = from && from->find("ability:") != std::string::npos;
+    const bool shedTail = from && from->find("Shed Tail") != std::string::npos;
+    const bool batonPass = from && from->find("Baton Pass") != std::string::npos;
+    const bool forced = oppSwitchForced_ || fromItem || fromAbility;
+    oppSwitchForced_ = false;
+
+    bool hadActive = false;
+    bool passedSub = false;
+    ObservedPokemon* outgoing = nullptr;
+    for (auto& mon : opponents_) {
+        if (mon.active) {
+            hadActive = true;
+            outgoing = &mon;
+            passedSub = mon.substitute && (shedTail || batonPass);
+        }
+    }
+    if (outgoing && (fromItem || fromAbility)) {
+        const std::string named = util::toId(from->substr(from->find(':') + 1));
+        if (fromItem) {
+            outgoing->lastItem = named;  // Eject Button/Pack are consumed
+            if (!outgoing->itemSwapped && outgoing->originalItem.empty()) {
+                outgoing->originalItem = named;
+            }
+            outgoing->item.clear();
+        } else {
+            outgoing->ability = named;
+        }
+    }
+    // Profile log: a |switch| is one of their decisions (|drag| is forced
+    // by a phaze, |replace| is Illusion bookkeeping — neither is). It's a
+    // pivot READ only if their previous active was still standing; a
+    // fainted previous active (its faint handler cleared the active flag,
+    // so nobody is active now) makes the switch rule-forced.
+    if (msg.type == "switch") {
+        const std::string outgoingSpecies = outgoing ? outgoing->species : "";
+        const bool afterOwnFaint = !hadActive && !opponents_.empty();
+        // Their LEAD is not a decision anyone can read (no team preview in
+        // randbats) — the offline extractor skips it, so the population
+        // pivot baseline the profile is scored against was measured with
+        // leads excluded. Logging it gave every opponent one phantom pivot.
+        if (oppLeadSwitchSeen_) {
+            oppActions_.push_back({turn_, /*isSwitch=*/true, "", afterOwnFaint,
+                                   ourActiveSpecies_, outgoingSpecies,
+                                   /*called=*/forced});
+        }
+        oppLeadSwitchSeen_ = true;
+    }
+    for (auto& mon : opponents_) {
+        mon.active = false;
+        mon.substitute = mon.leechSeed = mon.confused = mon.encored = false;
+        mon.transformedInto.clear();  // Transform ends on switch-out
+        mon.transformedLevel = 0;
+        mon.typesOverride.clear();    // typechange reverts on switch-out
+    }
+    // Remember the arrival's entry as it stands BEFORE this switch touches
+    // it: if the arrival is a disguised Zoroark, |replace| restores exactly
+    // this (see handleReplace).
+    if (ObservedPokemon* existing = findOpponent(args[0])) {
+        preSwitchSnapshot_ = *existing;
+        preSwitchExisted_ = true;
+    } else {
+        preSwitchSnapshot_.reset();
+        preSwitchExisted_ = false;
+    }
+    ObservedPokemon* mon = upsertOpponent(args[0], args.size() > 1 ? args[1] : "");
+    if (args.size() > 2) {
+        mon->condition = args[2];
+        mon->status = statusFromCondition(args[2]);
+    }
+    // Revival Blessing: a previously-fainted mon can re-enter alive. The
+    // stale fainted flag made hpPercent() return 0 forever — the gKO
+    // fast-path fired "guaranteed" KOs into a phantom 0%-HP target (S31
+    // g154: Rampardos at 3% clicked Life Orb EQ and died to recoil).
+    if (mon->fainted && args.size() > 2 && !isFaintedCondition(args[2])) {
+        mon->fainted = false;
+    }
+    mon->active = true;
+    mon->substitute = passedSub;
+    mon->lastMove.clear();  // switching breaks a choice lock
+    if (oppConditions_.stealthRock || oppConditions_.spikes > 0) {
+        mon->enteredWithHazards = true;  // if no chip follows -> likely Boots
+    }
+}
+
+void BattleState::handleReplace(const std::vector<std::string>& args) {
+    // |replace|p2a: Zoroark|Zoroark-Hisui, L80, F[|<condition>]: the active
+    // slot was a Zoroark wearing another party member's species and
+    // nickname. Everything recorded on the disguise entry since it "switched
+    // in" — moves, PP clicks, HP, status, volatiles, item/ability evidence —
+    // was really Zoroark's; the disguise entry goes back to what it was
+    // before that switch (it is still a real, unrevealed party member).
+    // Boosts, our field counters and the profile log are untouched: nothing
+    // switched.
+    size_t disguiseIdx = opponents_.size();
+    for (size_t i = 0; i < opponents_.size(); ++i) {
+        if (opponents_[i].active) disguiseIdx = i;
+    }
+    const std::string details = args.size() > 1 ? args[1] : "";
+    if (disguiseIdx == opponents_.size()) {  // nothing was active: plain reveal
+        ObservedPokemon* mon = upsertOpponent(args[0], details);
+        mon->active = true;
+        if (args.size() > 2) mon->condition = args[2];
+        return;
+    }
+    const std::string realNick = nicknameOf(args[0]);
+    auto sameEntry = byNickname_.find(realNick);
+    if (sameEntry != byNickname_.end() && sameEntry->second == disguiseIdx) {
+        // Disguise and real mon share a nickname (both unnamed "Zoroark"?):
+        // nothing to migrate, just relabel.
+        ObservedPokemon& mon = opponents_[disguiseIdx];
+        if (!details.empty()) {
+            mon.details = details;
+            mon.species = speciesFromDetails(details);
+        }
+        if (args.size() > 2) mon.condition = args[2];
+        return;
+    }
+
+    const ObservedPokemon evidence = opponents_[disguiseIdx];
+    // Restore the disguise entry (pristine if this switch created it).
+    ObservedPokemon base;
+    if (preSwitchExisted_ && preSwitchSnapshot_) {
+        base = *preSwitchSnapshot_;
+    } else {
+        base.species = evidence.species;
+        base.details = evidence.details;
+    }
+    base.active = false;
+    opponents_[disguiseIdx] = base;
+
+    // upsert may reallocate opponents_: index into it afterwards.
+    upsertOpponent(args[0], details);
+    ObservedPokemon& real = opponents_[byNickname_[realNick]];
+    const ObservedPokemon& disguise = opponents_[disguiseIdx];
+
+    real.active = true;
+    real.fainted = false;
+    real.condition = args.size() > 2 ? args[2] : evidence.condition;
+    real.status = evidence.status;
+    real.substitute = evidence.substitute;
+    real.leechSeed = evidence.leechSeed;
+    real.confused = evidence.confused;
+    real.encored = evidence.encored;
+    real.typesOverride = evidence.typesOverride;
+    real.lastMove = evidence.lastMove;
+    if (!evidence.teraType.empty()) real.teraType = evidence.teraType;
+    real.enteredWithHazards = real.enteredWithHazards || evidence.enteredWithHazards;
+    real.tookEntryHazardDamage = real.tookEntryHazardDamage || evidence.tookEntryHazardDamage;
+    // Item/ability evidence that appeared while disguised (differs from what
+    // the disguise entry had before) belongs to the real mon.
+    if (evidence.item != disguise.item && !evidence.item.empty()) real.item = evidence.item;
+    if (evidence.lastItem != disguise.lastItem && !evidence.lastItem.empty()) {
+        real.lastItem = evidence.lastItem;
+        real.item.clear();
+    }
+    if (evidence.originalItem != disguise.originalItem && real.originalItem.empty()) {
+        real.originalItem = evidence.originalItem;
+    }
+    if (evidence.itemSwapped && !disguise.itemSwapped) real.itemSwapped = true;
+    if (evidence.ability != disguise.ability && !evidence.ability.empty()) {
+        real.ability = evidence.ability;
+    }
+    if (real.ability.empty()) real.ability = "illusion";  // the |replace| proves it
+    // Moves clicked while disguised: whatever exceeds the disguise entry's
+    // prior ledger.
+    for (size_t i = 0; i < evidence.moves.size(); ++i) {
+        const std::string& moveId = evidence.moves[i];
+        int baseUses = 0, basePressured = 0;
+        bool baseKnew = false;
+        for (size_t j = 0; j < disguise.moves.size(); ++j) {
+            if (disguise.moves[j] == moveId) {
+                baseKnew = true;
+                baseUses = disguise.moveUses[j];
+                basePressured = disguise.moveUsesPressured[j];
+            }
+        }
+        const int uses = evidence.moveUses[i] - baseUses;
+        const int pressured = evidence.moveUsesPressured[i] - basePressured;
+        if (baseKnew && uses <= 0) continue;  // known before the disguise: not new evidence
+        size_t idx = real.moves.size();
+        for (size_t j = 0; j < real.moves.size(); ++j) {
+            if (real.moves[j] == moveId) idx = j;
+        }
+        if (idx == real.moves.size()) {
+            real.moves.push_back(moveId);
+            real.moveUses.push_back(0);
+            real.moveUsesPressured.push_back(0);
+        }
+        real.moveUses[idx] += std::max(0, uses);
+        real.moveUsesPressured[idx] += std::max(0, pressured);
+    }
+    preSwitchSnapshot_.reset();
+    preSwitchExisted_ = false;
+}
+
+void BattleState::harvestSourceTags(const protocol::Message& msg) {
+    const auto& args = msg.args;
+    if (msg.type == "switch" || msg.type == "drag" || msg.type == "replace") return;
+    // Bare |-activate|p2a: Foe|ability: Supreme Overlord / item: Custap
+    // Berry|[consumed]: the holder is the line's own ident (a Mummy line's
+    // [of] is the mon whose ability got replaced, not the holder).
+    if (msg.type == "-activate" && args.size() > 1) {
+        const std::string& what = args[1];
+        if (isOpponent(args[0])) {
+            if (ObservedPokemon* mon = findOpponent(args[0])) {
+                if (what.rfind("ability: ", 0) == 0) {
+                    mon->ability = util::toId(what.substr(9));
+                } else if (what.rfind("item: ", 0) == 0) {
+                    const std::string id = util::toId(what.substr(6));
+                    bool consumed = false;
+                    for (const auto& a : args) consumed = consumed || a == "[consumed]";
+                    if (consumed) {
+                        mon->lastItem = id;
+                        if (!mon->itemSwapped && mon->originalItem.empty()) {
+                            mon->originalItem = id;
+                        }
+                        mon->item.clear();
+                    } else {
+                        noteItem(*mon, id);
+                    }
+                }
+            }
+        }
+    }
+    const std::string* from = protocol::fromTag(args, 0);
+    if (!from) return;
+    const bool isItem = from->find("[from] item: ") != std::string::npos;
+    const bool isAbility = from->find("[from] ability: ") != std::string::npos;
+    if (!isItem && !isAbility) return;
+    const std::string named = util::toId(from->substr(from->find(':') + 1));
+    if (isAbility && named == "trace") return;  // [of] is the TRACED mon, not a holder
+    // Who holds it: "[of] p2a: X" when present (Rocky Helmet / Rough Skin /
+    // Static chip our mon and name the holder there; Drought's -weather has
+    // no ident of its own), else the line's ident. On -heal and -immune the
+    // [of] is the mon whose move was absorbed (Water Absorb) — the holder is
+    // the line's own ident there.
+    const std::string* of = ofTag(args);
+    const bool ofIsSource = msg.type == "-heal" || msg.type == "-immune";
+    std::string holder;
+    if (of && !ofIsSource) {
+        holder = of->substr(5);
+    } else if (!args.empty() && args[0].size() > 2 && args[0][0] == 'p' && args[0][2] == 'a') {
+        holder = args[0];
+    } else if (of) {
+        holder = of->substr(5);
+    }
+    if (holder.empty() || !isOpponent(holder)) return;
+    ObservedPokemon* mon = findOpponent(holder);
+    if (!mon) return;
+    if (isAbility) {
+        mon->ability = named;
+    } else if (msg.type != "-enditem") {
+        noteItem(*mon, named);
     }
 }
 
@@ -465,7 +830,7 @@ bool BattleState::isOpponent(const std::string& identArg) const {
 
 ObservedPokemon* BattleState::upsertOpponent(const std::string& identArg,
                                              const std::string& details) {
-    const std::string nickname = parseIdent(identArg).nickname;
+    const std::string nickname = nicknameOf(identArg);
     auto it = byNickname_.find(nickname);
     if (it != byNickname_.end()) {
         ObservedPokemon* mon = &opponents_[it->second];
@@ -484,7 +849,7 @@ ObservedPokemon* BattleState::upsertOpponent(const std::string& identArg,
 }
 
 ObservedPokemon* BattleState::findOpponent(const std::string& identArg) {
-    auto it = byNickname_.find(parseIdent(identArg).nickname);
+    auto it = byNickname_.find(nicknameOf(identArg));
     return it == byNickname_.end() ? nullptr : &opponents_[it->second];
 }
 
@@ -498,6 +863,18 @@ void BattleState::applyBoost(const std::string& identArg, const std::string& sta
                                   : nullptr;  // accuracy/evasion: not tracked
     if (!target) return;
     *target = std::clamp(*target + delta, -6, 6);
+}
+
+void BattleState::setBoost(const std::string& identArg, const std::string& stat, int value) {
+    Boosts& b = isOpponent(identArg) ? oppBoosts_ : ourBoosts_;
+    int* target = stat == "atk"   ? &b.atk
+                  : stat == "def" ? &b.def
+                  : stat == "spa" ? &b.spa
+                  : stat == "spd" ? &b.spd
+                  : stat == "spe" ? &b.spe
+                                  : nullptr;
+    if (!target) return;
+    *target = std::clamp(value, -6, 6);
 }
 
 void BattleState::applySideCondition(const std::string& sideArg, const std::string& what,

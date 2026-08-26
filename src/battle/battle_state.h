@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -31,7 +32,19 @@ struct ObservedPokemon {
     // the split is resolved where the dex is available (ppExhausted).
     std::vector<int> moveUsesPressured;
     std::string ability;                  // ability id, "" until revealed
-    std::string item;                     // item id, "" until revealed
+    // The item it HOLDS right now (id, "" until revealed / after consumption).
+    // After a Trick/Switcheroo this is whatever it received from us.
+    std::string item;
+    // The item it was GENERATED with: the first item evidence that did not
+    // come from a Trick/Switcheroo (a reveal, a consumption, a Knock Off), or
+    // the item that appeared on OUR slot via Trick (that one was theirs). Set
+    // inference must filter roles on THIS field -- `item` is the live held
+    // item, which after a Trick is OUR item and rules out every real role.
+    // "" = never learned.
+    std::string originalItem;
+    // A Trick/Switcheroo has swapped this mon's item: later item evidence is
+    // about the swapped-in item and must not be read as the generated one.
+    bool itemSwapped = false;
     std::string lastItem;                 // item id that was consumed/knocked off
     std::string status;                   // "par", "brn", ... "" if healthy
     std::string teraType;                 // set once it terastallizes
@@ -103,12 +116,18 @@ struct SideConditions {
     int spikes = 0, toxicSpikes = 0;
 };
 
-// Tracks one battle room's observable state from protocol events.
-// V1 focuses on the opponent's side; boosts/hazards/weather come later.
+// Tracks one battle room's observable state from protocol events: the
+// opponent's revealed team and per-mon evidence, both sides' boosts,
+// volatiles, side conditions, weather/terrain/Trick Room, and our own
+// last-move verdicts. Our full side comes from every |request| (see TeamSlot).
 class BattleState {
 public:
     // Feed every message for this battle room through here.
     void observe(const protocol::Message& msg, const std::string& ourUserId);
+    // Back to a never-seen-anything state. A reconnect re-join replays the
+    // whole battle log after a second |init|; observing it on top of the live
+    // state doubled every counter (PP clicks, spikes layers, action log).
+    void reset() { *this = BattleState{}; }
 
     const std::string& ourSide() const { return ourSide_; }  // "p1"/"p2", "" if unknown
 
@@ -164,13 +183,29 @@ public:
     const SideConditions& opponentConditions() const { return oppConditions_; }
     const std::string& weather() const { return weather_; }  // "RainDance", "" for none
     const std::string& terrain() const { return terrain_; }  // "psychicterrain", ...
+    // Trick Room is up (|-fieldstart|move: Trick Room ... |-fieldend|): turn
+    // order is inverted, so nothing about speed can be read from it.
+    bool trickRoom() const { return trickRoom_; }
 
 private:
     bool isOpponent(const std::string& identArg) const;
     ObservedPokemon* upsertOpponent(const std::string& identArg, const std::string& details);
     ObservedPokemon* findOpponent(const std::string& identArg);
     void applyBoost(const std::string& identArg, const std::string& stat, int delta);
+    void setBoost(const std::string& identArg, const std::string& stat, int value);
     void applySideCondition(const std::string& sideArg, const std::string& what, bool start);
+    // "[from] item: X" / "[from] ability: X" (+ "[of] ident") on any line, and
+    // the bare "ability: X" / "item: X" of |-activate|: credit the item or
+    // ability to the opponent mon that owns it.
+    void harvestSourceTags(const protocol::Message& msg);
+    // Their |switch|/|drag| (Illusion-aware bookkeeping lives in handleReplace).
+    void handleOpponentSwitch(const protocol::Message& msg);
+    // |replace|: Illusion broke -- the mon on the field was never the species
+    // we had been recording under; move the evidence to the real one.
+    void handleReplace(const std::vector<std::string>& args);
+    // Item evidence that is not a Trick/Switcheroo: live item, and the
+    // generated item unless a swap already happened.
+    static void noteItem(ObservedPokemon& mon, const std::string& itemId);
 
     std::string ourSide_;
     std::vector<ObservedPokemon> opponents_;                // reveal order
@@ -181,6 +216,7 @@ private:
     SideConditions ourConditions_, oppConditions_;
     std::string weather_;
     std::string terrain_;
+    bool trickRoom_ = false;
     bool ourSubstitute_ = false, ourLeechSeed_ = false, ourConfused_ = false;
     bool ourEncored_ = false;
     int ourTurnsOnField_ = 0;
@@ -206,6 +242,16 @@ private:
     // randbats): the offline extractor skips it, so the live log must too or
     // every profile carries a phantom pivot.
     bool oppLeadSwitchSeen_ = false;
+    // The entry their latest |switch| landed on, as it was BEFORE that switch
+    // (nullopt = the nickname had never been seen). If the arrival turns out
+    // to be a disguised Zoroark (|replace|), the entry is put back to exactly
+    // this and everything recorded since moves to the real mon.
+    std::optional<ObservedPokemon> preSwitchSnapshot_;
+    bool preSwitchExisted_ = false;
+    // Their next |switch| is rule-forced, not a read: an Eject Button / Eject
+    // Pack popped (|-enditem| precedes the switch) or Emergency Exit / Wimp
+    // Out fired. Cleared by |turn| and by any |move| of theirs.
+    bool oppSwitchForced_ = false;
 };
 
 }  // namespace battle
