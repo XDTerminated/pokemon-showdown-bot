@@ -50,6 +50,8 @@ Config Config::load(const std::string& path) {
     cfg.log_protocol = j.value("log_protocol", false);
     cfg.insecure_tls = j.value("insecure_tls", false);
     cfg.local = j.value("local", false);
+    cfg.login_retry_max = j.value("login_retry_max", 24);
+    cfg.login_retry_base_s = j.value("login_retry_base_s", 60);
 
     if (cfg.username.empty() || cfg.username == "YOUR_USERNAME") {
         throw std::runtime_error("Config '" + path + "' has no username set.");

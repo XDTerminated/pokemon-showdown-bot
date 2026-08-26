@@ -18,5 +18,7 @@ names (outN.txt) at the top of each file: EDIT THOSE FIRST for a new run.
 
 Ops runbook bits that live in CLAUDE.md: resume recipes, machine-sleep
 warning (disable sleep for overnight runs; hung bots after wake need
-killing; nametaken ghosts clear in ~5-90 min), and the pending next-base
-fix (bot-side login retry with backoff on |nametaken|).
+killing; nametaken ghosts clear in ~5-90 min). Since 2026-08-25 the bot
+itself retries |nametaken| with backoff (net::LoginRetry, config
+login_retry_max / login_retry_base_s), so the launcher's 100s-restart
+loop is a fallback rather than the mechanism.

@@ -352,9 +352,13 @@ As of 2026-08-11:
    champion** 2026-08-25 (champion.exe = botFix28.exe, hash-verified).
    The exploitability thesis held: equilibrium mixing paid on the ladder
    where adapting humans live, after reading even in the bot-only pool.
-   NEXT BASE ENGINEERING (now unblocked): bot-side login retry with
-   backoff on |nametaken| (exit-on-nametaken cost 5 restarts across
-   v5/v6). Sanity metric: "search mix" decision-log tag rate (mix picked a
+   BASE ENGINEERING DONE 2026-08-25: bot-side login retry with backoff
+   on |nametaken| (exit-on-nametaken cost 5 restarts across v5/v6) --
+   `net::LoginRetry` (60s doubling to a 600s cap, `login_retry_max`
+   default 24 ~= 3.5h, `login_retry_base_s`; registered/banned/locked
+   rejections still exit), re-/trn with a fresh assertion from the main
+   loop; live-verified against a same-name ghost. paired-launch.ps1's
+   100s-restart loop is now a fallback, not the mechanism. Sanity metric: "search mix" decision-log tag rate (mix picked a
    non-visit-best row) expected 5-15%; >40% means the sparse joint table
    is noise-dominated. Exploitability changes show on the LADDER (humans
    adapt in-game); a flat pool result is not disqualifying by itself.

@@ -1,0 +1,46 @@
+#pragma once
+
+#include <algorithm>
+#include <cctype>
+#include <string>
+
+namespace net {
+
+// Backoff schedule for |nametaken| rejections. On the ladder a name stays
+// "taken" while the server holds a ghost session from a previous process
+// (observed to clear in ~5-90 min); exiting on the first rejection cost five
+// manual restarts across paired runs v5/v6. The schedule doubles from
+// baseSeconds and caps at capSeconds; attempts beyond maxAttempts give up.
+//
+// Some rejections are permanent (the name got registered, or is banned) and
+// retrying them is pointless; isPermanentRejection() classifies those from
+// the server's message text.
+struct LoginRetry {
+    int maxAttempts = 24;   // 24 attempts at the schedule below spans ~3.5h
+    int baseSeconds = 60;
+    int capSeconds = 600;
+    int attempts = 0;       // rejections seen since the last successful login
+
+    // Delay before the next retry, or -1 when the attempt budget is spent.
+    // Consumes one attempt.
+    int nextDelaySeconds() {
+        if (attempts >= maxAttempts) return -1;
+        const int shift = std::min(attempts, 20);  // avoid overflow on long runs
+        long long delay = static_cast<long long>(baseSeconds) << shift;
+        ++attempts;
+        return static_cast<int>(std::min<long long>(delay, capSeconds));
+    }
+
+    void reset() { attempts = 0; }
+
+    static bool isPermanentRejection(const std::string& message) {
+        std::string lower;
+        lower.reserve(message.size());
+        for (char c : message) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return lower.find("registered") != std::string::npos ||
+               lower.find("banned") != std::string::npos ||
+               lower.find("locked") != std::string::npos;
+    }
+};
+
+}  // namespace net

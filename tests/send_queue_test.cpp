@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "net/login_retry.h"
 #include "net/send_queue.h"
 
 static int failures = 0;
@@ -19,7 +20,45 @@ static int failures = 0;
         }                                                                 \
     } while (0)
 
+static void testLoginRetry() {
+    net::LoginRetry r;
+    r.baseSeconds = 60;
+    r.capSeconds = 600;
+    r.maxAttempts = 6;
+    // Doubling from base, capped: 60,120,240,480,600,600 then exhausted.
+    CHECK(r.nextDelaySeconds() == 60);
+    CHECK(r.nextDelaySeconds() == 120);
+    CHECK(r.nextDelaySeconds() == 240);
+    CHECK(r.nextDelaySeconds() == 480);
+    CHECK(r.nextDelaySeconds() == 600);
+    CHECK(r.nextDelaySeconds() == 600);
+    CHECK(r.attempts == 6);
+    CHECK(r.nextDelaySeconds() == -1);
+    CHECK(r.attempts == 6);  // exhaustion does not consume attempts
+    r.reset();
+    CHECK(r.nextDelaySeconds() == 60);  // a successful login restarts the schedule
+
+    // maxAttempts = 0 means exit on the first rejection (old behavior).
+    net::LoginRetry none;
+    none.maxAttempts = 0;
+    CHECK(none.nextDelaySeconds() == -1);
+
+    // Very long runs must not overflow the shift.
+    net::LoginRetry lng;
+    lng.maxAttempts = 100;
+    for (int i = 0; i < 99; ++i) lng.nextDelaySeconds();
+    CHECK(lng.nextDelaySeconds() == 600);
+
+    // Ghost-session rejections retry; registered/banned names do not.
+    CHECK(!net::LoginRetry::isPermanentRejection("Someone is already using the name \"X\"."));
+    CHECK(!net::LoginRetry::isPermanentRejection("You are already logged in as X."));
+    CHECK(net::LoginRetry::isPermanentRejection("The name \"X\" is registered."));
+    CHECK(net::LoginRetry::isPermanentRejection("You are BANNED from this server."));
+    CHECK(net::LoginRetry::isPermanentRejection("Your name is locked."));
+}
+
 int main() {
+    testLoginRetry();
     using Clock = std::chrono::steady_clock;
     std::mutex mutex;
     std::vector<std::pair<std::string, Clock::time_point>> sent;

@@ -3,6 +3,7 @@
 #include <csignal>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <thread>
 
 #include <ixwebsocket/IXNetSystem.h>
@@ -10,6 +11,7 @@
 #include "battle/battle_manager.h"
 #include "data/dex.h"
 #include "net/login.h"
+#include "net/login_retry.h"
 #include "net/showdown_client.h"
 #include "util/config.h"
 
@@ -59,6 +61,33 @@ int main(int argc, char** argv) {
     // so post-login actions must only run once per login handshake.
     bool loggedIn = false;
 
+    // |nametaken| retry: the handler runs on the socket thread, so it only
+    // schedules; the main loop performs the re-login (blocking HTTP is fine
+    // there -- nothing else is happening while we are not logged in).
+    std::mutex retryMutex;     // guards retry + lastChallstr
+    net::LoginRetry retry;
+    retry.maxAttempts = cfg.login_retry_max;
+    retry.baseSeconds = cfg.login_retry_base_s;
+    std::string lastChallstr;
+    std::atomic<long long> retryAtMs{-1};  // steady_clock ms; -1 = nothing pending
+    const auto nowMs = [] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
+    const auto sendTrn = [&](const std::string& challstr) -> bool {
+        if (cfg.local) {
+            // Local server started with --no-security: names are trusted
+            // without an assertion, so skip the login-server round trip.
+            client.sendRaw("|/trn " + cfg.username + ",0");
+            return true;
+        }
+        auto assertion = net::fetchAssertion(cfg, challstr);
+        if (!assertion) return false;
+        client.sendRaw("|/trn " + cfg.username + ",0," + *assertion);
+        return true;
+    };
+
     client.setMessageHandler([&](const protocol::Message& msg) {
         if (cfg.log_protocol) {
             std::cout << (msg.room.empty() ? "" : "[" + msg.room + "] ") << msg.raw << "\n";
@@ -79,24 +108,25 @@ int main(int argc, char** argv) {
             // The challstr itself contains '|', so rejoin the args.
             const std::string challstr = protocol::joinArgs(msg.args);
             std::cout << "[login] Received challstr, logging in as " << cfg.username << "...\n";
-            if (cfg.local) {
-                // Local server started with --no-security: names are trusted
-                // without an assertion, so skip the login-server round trip.
-                client.sendRaw("|/trn " + cfg.username + ",0");
-                return;
+            {
+                std::lock_guard<std::mutex> lock(retryMutex);
+                lastChallstr = challstr;
             }
-            auto assertion = net::fetchAssertion(cfg, challstr);
-            if (!assertion) {
+            retryAtMs = -1;  // a fresh handshake supersedes any pending retry
+            if (!sendTrn(challstr)) {
                 std::cerr << "[login] Could not obtain a login assertion; giving up.\n";
                 g_running = false;
-                return;
             }
-            client.sendRaw("|/trn " + cfg.username + ",0," + *assertion);
         } else if (msg.type == "updateuser") {
             // |updateuser|USER|NAMED|AVATAR|SETTINGS — NAMED is "1" once we're logged in.
             const bool named = msg.args.size() > 1 && msg.args[1] == "1";
             if (named && !loggedIn) {
                 loggedIn = true;
+                {
+                    std::lock_guard<std::mutex> lock(retryMutex);
+                    retry.reset();
+                }
+                retryAtMs = -1;
                 std::cout << "[login] Logged in. Connection is fully up.\n";
                 if (!cfg.avatar.empty()) {
                     client.sendGlobal("/avatar " + cfg.avatar);
@@ -104,8 +134,22 @@ int main(int argc, char** argv) {
                 battles.onLoggedIn();
             }
         } else if (msg.type == "nametaken") {
+            // |nametaken|NAME|MESSAGE. A ghost session from a previous process
+            // keeps the name taken for minutes; retry with backoff unless the
+            // rejection is permanent or the budget is spent.
+            const std::string reason = protocol::joinArgs(msg.args, 1);
             std::cerr << "[login] Name rejected: " << msg.raw << "\n";
-            g_running = false;
+            std::lock_guard<std::mutex> lock(retryMutex);
+            int delay = -1;
+            if (!net::LoginRetry::isPermanentRejection(reason)) delay = retry.nextDelaySeconds();
+            if (delay < 0) {
+                std::cerr << "[login] Giving up after " << retry.attempts << " retries.\n";
+                g_running = false;
+                return;
+            }
+            std::cout << "[login] Retrying login in " << delay << "s (attempt " << retry.attempts
+                      << "/" << retry.maxAttempts << ")\n";
+            retryAtMs = nowMs() + 1000LL * delay;
         }
     });
 
@@ -115,6 +159,26 @@ int main(int argc, char** argv) {
     while (g_running && !battles.done()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         battles.tick();  // choice watchdog: resend a throttled-away /choose
+        if (const long long at = retryAtMs.load(); at >= 0 && nowMs() >= at) {
+            retryAtMs = -1;
+            std::string challstr;
+            {
+                std::lock_guard<std::mutex> lock(retryMutex);
+                challstr = lastChallstr;
+            }
+            std::cout << "[login] Retrying /trn as " << cfg.username << "...\n";
+            if (!sendTrn(challstr)) {
+                // Assertion fetch failed (network blip): treat as another
+                // rejection so the backoff keeps pacing us.
+                const int delay = retry.nextDelaySeconds();
+                if (delay < 0) {
+                    std::cerr << "[login] Giving up after " << retry.attempts << " retries.\n";
+                    break;
+                }
+                std::cout << "[login] Assertion fetch failed; retrying in " << delay << "s\n";
+                retryAtMs = nowMs() + 1000LL * delay;
+            }
+        }
         // Graceful stop: once stop.grind exists and all battles have finished,
         // exit without abandoning anyone mid-game.
         if (battles.idle() && std::ifstream("stop.grind").good()) {
