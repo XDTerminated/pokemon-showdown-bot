@@ -63,7 +63,7 @@ tools/          replay_extract + sim_fidelity + policy_featurize (C++, built
                 policy net; distill_leaf.py + export_leaf_net.py for the
                 closed leaf lane) — see tools/README.md
 ab/             run-ab.ps1 local A/B harness + vendored Showdown server + bin/
-ml/             replay corpus (2000 games), imitation rows
+ml/             replay corpus (5000 games), imitation rows
 tests/          the 8 suites
 ```
 
