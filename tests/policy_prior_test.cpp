@@ -7,34 +7,24 @@
 #include "bot/eval/policy_prior.h"
 #include "data/dex.h"
 
-static int failures = 0;
-
-#define CHECK(cond)                                                       \
-    do {                                                                  \
-        if (!(cond)) {                                                    \
-            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);   \
-            ++failures;                                                   \
-        }                                                                 \
-    } while (0)
+#include "check.h"
+#include "fixtures.h"
 
 using namespace bot;
 
+// The golden-pin block below bumps the counter by hand.
+static int& failures = g_failures;
+
+// Suite-local spelling of the shared builder (tests/fixtures.h).
 static search::SimMon makeMon(const data::Dex& dex, const std::string& species, int level,
-                              std::vector<std::string> moves) {
-    search::SimMon m;
-    const data::Species* s = dex.species(species);
-    m.c.level = level;
-    m.c.species = species;
-    if (s) {
-        m.c.types = s->types;
-        m.c.stats = battle::calc::estimateRandbatsStats(s->baseStats, level);
-    }
-    m.moves = std::move(moves);
-    return m;
+                      std::vector<std::string> moves) {
+    return fixtures::makeSimMon(dex, species, level, std::move(moves));
 }
 
 int main(int argc, char** argv) {
-    data::Dex dex = data::Dex::load(argc > 1 ? argv[1] : "data");
+    std::optional<data::Dex> dexOpt = loadDexOrFail(argc, argv);
+    if (!dexOpt) return 1;
+    data::Dex& dex = *dexOpt;
 
     // (a) Parity: the exported net reproduces the embedded reference vectors
     // (raw features -> score BEFORE row softmax) from im2_export.py.
@@ -398,10 +388,5 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (failures == 0) {
-        std::printf("OK: policy prior checks passed\n");
-        return 0;
-    }
-    std::printf("%d check(s) failed\n", failures);
-    return 1;
+    return finishSuite("policy prior");
 }

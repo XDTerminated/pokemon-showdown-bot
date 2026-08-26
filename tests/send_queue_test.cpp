@@ -10,15 +10,7 @@
 #include "net/login_retry.h"
 #include "net/send_queue.h"
 
-static int failures = 0;
-
-#define CHECK(cond)                                                       \
-    do {                                                                  \
-        if (!(cond)) {                                                    \
-            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);   \
-            ++failures;                                                   \
-        }                                                                 \
-    } while (0)
+#include "check.h"
 
 static void testLoginRetry() {
     net::LoginRetry r;
@@ -102,10 +94,5 @@ int main() {
         }
     }
 
-    if (failures == 0) {
-        std::printf("OK: all send-queue checks passed\n");
-        return 0;
-    }
-    std::printf("%d check(s) failed\n", failures);
-    return 1;
+    return finishSuite("send-queue");
 }

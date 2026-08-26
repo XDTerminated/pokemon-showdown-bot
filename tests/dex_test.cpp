@@ -1,30 +1,16 @@
-// Sanity checks for the Dex data loader. Run from the repo root (CMake sets
-// the working directory) so "data/" resolves.
+// Sanity checks for the Dex data loader. The data directory comes from
+// argv[1] (CMake passes the repo's data/) or ./data.
 #include <cstdio>
-#include <cstdlib>
 #include <string>
 
 #include "data/dex.h"
 
-static int failures = 0;
-
-#define CHECK(cond)                                                       \
-    do {                                                                  \
-        if (!(cond)) {                                                    \
-            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);   \
-            ++failures;                                                   \
-        }                                                                 \
-    } while (0)
+#include "check.h"
 
 int main(int argc, char** argv) {
-    const std::string dataDir = argc > 1 ? argv[1] : "data";
-    data::Dex dex;
-    try {
-        dex = data::Dex::load(dataDir);
-    } catch (const std::exception& e) {
-        std::printf("FAIL could not load dex: %s\n", e.what());
-        return 1;
-    }
+    std::optional<data::Dex> dexOpt = loadDexOrFail(argc, argv);
+    if (!dexOpt) return 1;
+    data::Dex& dex = *dexOpt;
 
     // Rough size expectations — catches an empty/truncated download.
     CHECK(dex.speciesCount() > 1000);
@@ -89,11 +75,5 @@ int main(int argc, char** argv) {
     CHECK(dex.effectiveness("Dark", {"Psychic"}) == 2.0);
     CHECK(dex.effectiveness("Normal", {"Normal"}) == 1.0);
 
-    if (failures == 0) {
-        std::printf("OK: all dex checks passed (%zu species, %zu moves, %zu randbats sets)\n",
-                    dex.speciesCount(), dex.moveCount(), dex.randbatsCount());
-        return 0;
-    }
-    std::printf("%d check(s) failed\n", failures);
-    return 1;
+    return finishSuite("dex");
 }

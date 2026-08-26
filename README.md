@@ -1,86 +1,124 @@
 # pokemon-showdown-bot
 
-A C++20 bot that plays Gen 9 Random Battles on [Pokémon Showdown](https://play.pokemonshowdown.com) by connecting directly to the simulator's WebSocket protocol.
+A C++20 bot that plays Gen 9 Random Battles on [Pokémon Showdown](https://play.pokemonshowdown.com) by connecting directly to the simulator's WebSocket protocol. The per-turn decision pipeline, validation methodology and project history live in `CLAUDE.md`; this file covers building, running and configuring.
 
 ## How it works (high level)
 
 1. Connects to `wss://sim3.psim.us/showdown/websocket`.
-2. Logs in via the Showdown login API (HTTPS POST → assertion token).
-3. Searches for a `gen9randombattle` ladder match.
-4. Parses the [Showdown sim protocol](https://github.com/smogon/pokemon-showdown/blob/master/PROTOCOL.md) — every move, switch, damage tick, and status change from both sides — into a live battle state.
-5. A decision engine picks a move/switch each turn and sends it back as a `/choose` command.
+2. Logs in via the Showdown login API (HTTPS POST → assertion token; guest names need no password).
+3. Searches the `gen9randombattle` ladder (or challenges / accepts challenges), keeping `concurrent_battles` games running.
+4. Parses the [Showdown sim protocol](https://github.com/smogon/pokemon-showdown/blob/master/PROTOCOL.md) — every move, switch, damage tick and status change from both sides — into a live battle state and an inferred opponent model (randbats set inference, PP tracking, live tendency profile).
+5. The `mcts` agent (default) samples opponent worlds, runs MCTS-DUCT over the internal turn simulator, solves the root into an equilibrium mix and sends the pick back as a `/choose` command. Exact endgame solvers preempt it when few mons remain.
 
 ## Project layout
 
 ```
-├── CMakeLists.txt        # Build definition (CMake + vcpkg)
-├── CMakePresets.json     # Configure/build presets for MinGW-w64
-├── vcpkg.json            # Dependency manifest (websocket, JSON)
+├── CMakeLists.txt        # Build definition (CMake + vcpkg); one static lib bot_core + exes
+├── CMakePresets.json     # mingw-debug / mingw-release presets (assume C:/msys64/ucrt64)
+├── vcpkg.json            # Dependency manifest (ixwebsocket, nlohmann-json), pinned baseline
 ├── config/
-│   └── config.example.json  # Copy to config.json and fill in credentials (git-ignored)
+│   └── config.example.json  # Copy to config.json and edit (config.json is git-ignored)
 ├── src/
 │   ├── main.cpp          # Entry point: wiring, main loop
-│   ├── net/              # WebSocket client, login/auth HTTP calls
-│   ├── protocol/         # Showdown message tokenizer + typed event structs
-│   ├── battle/           # Battle manager, request parsing, observed-state tracking
-│   ├── bot/              # Agents: random baseline + type-effectiveness v1
+│   ├── net/              # WebSocket client, login (guest assertion, |nametaken| retry), send queue
+│   ├── protocol/         # |line| parser -> Message{room,type,args}
+│   ├── battle/           # battle_state (observed), battle_manager, calc, opponent_model, request
+│   ├── bot/agent/        # smart_agent (the choose() pipeline), effective/random baselines
+│   ├── bot/search/       # search (eval, maximin), search_sim (turn simulator), mcts, endgame
+│   ├── bot/eval/         # policy_prior (imitation net), win_prob calibration, gated leaf net
 │   ├── data/             # Dex: loads/indexes the game data below
 │   └── util/             # Config loading, id normalization
 ├── data/                 # Pokedex, moves, items, abilities, randbats sets, type chart
 ├── scripts/              # update-data.ps1 refreshes the downloaded data files
-├── tests/                # ctest suites: dex-test, battle-state-test
-└── docs/                 # Design notes, protocol references
+├── tests/                # 8 ctest suites (dex, battle-state, calc, search, agent, mcts,
+│                         #   policy-prior, send-queue); check.h + fixtures.h are shared plumbing
+├── tools/                # replay_extract / sim_fidelity / policy_featurize (C++), audit/, ml/, ops/
+├── ab/                   # run-ab.ps1 local A/B harness (+ git-ignored server clone, logs, bin/)
+├── ml/                   # replay scraper + imitation-row corpus
+└── docs/                 # Design notes; ROADMAP/strategy/round1-plan are historical
 ```
+
+Repo size note: `decisions.jsonl` (~90 MB, every ladder decision of the main
+account) and `ml/imitation_rows*.jsonl` (~80-220 MB each) are tracked in git
+as measurement provenance. Clones are correspondingly heavy; whether to move
+them to LFS or out of the tree is a policy call, not a build concern.
 
 ## Prerequisites
 
 - [MSYS2](https://www.msys2.org/) with the UCRT64 toolchain: `pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja`
 - [vcpkg](https://github.com/microsoft/vcpkg) cloned to `C:\vcpkg` and bootstrapped, with `VCPKG_ROOT=C:\vcpkg` set
 
-The CMake presets point at `C:/msys64/ucrt64/bin` directly, so only vcpkg needs to be on `PATH`/`VCPKG_ROOT`.
+`CMakePresets.json` hardcodes the compiler and ninja under `C:/msys64/ucrt64/bin`
+(JSON allows no comments, so this is the note): install MSYS2 elsewhere and you
+must edit those three `CMAKE_*` paths or pass them on the configure line.
+`vcpkg.json` pins a `builtin-baseline`; if your vcpkg checkout is older than
+that commit, `git -C $env:VCPKG_ROOT pull` first.
 
 ## Building
 
 From PowerShell:
 
 ```powershell
-$env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
-cmake --preset mingw-debug
-cmake --build --preset mingw-debug
+cmake -S . -B build/release --preset mingw-release   # once; vcpkg builds deps (minutes)
+cmake --build build/release -j 8
+Set-Location build/release; ctest                    # 8 suites; data/ path is passed explicitly
 ```
 
-The first configure builds ixwebsocket + mbedTLS + zlib via vcpkg (a few minutes); after that it's incremental. The binary lands in `build/debug/showdown-bot.exe` and is statically linked — no extra DLLs needed to run it.
+The exes are statically linked (`-static`): no MSYS2 DLLs needed to run them.
+`mingw-debug` is the same with `build/debug`.
 
 ## Running
 
 ```powershell
-.\build\debug\showdown-bot.exe            # uses config/config.json
-.\build\debug\showdown-bot.exe path\to\other-config.json
+.\build\release\showdown-bot.exe                  # uses config/config.json
+.\build\release\showdown-bot.exe path\to\grind.json  # positional config path (NOT --config)
 ```
 
-It connects, logs in, and currently prints every protocol message the server sends (battles come next).
+Each bot instance writes `decisions.jsonl` into, and watches for a `stop.grind`
+file in, its **working directory** — run each instance from its own directory.
+Creating `stop.grind` makes the bot finish its current battles and exit.
 
 ## Configuration
 
 ```sh
 cp config/config.example.json config/config.json
-# edit config.json with your Showdown username/password
+# edit config.json: username at minimum
 ```
 
-`config/config.json` is git-ignored so credentials never get committed.
-
-Options:
+All keys (defaults from `src/util/config.h`):
 
 | key | default | meaning |
 |---|---|---|
-| `username` / `password` | — | Showdown login. Empty password = play as an unregistered name. |
+| `server_url` | `wss://sim3.psim.us/showdown/websocket` | Simulator WebSocket endpoint. |
+| `login_url` | `https://play.pokemonshowdown.com/api/login` | Login API. |
+| `username` / `password` | — / `""` | Showdown login. Empty password = play as an unregistered guest name. |
 | `format` | `gen9randombattle` | Format to queue/challenge in. |
-| `agent` | `smart` | `smart` = maximin search + researched heuristics (see docs/strategy.md); `effective` = type-effectiveness only; `random` = random legal moves. |
-| `search_depth` | `2` | Simulated turns the smart agent looks ahead (3 ≈ 100 ms/decision). |
-| `data_dir` | `data` | Where the game-data JSONs live (see `scripts/update-data.ps1`). |
-| `max_battles` | `1` | Exit after this many finished battles. |
-| `ladder` | `true` | Search the ladder. `false` = idle and accept incoming challenges (one at a time). |
-| `challenge_user` | `""` | If set, (re-)challenge this user until `max_battles` is reached (requires a registered account to send challenges). |
 | `avatar` | `""` | Avatar to set after login. |
+| `agent` | `mcts` | `mcts` (sampled worlds + MCTS + endgame solvers); `smart` = maximin search; `effective` = type-effectiveness only; `random`. |
+| `search_depth` | `2` | Simulated turns the `smart` (maximin) agent looks ahead. |
+| `search_time_ms` | `6000` | MCTS wall-clock budget per decision. |
+| `sample_worlds` | `8` | Opponent-set samples per decision (MCTS). |
+| `data_dir` | `data` | Where the game-data JSONs live (see `scripts/update-data.ps1`). |
+| `challenge_user` | `""` | If set, (re-)challenge this user instead of laddering. |
+| `accept_from` | `[]` | If non-empty, only accept challenges from these users. |
+| `max_battles` | `1` | Exit after this many finished battles. |
+| `concurrent_battles` | `1` | Ladder games kept running at once (the per-IP limit is ~12 battle starts per 3 min). |
+| `ladder` | `true` | Search the ladder. `false` = idle and accept incoming challenges. |
+| `set_timer` | `true` | Send `/timer on` at battle start (turn off for friendlies). |
+| `leaf_net` | `false` | Distilled leaf-eval net at MCTS leaves; closed by measurement, keep off. |
 | `log_protocol` | `false` | Print every raw protocol line (noisy; great for debugging). |
 | `insecure_tls` | `false` | Disable TLS verification (last resort). |
+| `local` | `false` | Local `--no-security` server: log in without an assertion (what `ab/run-ab.ps1` uses). |
+| `login_retry_max` | `24` | Retries on `\|nametaken\|` before giving up (`0` = exit on the first). Registered/banned/locked rejections always exit. |
+| `login_retry_base_s` | `60` | First retry delay in seconds; doubles per attempt, capped at 600 s. |
+
+`config/config.json` is git-ignored so credentials never get committed.
+
+## Tooling
+
+- `ab/run-ab.ps1` — offline A/B of two binaries against a local Showdown server.
+- `tools/audit/` — post-session report, paired-run comparison, conditionals.
+- `tools/ops/` — paired-run launcher and stop-loss watcher.
+- `tools/ml/`, `ml/` — policy-net / calibration pipelines and the replay scraper.
+
+See `tools/README.md` and `ml/README.md`.

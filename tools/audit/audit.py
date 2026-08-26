@@ -5,7 +5,8 @@
         [--bot ExistingBalance376] [--decisions decisions.jsonl]
 
 Prints: record, implied strength (with the environment-term caveat), blown
-leads, loss taxonomy, WR by game length.
+leads, loss taxonomy, WR by game length. Pass the decisions.jsonl of the bot
+instance that played the log (each instance writes its own, in its cwd).
 """
 import argparse
 import os
@@ -44,11 +45,15 @@ def main():
 
     by = s.decisions()
     length = {b: (by[b][-1]["turn"] if by.get(b) else 0) for _, b, _ in gs}
-    print("\nWR by length:")
-    for lo, hi in ((1, 14), (15, 24), (25, 34), (35, 999)):
+    print("\nWR by length (last logged turn; 0 = no decision rows for the game,")
+    print("  i.e. a different instance's decisions.jsonl or a log/decisions mismatch):")
+    for lo, hi in ((0, 0), (1, 14), (15, 24), (25, 34), (35, 999)):
         sub = [(b, r) for _, b, r in gs if lo <= length[b] <= hi]
         sw = sum(1 for _, r in sub if r == "W")
-        print(f"  {lo}-{hi}: {sw}/{len(sub)} = {sw / max(1, len(sub)):.3f}")
+        tag = "no rows" if hi == 0 else f"{lo}-{hi}"
+        print(f"  {tag:>7}: {sw}/{len(sub)} = {sw / max(1, len(sub)):.3f}")
+    print("  (raw length buckets carry the forfeit-asymmetry selection effect;")
+    print("   see docs/longgame-mining-2026-08-18.md before reading them)")
 
 
 if __name__ == "__main__":

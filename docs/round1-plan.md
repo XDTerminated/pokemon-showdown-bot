@@ -1,8 +1,13 @@
 # Round 1 build plan: MCTS-DUCT + sampled opponent worlds
 
+> **Historical (dated August 2026; round 1 shipped).** The current pipeline
+> and status live in CLAUDE.md. Paths below are the pre-split layout: the
+> MCTS engine is now `src/bot/search/mcts.{h,cpp}`, the world sampler is
+> `src/bot/agent/smart_agent_worlds.cpp`, the simulator `src/bot/search/search_sim.cpp`.
+
 Replaces pure maximin as the decision engine (research: foul-play's architecture, 88% GXE).
 
-## 1. src/bot/mcts.{h,cpp} — decoupled-UCT MCTS over the existing simulator
+## 1. src/bot/search/mcts.{h,cpp} — decoupled-UCT MCTS over the existing simulator
 - Reuses `search::SimState`, `simulateTurn`, `evaluate`, `legalActions`, `dropUselessMoves`.
 - Node: per-side action stats (visits, total score) — each side independently
   maximizes UCB1 `avg + sqrt(2 ln N / n_i)`; simultaneous actions resolved by

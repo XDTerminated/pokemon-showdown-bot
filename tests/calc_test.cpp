@@ -10,41 +10,22 @@
 #include "battle/calc.h"
 #include "data/dex.h"
 
-static int failures = 0;
-
-#define CHECK(cond)                                                       \
-    do {                                                                  \
-        if (!(cond)) {                                                    \
-            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);   \
-            ++failures;                                                   \
-        }                                                                 \
-    } while (0)
+#include "check.h"
+#include "fixtures.h"
 
 using battle::calc::Combatant;
 using battle::calc::DamageContext;
 using battle::calc::estimateRandbatsStats;
 
+// Suite-local spelling of the shared builder (tests/fixtures.h).
 static Combatant makeMon(const data::Dex& dex, const std::string& species, int level) {
-    const data::Species* s = dex.species(species);
-    Combatant c;
-    c.level = level;
-    if (s) {
-        c.stats = estimateRandbatsStats(s->baseStats, level);
-        c.types = s->types;
-        c.weightKg = s->weightkg;
-    }
-    return c;
+    return fixtures::makeCombatant(dex, species, level);
 }
 
 int main(int argc, char** argv) {
-    const std::string dataDir = argc > 1 ? argv[1] : "data";
-    data::Dex dex;
-    try {
-        dex = data::Dex::load(dataDir);
-    } catch (const std::exception& e) {
-        std::printf("FAIL could not load dex: %s\n", e.what());
-        return 1;
-    }
+    std::optional<data::Dex> dexOpt = loadDexOrFail(argc, argv);
+    if (!dexOpt) return 1;
+    data::Dex& dex = *dexOpt;
 
     // --- TV1: stat formula, L80, 85 EV / 31 IV / neutral ---
     Combatant garchomp = makeMon(dex, "Garchomp", 80);
@@ -1058,10 +1039,5 @@ int main(int argc, char** argv) {
         CHECK(burned.maxDamage < first.maxDamage);
     }
 
-    if (failures == 0) {
-        std::printf("OK: all damage-calc vectors passed\n");
-        return 0;
-    }
-    std::printf("%d check(s) failed\n", failures);
-    return 1;
+    return finishSuite("damage-calc");
 }

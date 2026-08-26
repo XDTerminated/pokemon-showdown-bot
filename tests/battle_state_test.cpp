@@ -5,15 +5,7 @@
 #include "battle/battle_state.h"
 #include "protocol/message.h"
 
-static int failures = 0;
-
-#define CHECK(cond)                                                       \
-    do {                                                                  \
-        if (!(cond)) {                                                    \
-            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);   \
-            ++failures;                                                   \
-        }                                                                 \
-    } while (0)
+#include "check.h"
 
 int main() {
     const std::string frame =
@@ -811,10 +803,5 @@ int main() {
         CHECK(!st.trickRoom() && st.terrain() == "psychicterrain");
     }
 
-    if (failures == 0) {
-        std::printf("OK: all battle-state checks passed\n");
-        return 0;
-    }
-    std::printf("%d check(s) failed\n", failures);
-    return 1;
+    return finishSuite("battle-state");
 }
