@@ -266,8 +266,11 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
 - fix30: the 2026-08-26 deep-audit tree (docs/audit-2026-08-26.md): the
   calc, simulator, solvers, MCTS child keying, agent guards, opponent
   model, battle_state and manager fixes in one binary. Correctness
-  thesis, not a single-feature one; gauntlet vs fix29 pending (see the
-  ledger).
+  thesis, not a single-feature one. Gauntlet PASSED 2026-08-26: 31-24 vs
+  fix29 (p=0.42), 31-28 vs fix28 (p=0.79); search-mix 14.3%/13.3%, zero
+  choose() exceptions. **CHAMPION as of 2026-08-26** (champion.exe =
+  botFix30.exe, hash 5C3BDFD6372D). Its ladder validation wants a paired
+  run vs fix29 — it is the largest behaviour change since fix15.
 
 ## Measured baselines to beat
 
@@ -304,8 +307,8 @@ and consistency are the same variable.
 - **`ab\logs\run-<stamp>\`** — every pool A/B: `botA/B-out.log`, per-side
   `A\`/`B\` working dirs (configs + decisions), server logs.
 - **`ab\bin\`** — frozen binaries (lineage above) + `champion.exe`.
-  **champion.exe is fix29** (promoted 2026-08-26 after a clean gauntlet on
-  top of fix28; fix28 remains the last paired-validated strength step).
+  **champion.exe is fix30** (the audited tree, promoted 2026-08-26 after a
+  clean gauntlet; fix28 remains the last paired-validated strength step).
 - **Auto-memory** (`C:\Users\sgupt\.claude\projects\c--ProgramFolder-pokemon-showdown-bot\memory\`)
   — the closed-lane verdicts (compute, static eval, leaf distillation,
   environment drift). Read before proposing eval/compute work.
@@ -443,8 +446,11 @@ As of 2026-08-11:
    nodes indexing another active's move list after a KO, a reconnect
    replaying the whole log into the live state, an uncaught exception in
    choose() ending the grind. The binary is fix30; its gauntlet vs fix29
-   is the gate before any ladder use — a paired run is wanted after (this
-   is by far the largest behaviour change since fix15).
+   PASSED (31-24 vs fix29, 31-28 vs fix28; promoted to champion). NEXT: a
+   paired ladder run fix30 (A/376) vs fix29 (B/377) with the endgame
+   conditionals (tools/audit/conditionals.py paired) — the pool leg is a
+   regression gate only; this is by far the largest behaviour change since
+   fix15 and only the ladder says whether it is a gain.
 5. **The 2500 question** (user asked; honest answer): not reachable with this
    architecture. 1375→~1600 = current loop; beyond ~1900 = self-play RL
    (imperfect-info + simultaneous-move — CFR-style, not vanilla AlphaZero).
