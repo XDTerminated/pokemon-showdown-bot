@@ -35,12 +35,11 @@ public:
     BattleManager(net::ShowdownClient& client, const Config& cfg, const data::Dex& dex);
     ~BattleManager();  // stops the choice worker pool
 
-private:
-    const data::Dex& dex_;
-
-public:
-
     void onLoggedIn();  // called once per login: start searching or challenging
+    // Every server line. Runs under mutex_; an exception out of a handler
+    // (a JSON shape surprise, a bad_alloc) is logged and the line dropped --
+    // it must never unwind the websocket thread and take the process down
+    // with live battles.
     void handleMessage(const protocol::Message& msg);
     // Called from the main loop (~200ms): last-resort resend of a /choose the
     // server has neither answered nor rejected. Fires only when the whole
@@ -92,13 +91,14 @@ private:
         std::optional<battle::Request> queuedRequest;
     };
 
+    void handleMessageLocked(const protocol::Message& msg);  // caller holds mutex_
     void handleBattleMessage(const protocol::Message& msg);
     // The SmartAgent for `room`, created on first use. Agents hold per-battle
     // state (switch-churn gate, last decision, rng), so sharing one across
     // concurrent games cross-contaminated them. shared_ptr: a worker mid-
     // choose() keeps the agent alive even if the room is erased under it.
     std::shared_ptr<bot::SmartAgent> agentFor(const std::string& room);
-    void handleRequest(const std::string& room, const std::string& json);
+    void handleRequest(ActiveBattle& state, const std::string& room, const std::string& json);
     // Record + send "/choose CHOICE|rqid" for `room`. Caller must hold mutex_.
     void sendChoiceLocked(ActiveBattle& state, const std::string& room,
                           const std::string& choice, int rqid);
@@ -109,6 +109,9 @@ private:
     void handleChallenges(const std::string& json);
     void battleFinished(const std::string& room, const std::string& resultLine);
     void queueNext();  // start the next battle if we still owe some
+
+    // Declared first: the agents below take it in their constructors.
+    const data::Dex& dex_;
 
     // handleMessage runs on the websocket thread, tick() on the main loop, and
     // the choice workers touch battles_/queues between searches: all of them
@@ -137,7 +140,13 @@ private:
     std::chrono::steady_clock::time_point searchRetryAt_{};
     // When the last /search actually went out — queueNext treats a pending
     // search older than 3 minutes as silently dropped (no popup, no
-    // updatesearch) and re-issues.
+    // updatesearch) and re-issues. Also the guard against the OPPOSITE
+    // mistake: pendingSearch_ is set when /search is queued, before it
+    // reaches the wire, and the server's login-time / game-end
+    // |updatesearch|{"searching":[]} that lands inside that window is about
+    // the PREVIOUS state -- clearing on it re-issued the search and drew an
+    // "already searching" popup. Empty-searching updates within 2s of the
+    // send are ignored.
     std::chrono::steady_clock::time_point lastSearchSent_{};
     bool searchRetryArmed_ = false;
     std::thread retryThread_;
@@ -181,11 +190,20 @@ private:
     // by |init| (challenge consumed) or by updatechallenges reporting
     // challengeTo:null (rejected/cancelled — see challengeRetryAt_).
     bool pendingChallenge_ = false;
+    // When the /challenge went out. A challenge the server swallows (target
+    // offline, a popup with no updatechallenges) would strand
+    // pendingChallenge_ exactly like a cancelled accept strands
+    // pendingAccept_; tick() expires it after 45s and re-challenges via
+    // challengeRetryAt_.
+    std::chrono::steady_clock::time_point pendingChallengeAt_{};
     // When a challenge is rejected, re-challenge only after this instant (via
     // tick()). An immediate re-challenge against an acceptor that rejects
     // while busy would spin a tight reject/re-challenge message loop.
     std::chrono::steady_clock::time_point challengeRetryAt_{};
-    int wins_ = 0;
+    // Read by the result line under mutex_ today, but a counter that a
+    // future status probe may read from the main loop is cheaper atomic
+    // than "remember to lock".
+    std::atomic<int> wins_{0};
 };
 
 }  // namespace battle
