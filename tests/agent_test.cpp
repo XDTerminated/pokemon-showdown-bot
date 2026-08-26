@@ -25,15 +25,8 @@
 #include "data/dex.h"
 #include "protocol/message.h"
 
-static int failures = 0;
-
-#define CHECK(cond)                                                       \
-    do {                                                                  \
-        if (!(cond)) {                                                    \
-            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);   \
-            ++failures;                                                   \
-        }                                                                 \
-    } while (0)
+#include "check.h"
+#include "fixtures.h"
 
 static battle::TeamSlot makeSlot(const data::Dex& dex, const std::string& species,
                                  int level, std::vector<std::string> moves,
@@ -56,41 +49,17 @@ static battle::TeamSlot makeSlot(const data::Dex& dex, const std::string& specie
     return slot;
 }
 
-// One mon inside a hand-built SimState (mirrors search_test's helper).
-static bot::search::SimMon makeSimMon(const data::Dex& dex, const std::string& species,
-                                      int level, std::vector<std::string> moves) {
-    bot::search::SimMon m;
-    m.c.level = level;
-    m.c.species = species;
-    if (const data::Species* s = dex.species(species)) {
-        m.c.types = s->types;
-        m.c.stats = battle::calc::estimateRandbatsStats(s->baseStats, level);
-    }
-    m.moves = std::move(moves);
-    return m;
-}
-
-static battle::BattleState makeState(const std::string& frame) {
-    battle::BattleState state;
-    for (const auto& msg : protocol::parseFrame(frame)) {
-        state.observe(msg, "ourbot");
-    }
-    return state;
-}
+using fixtures::makeSimMon;
+using fixtures::makeState;
 
 static bool contains(const std::vector<std::string>& list, const std::string& v) {
     return std::find(list.begin(), list.end(), v) != list.end();
 }
 
 int main(int argc, char** argv) {
-    const std::string dataDir = argc > 1 ? argv[1] : "data";
-    data::Dex dex;
-    try {
-        dex = data::Dex::load(dataDir);
-    } catch (const std::exception& e) {
-        std::printf("FAIL could not load dex: %s\n", e.what());
-        return 1;
-    }
+    std::optional<data::Dex> dexOpt = loadDexOrFail(argc, argv);
+    if (!dexOpt) return 1;
+    data::Dex& dex = *dexOpt;
 
     // --- Regression: when EVERY switch candidate dies on arrival (expected
     // damage), pick the best-surviving one instead of disabling the veto
@@ -1920,10 +1889,5 @@ int main(int argc, char** argv) {
         CHECK(bot::SmartAgent::pickEndgameRow({}, sim, dex, /*onlyMoves=*/false) == -1);
     }
 
-    if (failures == 0) {
-        std::printf("OK: all agent checks passed\n");
-        return 0;
-    }
-    std::printf("%d check(s) failed\n", failures);
-    return 1;
+    return finishSuite("agent");
 }

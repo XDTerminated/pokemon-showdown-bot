@@ -9,40 +9,21 @@
 #include "bot/eval/win_prob_net.h"
 #include "data/dex.h"
 
-static int failures = 0;
-
-#define CHECK(cond)                                                       \
-    do {                                                                  \
-        if (!(cond)) {                                                    \
-            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);   \
-            ++failures;                                                   \
-        }                                                                 \
-    } while (0)
+#include "check.h"
+#include "fixtures.h"
 
 using namespace bot::search;
 
+// Suite-local spelling of the shared builder (tests/fixtures.h).
 static SimMon makeMon(const data::Dex& dex, const std::string& species, int level,
                       std::vector<std::string> moves) {
-    SimMon m;
-    const data::Species* s = dex.species(species);
-    m.c.level = level;
-    if (s) {
-        m.c.types = s->types;
-        m.c.stats = battle::calc::estimateRandbatsStats(s->baseStats, level);
-    }
-    m.moves = std::move(moves);
-    return m;
+    return fixtures::makeSimMon(dex, species, level, std::move(moves));
 }
 
 int main(int argc, char** argv) {
-    const std::string dataDir = argc > 1 ? argv[1] : "data";
-    data::Dex dex;
-    try {
-        dex = data::Dex::load(dataDir);
-    } catch (const std::exception& e) {
-        std::printf("FAIL could not load dex: %s\n", e.what());
-        return 1;
-    }
+    std::optional<data::Dex> dexOpt = loadDexOrFail(argc, argv);
+    if (!dexOpt) return 1;
+    data::Dex& dex = *dexOpt;
 
     // --- Scenario A: guaranteed 4x KO available -> search takes it. ---
     {
@@ -1911,10 +1892,5 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (failures == 0) {
-        std::printf("OK: all search checks passed\n");
-        return 0;
-    }
-    std::printf("%d check(s) failed\n", failures);
-    return 1;
+    return finishSuite("search");
 }
