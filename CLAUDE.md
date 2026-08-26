@@ -214,9 +214,15 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
   (on fix24). Champion 2026-08-18 to 2026-08-25 (paired v4 +16 Elo p=0.52,
   endgame conditionals aligned).
 - fix28: + MCTS root regret-matching equilibrium mix (on fix25; fix26/27
-  were nulled/rejected experiments). **CHAMPION as of 2026-08-25**
-  (gauntlet 34-26/32-28; paired v6 +57 Elo at p=0.027 -- significant;
-  champion.exe = botFix28.exe).
+  were nulled/rejected experiments). Champion 2026-08-25 to 2026-08-26
+  (gauntlet 34-26/32-28; paired v6 +57 Elo at p=0.027 -- significant).
+- fix29: + base engineering on fix28: |nametaken| login retry with
+  backoff, finished-room erase + tombstone in battle_manager, Pressure's
+  2x opponent-PP drain. No strength thesis. Gauntlet PASSED 2026-08-26:
+  30-30 vs fix28 (p=1.0), 33-27 vs fix25 (p=0.52); search-mix rate
+  12.5%/13.9%. **CHAMPION as of 2026-08-26** (champion.exe = botFix29.exe,
+  hash 04AE4A0A8CF8) as the no-regression base; its ladder validation
+  rides on the next feature's paired run.
 
 ## Measured baselines to beat
 
@@ -253,7 +259,8 @@ and consistency are the same variable.
 - **`ab\logs\run-<stamp>\`** — every pool A/B: `botA/B-out.log`, per-side
   `A\`/`B\` working dirs (configs + decisions), server logs.
 - **`ab\bin\`** — frozen binaries (lineage above) + `champion.exe`.
-  **champion.exe is fix28** (promoted 2026-08-25 after the paired v6 verdict).
+  **champion.exe is fix29** (promoted 2026-08-26 after a clean gauntlet on
+  top of fix28; fix28 remains the last paired-validated strength step).
 - **Auto-memory** (`C:\Users\sgupt\.claude\projects\c--ProgramFolder-pokemon-showdown-bot\memory\`)
   — the closed-lane verdicts (compute, static eval, leaf distillation,
   environment drift). Read before proposing eval/compute work.
@@ -358,7 +365,9 @@ As of 2026-08-11:
    default 24 ~= 3.5h, `login_retry_base_s`; registered/banned/locked
    rejections still exit), re-/trn with a fresh assertion from the main
    loop; live-verified against a same-name ghost. paired-launch.ps1's
-   100s-restart loop is now a fallback, not the mechanism. Sanity metric: "search mix" decision-log tag rate (mix picked a
+   100s-restart loop is now a fallback, not the mechanism. Bundled with
+   the battles_ erase and Pressure PP fixes as fix29; gauntlet passed
+   2026-08-26 (30-30 vs fix28, 33-27 vs fix25), promoted as base. Sanity metric: "search mix" decision-log tag rate (mix picked a
    non-visit-best row) expected 5-15%; >40% means the sparse joint table
    is noise-dominated. Exploitability changes show on the LADDER (humans
    adapt in-game); a flat pool result is not disqualifying by itself.
