@@ -26,9 +26,11 @@ std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q,
                                    int iterations = 2000);
 
 // Decoupled-UCT MCTS over the turn simulator (research: foul-play/poke-engine).
-// Both sides independently maximize UCB1; simultaneous actions resolve through
-// simulateTurn; leaf values are sigmoid-normalized eval deltas vs the root.
-// Runs until timeBudgetMs elapses. Returns the root policy (visits per action).
+// Our side maximizes UCB1, their side PUCT with the imitation prior;
+// simultaneous actions resolve through simulateTurn (open-loop: every visit
+// re-samples the turn's chance); leaf values are sigmoid-normalized eval
+// deltas vs the root. Runs until timeBudgetMs elapses. Returns the root policy
+// (visits per action plus the regret-matching mix).
 std::vector<PolicyEntry> runSearch(const search::SimState& root, const data::Dex& dex,
                                    int timeBudgetMs);
 

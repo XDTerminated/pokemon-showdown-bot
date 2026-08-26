@@ -19,10 +19,32 @@ inline bool isPhazeMove(const std::string& id) {
 }
 
 // Once-per-switch-in moves: they FAIL on a repeat click during the same stay
-// (audit: No Retreat clicked 4x, 3 -fails, at v=+174).
+// (audit: No Retreat clicked 4x, 3 -fails, at v=+174). Belly Drum / Fillet
+// Away / Clangorous Soul are NOT in this class: they fail on HP (<= 50% /
+// <= 50% / <= 33%) or maxed stages, which uselessMove checks directly.
 inline bool isOncePerStayMove(const std::string& id) {
-    return id == "noretreat" || id == "bellydrum" || id == "filletaway" ||
-           id == "clangoroussoul";
+    return id == "noretreat";
+}
+
+// Protect-class moves: one shared stall counter (1, 1/3, 1/9 ... on
+// consecutive successes) and the same block.
+inline bool isProtectMove(const std::string& id) {
+    return id == "protect" || id == "detect" || id == "spikyshield" ||
+           id == "banefulbunker" || id == "silktrap" || id == "burningbulwark" ||
+           id == "kingsshield" || id == "obstruct";
+}
+
+// Pivot moves: the user switches out after the move resolves. Baton Pass
+// carries boosts + Substitute, Shed Tail a fresh Substitute; the rest carry
+// nothing. Chilly Reception also sets snow.
+inline bool isPivotMove(const std::string& id) {
+    return id == "uturn" || id == "voltswitch" || id == "flipturn" ||
+           id == "partingshot" || id == "teleport" || id == "batonpass" ||
+           id == "shedtail" || id == "chillyreception";
+}
+
+inline bool isChoiceItem(const std::string& item) {
+    return item == "choiceband" || item == "choicespecs" || item == "choicescarf";
 }
 
 // True self-recovery moves whose heal lands the SAME turn as the click, for
@@ -105,6 +127,29 @@ struct SimMon {
     // Root-only hard veto set by the agent: this bench mon dies on arrival to
     // the opponent's possible-move union, so never generate the switch.
     bool rootSwitchVeto = false;
+    // --- Turn-counted state (audit 2026-08-26). 0 = none / unknown. ---
+    // Failing sleep attempts left: Rest sets 2, an inflicted sleep 1-3
+    // (sampled) or 2 (EV/solver); the mon wakes when it reaches 0. A
+    // root-observed sleep with no counter keeps the legacy 0.45 act chance
+    // and wakes the moment it acts.
+    int sleepTurns = 0;
+    int protectCount = 0;        // consecutive successful Protects (1/3^n next)
+    std::string choiceLock;      // move a Choice item has locked (cleared on switch)
+    bool mustRecharge = false;   // Hyper Beam class: the next click is lost
+    int turnsOnField = 0;        // full turns since entry (Fake Out / Speed Boost)
+    int encoreTurns = 0;         // > 0: only lastMove is legal
+    int tauntTurns = 0;          // > 0: status moves are illegal
+    int confusedTurns = 0;       // > 0 with `confused`: ends at 0 (0 = unknown length)
+    int yawnTurns = 0;           // Yawn: falls asleep when this reaches 0
+    bool saltCure = false;       // 1/8 (1/4 Water/Steel) per turn until switch-out
+    bool flinched = false;       // this turn's click is cancelled (set by a faster hit)
+    // Roost strips Flying for the rest of the turn; the pre-Roost typing
+    // comes back at end of turn.
+    std::vector<std::string> roostTypes;
+    // Accumulated damage-roll slack from EV-smeared hits (half the roll span
+    // per hit): the chance-free solver may only call a KO / survive exact
+    // when the bounds clear the HP by this much.
+    double hpUncertainty = 0;
     bool fainted() const { return c.hpPercent <= 0; }
 };
 
@@ -122,6 +167,15 @@ struct SimSide {
     // stays pending across the user switching out.
     int futureSightPending = 0;
     int wishPending = 0;
+    // Remaining turns of the side conditions (decremented at end of turn,
+    // the condition ends at 0). 0 with the flag set = unknown remaining
+    // (root-observed): treated as not expiring within the search.
+    int tailwindTurns = 0;
+    int reflectTurns = 0;
+    int lightScreenTurns = 0;
+    int auroraVeilTurns = 0;
+    // Healing Wish / Lunar Dance: the next mon to enter is fully healed.
+    bool healingWishPending = false;
 };
 
 // Live behavior profile of THIS opponent, derived by the agent from
@@ -149,6 +203,10 @@ struct SimState {
     SimSide us, them;
     std::string weather;
     std::string terrain;  // "psychicterrain", "" for none
+    // Remaining turns (0 = unknown / not expiring within the search).
+    int weatherTurns = 0;
+    int terrainTurns = 0;
+    int trickRoomTurns = 0;  // > 0: slower moves first
     // Battle turn number: set from BattleState at the root, +1 per simulated
     // turn. Only consumed by the imitation policy prior's turn feature.
     int turn = 0;

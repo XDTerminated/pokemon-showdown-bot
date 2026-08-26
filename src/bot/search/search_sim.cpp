@@ -2,7 +2,8 @@
 // Split from search.cpp (which keeps evaluation, action generation/filtering
 // and maximin). applyMove and friends stay in this TU's anonymous namespace -
 // the only public entry points are applyTurnPrelude, simulateTurn and
-// simulateTurnForced (declared in bot/search.h).
+// simulateTurnForced (declared in bot/search/search.h); all three run the
+// same runTurn() with different dice.
 
 #include <algorithm>
 #include <cmath>
@@ -18,46 +19,251 @@ namespace {
 using battle::calc::DamageContext;
 using battle::calc::DamageEstimate;
 
-void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data::Dex& dex);
+// Everything one click needs to know about its dice.
+struct MoveOpts {
+    bool defenderSwitchedIn = false;   // Stakeout doubles into switch-ins
+    double defenderProtectChance = 0;  // P(the defender's Protect blocks this click)
+    std::mt19937* rng = nullptr;       // non-null: sampled mode (see search.h)
+    int forcedDamagePercent = -1;      // >= 0: the solver decided the damage
+    bool forceAct = false;             // the solver's "acts" branch
+    bool forcedBlocked = false;        // the solver's "Protect intercepted" branch
+    double actChanceOverride = -1;     // Sleep Talk: the still-asleep share
+    bool movesFirst = false;           // a flinch can only cancel a slower target
+};
+
+void applySwitch(SimState& st, bool ours, size_t to, const data::Dex& dex);
+void entryEffects(SimState& st, bool ours, const data::Dex& dex);
+
+// --- field ------------------------------------------------------------------
+
+// Weather / terrain setters: a same-kind field already up makes the move (or
+// ability) fail, so the timer is NOT refreshed.
+void setWeather(SimState& st, const std::string& w, int turns = 5) {
+    if (st.weather == w) return;
+    st.weather = w;
+    st.weatherTurns = turns;
+}
+
+void setTerrain(SimState& st, const std::string& t, int turns = 5) {
+    if (st.terrain == t) return;
+    st.terrain = t;
+    st.terrainTurns = turns;
+}
+
+void consumeItem(SimMon& m) {
+    m.c.item.clear();
+    m.c.itemGone = true;
+}
+
+// --- stat stages ------------------------------------------------------------
+
+void applySelfBoosts(SimMon& m, int atk, int def, int spa, int spd, int spe, int dir) {
+    auto& b = m.c.boosts;
+    b.atk = clampStage(b.atk + dir * atk);
+    b.def = clampStage(b.def + dir * def);
+    b.spa = clampStage(b.spa + dir * spa);
+    b.spd = clampStage(b.spd + dir * spd);
+    b.spe = clampStage(b.spe + dir * spe);
+    // White Herb restores every negative stage the moment one appears.
+    if (m.c.item == "whiteherb" &&
+        (b.atk < 0 || b.def < 0 || b.spa < 0 || b.spd < 0 || b.spe < 0)) {
+        b.atk = std::max(0, b.atk);
+        b.def = std::max(0, b.def);
+        b.spa = std::max(0, b.spa);
+        b.spd = std::max(0, b.spd);
+        b.spe = std::max(0, b.spe);
+        consumeItem(m);
+    }
+}
+
+// Stage changes a FOE inflicts (Intimidate, Charm, Icy Wind, secondaries):
+// a Substitute blocks them; Clear Body / White Smoke / Full Metal Body block
+// the drops; Mirror Armor bounces them onto the source; Contrary inverts;
+// Defiant (+2 Atk) and Competitive (+2 SpA) punish any drop that landed.
+void applyForeignBoosts(SimMon& target, SimMon* source, int atk, int def, int spa, int spd,
+                        int spe) {
+    if (target.substitute) return;
+    const std::string& ab = target.c.ability;
+    const bool blocksDrops = ab == "clearbody" || ab == "whitesmoke" || ab == "fullmetalbody";
+    int amounts[5] = {atk, def, spa, spd, spe};
+    int* stages[5] = {&target.c.boosts.atk, &target.c.boosts.def, &target.c.boosts.spa,
+                      &target.c.boosts.spd, &target.c.boosts.spe};
+    int* sourceStages[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    if (source) {
+        sourceStages[0] = &source->c.boosts.atk;
+        sourceStages[1] = &source->c.boosts.def;
+        sourceStages[2] = &source->c.boosts.spa;
+        sourceStages[3] = &source->c.boosts.spd;
+        sourceStages[4] = &source->c.boosts.spe;
+    }
+    int dropped = 0;
+    for (int i = 0; i < 5; ++i) {
+        int amt = amounts[i];
+        if (amt == 0) continue;
+        if (amt < 0) {
+            if (blocksDrops) continue;
+            if (ab == "mirrorarmor") {
+                if (sourceStages[i] && !source->fainted()) {
+                    *sourceStages[i] = clampStage(*sourceStages[i] + amt);
+                }
+                continue;
+            }
+        }
+        if (ab == "contrary") amt = -amt;
+        const int before = *stages[i];
+        *stages[i] = clampStage(before + amt);
+        if (*stages[i] < before) ++dropped;
+    }
+    if (dropped > 0) {
+        if (ab == "defiant") target.c.boosts.atk = clampStage(target.c.boosts.atk + 2);
+        if (ab == "competitive") target.c.boosts.spa = clampStage(target.c.boosts.spa + 2);
+    }
+    // White Herb undoes the drops (and is consumed).
+    applySelfBoosts(target, 0, 0, 0, 0, 0, 1);
+}
+
+void intimidate(SimMon& opp, SimMon& source) {
+    if (opp.fainted()) return;
+    const std::string& ab = opp.c.ability;
+    if (ab == "innerfocus" || ab == "owntempo" || ab == "oblivious" || ab == "scrappy") return;
+    if (ab == "guarddog") {
+        opp.c.boosts.atk = clampStage(opp.c.boosts.atk + 1);
+        return;
+    }
+    if (ab == "rattled") opp.c.boosts.spe = clampStage(opp.c.boosts.spe + 1);
+    applyForeignBoosts(opp, &source, -1, 0, 0, 0, 0);
+}
+
+// --- status ---------------------------------------------------------------------
+
+int rollSleepTurns(std::mt19937* rng) {
+    if (!rng) return 2;  // EV / solver: the 1-3 mean
+    return 1 + static_cast<int>(std::uniform_int_distribution<int>(0, 2)(*rng));
+}
+
+// Give `target` the status `st` from a foe's move. Lum Berry cures it on the
+// spot (and is gone), Chesto does the same for sleep.
+bool inflictStatus(SimMon& target, const std::string& st, const data::MoveData& move,
+                   const SimMon& user, const SimState& state, std::mt19937* rng,
+                   const data::Dex& dex) {
+    if (!target.c.status.empty() || target.substitute) return false;
+    if (statusImmune(target, move, st, dex, user.c.ability, state.terrain, state.weather)) {
+        return false;
+    }
+    if (target.c.item == "lumberry" || (target.c.item == "chestoberry" && st == "slp")) {
+        consumeItem(target);
+        return false;
+    }
+    target.c.status = st;
+    if (st == "slp") target.sleepTurns = rollSleepTurns(rng);
+    if (st == "tox") target.toxCounter = 0;
+    return true;
+}
+
+// Sleep Talk's callee: the user's best damaging move into the target, else
+// its first non-Sleep-Talk / non-Rest move.
+std::string sleepTalkPick(const SimMon& user, const SimMon& target, const SimState& st,
+                          const data::Dex& dex) {
+    std::string best;
+    double bestDmg = -1;
+    std::string firstOther;
+    for (const auto& id : user.moves) {
+        if (id == "sleeptalk" || id == "rest") continue;
+        if (firstOther.empty()) firstOther = id;
+        const data::MoveData* m = dex.move(id);
+        if (!m || m->category == data::MoveCategory::Status) continue;
+        DamageContext ctx;
+        ctx.weather = st.weather;
+        ctx.terrain = st.terrain;
+        const double d = battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx).expected();
+        if (d > bestDmg) {
+            bestDmg = d;
+            best = id;
+        }
+    }
+    return best.empty() ? firstOther : best;
+}
+
+// --- replacements / pivots ---------------------------------------------------
+
+// Greedy bench pick: best expected damage into their active (the real
+// player's choice is unknown; the server's phaze pick is random).
+size_t bestReplacement(const SimSide& side, const SimSide& other, const SimState& st,
+                       const data::Dex& dex) {
+    double best = -1;
+    size_t bestIdx = side.active;
+    const SimMon& oppActive = other.mons[other.active];
+    for (size_t i = 0; i < side.mons.size(); ++i) {
+        if (i == side.active || side.mons[i].fainted()) continue;
+        double score = 0;
+        for (const auto& mId : side.mons[i].moves) {
+            if (const data::MoveData* m = dex.move(mId)) {
+                DamageContext ctx;
+                ctx.weather = st.weather;
+                ctx.terrain = st.terrain;
+                score = std::max(score, battle::calc::estimateDamage(side.mons[i].c, oppActive.c,
+                                                                     *m, dex, ctx)
+                                            .expected());
+            }
+        }
+        if (score > best) {
+            best = score;
+            bestIdx = i;
+        }
+    }
+    return bestIdx;
+}
 
 // Phazing (Roar/Whirlwind/Dragon Tail/Circle Throw): drag the active out to
 // the lowest-index living bench mon (the server picks randomly; lowest index
-// keeps the sim deterministic). applySwitch does the bookkeeping the audit
-// found missing — boosts/volatiles/tox ramp cleared, entry hazards applied.
-void phazeOut(SimSide& side, SimSide& otherSide, const data::Dex& dex) {
+// keeps the sim deterministic). applySwitch does the bookkeeping — boosts /
+// volatiles / tox ramp cleared, entry hazards applied.
+void phazeOut(SimState& st, bool ours, const data::Dex& dex) {
+    const SimSide& side = ours ? st.us : st.them;
     for (size_t i = 0; i < side.mons.size(); ++i) {
         if (i == side.active || side.mons[i].fainted()) continue;
-        Action drag;
-        drag.kind = Action::Switch;
-        drag.switchTo = i;
-        applySwitch(side, otherSide, drag, dex);
+        applySwitch(st, ours, i, dex);
         return;
     }
 }
 
+// U-turn class: the user leaves for the greedy replacement. Baton Pass hands
+// over boosts and the Substitute; Shed Tail a fresh Substitute.
+void pivotOut(SimState& st, bool ours, bool passBoosts, bool passSub, const data::Dex& dex) {
+    SimSide& side = ours ? st.us : st.them;
+    const SimSide& other = ours ? st.them : st.us;
+    const size_t to = bestReplacement(side, other, st, dex);
+    if (to == side.active) return;  // nobody to pivot to
+    const battle::Boosts boosts = side.mons[side.active].c.boosts;
+    const bool sub = side.mons[side.active].substitute;
+    applySwitch(st, ours, to, dex);
+    SimMon& in = side.mons[side.active];
+    if (passBoosts) in.c.boosts = boosts;
+    if (passSub) in.substitute = passBoosts ? sub : true;
+}
+
+// --- the click ----------------------------------------------------------------
+
 // Apply one side's move to the state. Returns true if the defender fainted.
-// defenderProtectChance: probability the defender's Protect blocks this move
-// (1.0 fresh, 1/3 consecutive) — damage is EV-scaled, target effects gated.
-// rng: non-null switches chance events from EV-smearing to sampling (see the
-// simulateTurn contract in search.h).
-// forcedDamagePercent >= 0: the stochastic 1v1 solver has already decided this
-// click's dice — deal exactly that much, skipping the accuracy/act-chance/
-// confusion/Protect EV scaling (the solver enumerates those as branches).
-// forceAct: bypass the act-chance machinery entirely (the solver's "acts"
-// branch of a statused attacker).
-bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
-               const std::string& weather, const std::string& terrain, const data::Dex& dex,
-               bool defenderSwitchedIn = false, double defenderProtectChance = 0.0,
-               std::mt19937* rng = nullptr, int forcedDamagePercent = -1,
-               bool forceAct = false, bool forcedBlocked = false) {
+// Chance handling per mode (search.h): EV smears act-chance / accuracy /
+// Protect into fractional damage and >=50% gates for boolean effects; sampled
+// mode rolls every one of them; forced mode executes the solver's branch.
+bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::Dex& dex,
+               const MoveOpts& o) {
+    SimSide& atkSide = ours ? st.us : st.them;
+    SimSide& defSide = ours ? st.them : st.us;
     SimMon& attacker = atkSide.mons[atkSide.active];
     SimMon& defender = defSide.mons[defSide.active];
     const data::MoveData* move = dex.move(moveId);
-    if (!move || attacker.fainted() || defender.fainted()) return false;
+    if (!move || attacker.fainted()) return false;
+    // A fainted target only stops moves aimed AT it: Swords Dance / Recover /
+    // hazards still resolve on a turn the other side's mon was KO'd first.
+    if (defender.fainted() && !move->targetsSelfOrAlly) return false;
     // lastMove feeds the consecutive-Protect chance and Encore targeting, so
     // it is recorded only once the click actually resolves into an attempt
     // (below) — a full-turn sleep or a cancelled click breaks a Protect chain.
     attacker.lastMove.clear();
+    std::mt19937* rng = o.rng;
     const auto chance = [&](double p) {
         return std::uniform_real_distribution<double>(0.0, 1.0)(*rng) < p;
     };
@@ -66,37 +272,81 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     // is already pending FAILS outright (audit: Future Sight clicked twice in
     // a row — the second click did nothing). uselessMove vetoes the re-click
     // at action generation; this is the backstop for callers that bypass it.
-    // The hit/heal itself stays immediate in the sim (TODO: true delay).
+    // Future Sight's hit stays immediate in the sim (TODO: true delay); Wish
+    // heals at the end of the NEXT turn (endOfTurn).
     if (moveId == "futuresight" || moveId == "doomdesire") {
         if (atkSide.futureSightPending > 0) return false;
         atkSide.futureSightPending = 3;  // legal again on the 3rd turn after
     } else if (moveId == "wish") {
         if (atkSide.wishPending > 0) return false;
-        atkSide.wishPending = 2;  // heals end of next turn; re-click then legal
+        atkSide.wishPending = 2;
+        attacker.lastMove = moveId;
+        return false;
+    }
+    if (attacker.tauntTurns > 0 && move->category == data::MoveCategory::Status) return false;
+
+    // Sleep Talk: only works asleep, and calls another move. A COUNTED sleep
+    // (Rest, an inflicted sleep) reaches here via runTurn with forceAct — the
+    // callee runs in full. A root-observed sleep of unknown length is still
+    // asleep 55% of the time (the legacy 0.45 act chance is the wake chance).
+    if (moveId == "sleeptalk") {
+        if (attacker.c.status != "slp") return false;
+        const std::string callee = sleepTalkPick(attacker, defender, st, dex);
+        if (callee.empty()) return false;
+        MoveOpts o2 = o;
+        if (!o.forceAct) {
+            const double stillAsleep = attacker.c.ability == "earlybird" ? 0.35 : 0.55;
+            if (rng) {
+                if (!chance(stillAsleep)) {
+                    attacker.c.status.clear();  // woke up: Sleep Talk fails
+                    return false;
+                }
+                o2.forceAct = true;
+            } else {
+                o2.actChanceOverride = stillAsleep;
+            }
+        }
+        const bool ko = applyMove(st, ours, callee, dex, o2);
+        attacker.lastMove = moveId;
+        return ko;
     }
 
     // Turn-loss modeling: a statused attacker only acts part of the time —
     // slp 0.45 (0.65 with Early Bird), frz 0.20, par 0.75. Damage and side
     // effects are EV-scaled by the act chance; 122 phantom sim turns were
     // audited in one session (a Smeargle reached +4 during "our" sleep turns).
+    // Acting while asleep / frozen IS waking / thawing: sampled and forced
+    // modes clear the status when the act roll succeeds. (Counted sleeps
+    // never reach here asleep — runTurn skips those clicks.)
     double actChance = 1.0;
+    bool wakesOnAct = false;
     if (attacker.c.status == "slp") {
         actChance = attacker.c.ability == "earlybird" ? 0.65 : 0.45;
+        wakesOnAct = true;
     } else if (attacker.c.status == "frz") {
         actChance = 0.20;
+        wakesOnAct = true;
     } else if (attacker.c.status == "par") {
         actChance = 0.75;
     }
-    if (forceAct) actChance = 1.0;  // the solver already took the acts branch
-    // Sampled mode: the status either eats the whole turn or it doesn't —
-    // no phantom fractional turns.
-    if (rng && actChance < 1.0) {
+    if (o.forceAct) {
+        if (wakesOnAct) attacker.c.status.clear();
+        actChance = 1.0;
+    } else if (rng && actChance < 1.0) {
+        // Sampled mode: the status either eats the whole turn or it doesn't —
+        // no phantom fractional turns.
         if (!chance(actChance)) return false;
+        if (wakesOnAct) attacker.c.status.clear();
         actChance = 1.0;
     }
+    if (o.actChanceOverride >= 0) actChance = o.actChanceOverride;
 
-    // Confusion as expected value (no RNG): 33% of turns are a 40-BP typeless
+    // Confusion: a counted one ends when its timer runs out (snapping out
+    // happens before the move); otherwise 33% of turns are a 40-BP typeless
     // self-hit with the user's own (boosted) Atk into its own Def.
+    if (attacker.confused && attacker.confusedTurns > 0 && --attacker.confusedTurns == 0) {
+        attacker.confused = false;
+    }
     if (attacker.confused) {
         const double atk =
             attacker.c.stats.atk * battle::calc::boostMultiplier(attacker.c.boosts.atk);
@@ -107,25 +357,28 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
                                   atk / def) /
                        50.0) +
             2.0;
+        const double selfHitPct = selfHit * 100.0 / std::max(1, attacker.c.stats.hp);
         if (rng) {
             // Sampled: 33% the mon whacks itself for the FULL self-hit and the
             // move is cancelled; otherwise it acts cleanly.
             if (chance(0.33)) {
-                attacker.c.hpPercent -= static_cast<int>(
-                    selfHit * 100.0 / std::max(1, attacker.c.stats.hp));
+                attacker.c.hpPercent = std::max(0, attacker.c.hpPercent -
+                                                       static_cast<int>(selfHitPct));
                 return false;
             }
         } else {
-            attacker.c.hpPercent -=
-                static_cast<int>(0.33 * selfHit * 100.0 / std::max(1, attacker.c.stats.hp));
+            attacker.c.hpPercent = std::max(
+                0, attacker.c.hpPercent - static_cast<int>(0.33 * actChance * selfHitPct));
         }
         if (attacker.fainted()) return false;
     }
     attacker.lastMove = moveId;
+    if (isChoiceItem(attacker.c.item)) attacker.choiceLock = moveId;
+    if (!isProtectMove(moveId)) attacker.protectCount = 0;  // the chain breaks
     // The solver's Protect-block arm: the click was an attempt (lastMove
     // stands, Protect chains and Encore see it) but Protect swallowed it —
     // no damage, no effects, no Protean retype.
-    if (forcedBlocked) return false;
+    if (o.forcedBlocked) return false;
 
     // Protean / Libero: the user BECOMES the move's type as it uses it — the
     // changed move gets fresh STAB and the user's DEFENSIVE typing is the new
@@ -133,7 +386,8 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     // later moves keep the first change's typing. Status moves change it too.
     // Tera locks the typing, so a terastallized user never fires it.
     if ((attacker.c.ability == "protean" || attacker.c.ability == "libero") &&
-        !attacker.proteanUsed && attacker.c.teraType.empty() && !move->type.empty()) {
+        !attacker.proteanUsed && attacker.c.teraType.empty() && !move->type.empty() &&
+        moveId != "struggle") {
         attacker.baseTypes = attacker.c.types;  // applySwitch puts it back
         attacker.c.types = {move->type};
         attacker.proteanUsed = true;
@@ -142,6 +396,13 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
     // Contrary inverts every stat change applied to its owner: Leaf Storm /
     // Superpower / Overheat users GAIN instead of dropping.
     const int selfBoostDir = attacker.c.ability == "contrary" ? -1 : 1;
+    // EV-mode gate for boolean effects (status, boosts, hazards): apply when
+    // more likely than not. Sampled mode rolls each; forced mode already did.
+    const auto booleanGate = [&](double p) {
+        if (o.forceAct || o.forcedDamagePercent >= 0) return o.defenderProtectChance < 0.5;
+        if (rng) return chance(p) && !(o.defenderProtectChance > 0 && chance(o.defenderProtectChance));
+        return p * actChance >= 0.5 && o.defenderProtectChance < 0.5;
+    };
 
     if (move->category == data::MoveCategory::Status) {
         // A sleeping/frozen attacker's status click mostly fizzles: boolean
@@ -167,31 +428,82 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
             if (contains(attacker.usedOnceMoves, moveId)) return false;
             attacker.usedOnceMoves.push_back(moveId);
         }
-        // Self boosts.
-        auto& b = attacker.c.boosts;
-        b.atk = clampStage(b.atk + selfBoostDir * move->selfBoostAtk);
-        b.spa = clampStage(b.spa + selfBoostDir * move->selfBoostSpa);
-        b.def = clampStage(b.def + selfBoostDir * move->selfBoostDef);
-        b.spd = clampStage(b.spd + selfBoostDir * move->selfBoostSpd);
-        b.spe = clampStage(b.spe + selfBoostDir * move->selfBoostSpe);
-        // Healing: per-move fraction (Rest is a full heal plus its 2-turn
-        // sleep, priced by statusValue; Strength Sap approximated as 40).
-        // TODO(drainFraction): flags.heal also covers drain moves (Drain
-        // Punch, Giga Drain, ...), which this branch heals a flat 50% for —
-        // they should heal move->drainFraction of the DAMAGE DEALT instead.
-        // TODO(wishDelay): flags.heal also covers Wish, healed a flat 50%
-        // on the click turn here — the real heal lands the turn AFTER.
-        if (move->heals) {
+        // HP-priced setup: Belly Drum / Fillet Away cost half, fail at <= 50%
+        // (or maxed Atk for Belly Drum); Clangorous Soul costs a third.
+        if (moveId == "bellydrum") {
+            if (attacker.c.hpPercent <= 50 || attacker.c.boosts.atk >= 6) return false;
+            attacker.c.hpPercent -= 50;
+        } else if (moveId == "filletaway") {
+            if (attacker.c.hpPercent <= 50) return false;
+            attacker.c.hpPercent -= 50;
+        } else if (moveId == "clangoroussoul") {
+            if (attacker.c.hpPercent <= 33) return false;
+            attacker.c.hpPercent -= 33;
+        }
+        // Self boosts (Belly Drum's +6 is in the data via dex.cpp).
+        applySelfBoosts(attacker, move->selfBoostAtk, move->selfBoostDef, move->selfBoostSpa,
+                        move->selfBoostSpd, move->selfBoostSpe, selfBoostDir);
+        // Healing. Rest is a full heal plus a 2-turn sleep (none with a
+        // Chesto Berry; fails under Insomnia / Vital Spirit); the weather
+        // heals are 2/3 in sun and 1/4 in other weather; Strength Sap heals
+        // the target's Attack stat; Pain Split averages raw HP.
+        if (move->heals && !move->userFaints) {
             int heal = 50;
             if (moveId == "rest") {
+                const std::string& ab = attacker.c.ability;
+                if (ab == "insomnia" || ab == "vitalspirit") return false;
                 heal = 100;
-                attacker.c.status = "slp";
+                attacker.c.status.clear();
                 attacker.toxCounter = 0;  // Rest replaces tox: the ramp is gone
+                if (attacker.c.item == "chestoberry") {
+                    consumeItem(attacker);
+                } else {
+                    attacker.c.status = "slp";
+                    attacker.sleepTurns = 2;
+                }
             } else if (moveId == "strengthsap") {
-                heal = 40;  // defender-Atk-stat proxy
+                const int targetAtk = std::max(
+                    1, static_cast<int>(defender.c.stats.atk *
+                                        battle::calc::boostMultiplier(defender.c.boosts.atk)));
+                heal = std::clamp(targetAtk * 100 / std::max(1, attacker.c.stats.hp), 1, 100);
+                if (defender.c.ability == "liquidooze") heal = -heal;
+            } else if (moveId == "painsplit") {
+                const int uRaw = attacker.c.hpPercent * attacker.c.stats.hp / 100;
+                const int tRaw = defender.c.hpPercent * defender.c.stats.hp / 100;
+                const int avg = (uRaw + tRaw) / 2;
+                attacker.c.hpPercent = std::clamp(avg * 100 / std::max(1, attacker.c.stats.hp), 0, 100);
+                if (!defender.substitute) {
+                    defender.c.hpPercent =
+                        std::clamp(avg * 100 / std::max(1, defender.c.stats.hp), 0, 100);
+                }
+                heal = 0;
+            } else if (moveId == "moonlight" || moveId == "synthesis" ||
+                       moveId == "morningsun") {
+                heal = st.weather == "SunnyDay" ? 66 : st.weather.empty() ? 50 : 25;
+            } else if (moveId == "shoreup") {
+                heal = st.weather == "Sandstorm" ? 66 : 50;
+            } else if (moveId == "junglehealing" || moveId == "lifedew" ||
+                       moveId == "lunarblessing") {
+                heal = 25;
+                attacker.c.status.clear();
+            } else if (moveId == "healbell" || moveId == "aromatherapy") {
+                for (auto& mon : atkSide.mons) mon.c.status.clear();
+                heal = 0;
             }
-            attacker.c.hpPercent = std::min(
-                100, attacker.c.hpPercent + static_cast<int>(heal * actChance));
+            if (heal != 0) {
+                attacker.c.hpPercent = std::clamp(
+                    attacker.c.hpPercent + static_cast<int>(heal * actChance), 0, 100);
+            }
+            // Roost strips Flying for the rest of the turn (restored at end
+            // of turn): a Ground hit landing after it connects.
+            if (moveId == "roost" && attacker.roostTypes.empty() &&
+                attacker.c.teraType.empty() && hasType(attacker.c.types, "Flying")) {
+                attacker.roostTypes = attacker.c.types;
+                attacker.c.types.erase(std::remove(attacker.c.types.begin(),
+                                                   attacker.c.types.end(), "Flying"),
+                                       attacker.c.types.end());
+                if (attacker.c.types.empty()) attacker.c.types = {"Normal"};
+            }
         }
         // Status infliction. EV mode: apply if likely (>=70% accuracy, no
         // coin-flip Protect). Sampled mode: roll the accuracy and the Protect
@@ -199,18 +511,27 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         // Forced mode: the 1v1 solver already priced accuracy into its
         // "landed" branch (pLand), so re-gating here double-counts it and a
         // Hypnosis-class (<70%) landed branch would never inflict.
+        const double acc = battle::calc::moveAccuracy(
+            *move, battle::calc::weatherNegated(attacker.c, defender.c) ? "" : st.weather,
+            attacker.c);
         const bool inflictionLands =
-            forceAct ? defenderProtectChance < 0.5
-            : rng    ? chance(move->accuracyFraction()) &&
-                        !(defenderProtectChance > 0 && chance(defenderProtectChance))
-                     : move->accuracyFraction() >= 0.7 && defenderProtectChance < 0.5;
-        if (!move->inflictsStatus.empty() && defender.c.status.empty() &&
-            !defender.substitute && inflictionLands &&
-            !statusImmune(defender, *move, move->inflictsStatus, dex)) {
-            defender.c.status = move->inflictsStatus;
+            o.forceAct ? o.defenderProtectChance < 0.5
+            : rng      ? chance(acc) &&
+                         !(o.defenderProtectChance > 0 && chance(o.defenderProtectChance))
+                       : acc >= 0.7 && o.defenderProtectChance < 0.5;
+        if (!move->inflictsStatus.empty() && inflictionLands) {
+            inflictStatus(defender, move->inflictsStatus, *move, attacker, st, rng, dex);
         }
-        // Hazards / removal / screens / key volatiles.
+        // Guaranteed target stage changes (Charm, Parting Shot, Strength Sap).
+        if (move->targetsFoe && inflictionLands &&
+            (move->targetBoostAtk != 0 || move->targetBoostDef != 0 || move->targetBoostSpa != 0 ||
+             move->targetBoostSpd != 0 || move->targetBoostSpe != 0)) {
+            applyForeignBoosts(defender, &attacker, move->targetBoostAtk, move->targetBoostDef,
+                               move->targetBoostSpa, move->targetBoostSpd, move->targetBoostSpe);
+        }
+        // Hazards / removal / screens / field / key volatiles.
         const std::string& id = moveId;
+        const int screenTurns = attacker.c.item == "lightclay" ? 8 : 5;
         if (id == "substitute" && !attacker.substitute && attacker.c.hpPercent > 25) {
             attacker.substitute = true;
             attacker.c.hpPercent -= 25;
@@ -220,65 +541,136 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
             // mode) and the Protect gate; Grass immunity reads the CURRENT
             // typing — tera-Grass is immune, tera'd off Grass is not.
             defender.leechSeed = true;
+        } else if (id == "yawn" && inflictionLands && defender.c.status.empty() &&
+                   defender.yawnTurns == 0 &&
+                   !statusImmune(defender, *move, "slp", dex, attacker.c.ability, st.terrain,
+                                 st.weather)) {
+            defender.yawnTurns = 2;  // falls asleep at the end of the next turn
+        } else if (id == "encore" && inflictionLands && !defender.encored &&
+                   !defender.lastMove.empty() && defender.c.ability != "aromaveil") {
+            defender.encored = true;
+            defender.encoreTurns = 3;
+        } else if (id == "taunt" && inflictionLands && defender.tauntTurns == 0 &&
+                   defender.c.ability != "oblivious" && defender.c.ability != "aromaveil") {
+            defender.tauntTurns = 3;
+        } else if ((id == "trick" || id == "switcheroo") && inflictionLands &&
+                   !battle::calc::itemUnremovable(defender.c) &&
+                   !battle::calc::itemUnremovable(attacker.c)) {
+            std::swap(attacker.c.item, defender.c.item);
+            std::swap(attacker.c.itemGone, defender.c.itemGone);
         }
         if (id == "stealthrock") defSide.cond.stealthRock = true;
         else if (id == "spikes") defSide.cond.spikes = std::min(defSide.cond.spikes + 1, 3);
         else if (id == "toxicspikes") {
             defSide.cond.toxicSpikes = std::min(defSide.cond.toxicSpikes + 1, 2);
         } else if (id == "stickyweb") defSide.cond.stickyWeb = true;
-        else if (id == "rapidspin" || id == "defog") {
-            atkSide.cond.stealthRock = false;
-            atkSide.cond.spikes = atkSide.cond.toxicSpikes = 0;
-            atkSide.cond.stickyWeb = false;
-            if (id == "defog") {
-                defSide.cond.stealthRock = false;
-                defSide.cond.spikes = defSide.cond.toxicSpikes = 0;
-                defSide.cond.stickyWeb = false;
+        else if (id == "defog") {
+            // Both sides' hazards, the target's screens, and the terrain.
+            for (SimSide* side : {&atkSide, &defSide}) {
+                side->cond.stealthRock = false;
+                side->cond.spikes = side->cond.toxicSpikes = 0;
+                side->cond.stickyWeb = false;
             }
-        } else if (id == "reflect") atkSide.cond.reflect = true;
-        else if (id == "lightscreen") atkSide.cond.lightScreen = true;
-        else if (id == "auroraveil") atkSide.cond.auroraVeil = true;
-        else if (id == "tailwind") atkSide.cond.tailwind = true;
+            defSide.cond.reflect = defSide.cond.lightScreen = defSide.cond.auroraVeil = false;
+            defSide.reflectTurns = defSide.lightScreenTurns = defSide.auroraVeilTurns = 0;
+            st.terrain.clear();
+            st.terrainTurns = 0;
+        } else if (id == "tidyup") {
+            for (SimSide* side : {&atkSide, &defSide}) {
+                side->cond.stealthRock = false;
+                side->cond.spikes = side->cond.toxicSpikes = 0;
+                side->cond.stickyWeb = false;
+                side->mons[side->active].substitute = false;
+            }
+        } else if (id == "courtchange") {
+            std::swap(atkSide.cond, defSide.cond);
+            std::swap(atkSide.tailwindTurns, defSide.tailwindTurns);
+            std::swap(atkSide.reflectTurns, defSide.reflectTurns);
+            std::swap(atkSide.lightScreenTurns, defSide.lightScreenTurns);
+            std::swap(atkSide.auroraVeilTurns, defSide.auroraVeilTurns);
+        } else if (id == "reflect" && !atkSide.cond.reflect) {
+            atkSide.cond.reflect = true;
+            atkSide.reflectTurns = screenTurns;
+        } else if (id == "lightscreen" && !atkSide.cond.lightScreen) {
+            atkSide.cond.lightScreen = true;
+            atkSide.lightScreenTurns = screenTurns;
+        } else if (id == "auroraveil" && !atkSide.cond.auroraVeil && st.weather == "Snow") {
+            atkSide.cond.auroraVeil = true;
+            atkSide.auroraVeilTurns = screenTurns;
+        } else if (id == "tailwind" && !atkSide.cond.tailwind) {
+            atkSide.cond.tailwind = true;
+            atkSide.tailwindTurns = 4;
+        } else if (id == "raindance") setWeather(st, "RainDance");
+        else if (id == "sunnyday") setWeather(st, "SunnyDay");
+        else if (id == "sandstorm") setWeather(st, "Sandstorm");
+        else if (id == "snowscape" || id == "chillyreception") setWeather(st, "Snow");
+        else if (id == "electricterrain") setTerrain(st, "electricterrain");
+        else if (id == "psychicterrain") setTerrain(st, "psychicterrain");
+        else if (id == "grassyterrain") setTerrain(st, "grassyterrain");
+        else if (id == "mistyterrain") setTerrain(st, "mistyterrain");
+        else if (id == "trickroom") st.trickRoomTurns = st.trickRoomTurns > 0 ? 0 : 5;
         // Phazing: Roar/Whirlwind drag the defender out, clearing
         // boosts/volatiles/tox ramp and applying entry hazards via the normal
         // switch path. Both BYPASS a Substitute (Roar is sound, Whirlwind has
         // bypasssub) — only the damaging phazes are sub-blocked. The bot
         // clicked Dragon Dance 7x into a thrice-revealed Roar before the sim
         // modeled phazing at all.
-        else if ((id == "roar" || id == "whirlwind") && defenderProtectChance < 0.5) {
-            phazeOut(defSide, atkSide, dex);
+        else if ((id == "roar" || id == "whirlwind") && o.defenderProtectChance < 0.5 &&
+                 defender.c.ability != "suctioncups") {
+            phazeOut(st, !ours, dex);
         }
         // Haze resets every stat stage on the field (both actives).
         else if (id == "haze") {
             attacker.c.boosts.reset();
             defender.c.boosts.reset();
         }
+        // Self-sacrifices: Memento drops the target -2/-2, Healing Wish /
+        // Lunar Dance fully heal the next mon in; the user faints.
+        if (move->userFaints) {
+            if (id == "memento" && inflictionLands) {
+                applyForeignBoosts(defender, &attacker, -2, 0, -2, 0, 0);
+            } else if (id == "healingwish" || id == "lunardance") {
+                atkSide.healingWishPending = true;
+            }
+            attacker.c.hpPercent = 0;
+            return false;
+        }
+        // Status pivots: Parting Shot / Teleport / Baton Pass / Shed Tail /
+        // Chilly Reception leave after their effect. Shed Tail costs half HP.
+        if (isPivotMove(id) && !attacker.fainted()) {
+            if (id == "shedtail") {
+                if (attacker.c.hpPercent <= 50) return false;
+                attacker.c.hpPercent -= 50;
+            }
+            pivotOut(st, ours, id == "batonpass", id == "batonpass" || id == "shedtail", dex);
+        }
         return false;
     }
 
     DamageContext ctx;
-    ctx.weather = weather;
-    ctx.terrain = terrain;
+    ctx.weather = st.weather;
+    ctx.terrain = st.terrain;
     ctx.defenderSide = &defSide.cond;
-    ctx.defenderSwitchedIn = defenderSwitchedIn;  // Stakeout doubling
+    ctx.defenderSwitchedIn = o.defenderSwitchedIn;  // Stakeout doubling
     const DamageEstimate est =
         battle::calc::estimateDamage(attacker.c, defender.c, *move, dex, ctx);
     // Weather-dependent accuracy (Thunder/Hurricane in rain, Blizzard in
-    // snow), suppressed when an Air Lock / Cloud Nine active negates weather.
+    // snow), suppressed when an Air Lock / Cloud Nine active negates weather;
+    // the attacker's own accuracy modifiers (Hustle, Compound Eyes ...) count.
     const std::string effWeather =
-        battle::calc::weatherNegated(attacker.c, defender.c) ? std::string() : weather;
-    const double acc = battle::calc::moveAccuracy(*move, effWeather);
+        battle::calc::weatherNegated(attacker.c, defender.c) ? std::string() : st.weather;
+    const double acc = battle::calc::moveAccuracy(*move, effWeather, attacker.c);
     // `hit` is the sampled connect verdict (accuracy roll, then Protect roll);
     // EV mode keeps it true and smears the probabilities into `dealt` instead.
     bool hit = true;
     double dealt;
-    if (forcedDamagePercent >= 0) {
+    if (o.forcedDamagePercent >= 0) {
         // The 1v1 solver decided this branch's dice: exact damage, no
         // accuracy/act/confusion/Protect scaling (those are its branches).
-        dealt = forcedDamagePercent;
+        dealt = o.forcedDamagePercent;
     } else if (rng) {
         hit = chance(acc);
-        if (hit && defenderProtectChance > 0 && chance(defenderProtectChance)) hit = false;
+        if (hit && o.defenderProtectChance > 0 && chance(o.defenderProtectChance)) hit = false;
         dealt = hit ? std::uniform_real_distribution<double>(est.minPercent,
                                                              est.maxPercent)(*rng)
                     : 0.0;
@@ -288,95 +680,194 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         if (attacker.confused) dealt *= 0.67;  // the self-hit chance above
         // Protect: a fresh Protect blanks the hit outright; a consecutive one
         // only succeeds 1/3 of the time, so EV-scale instead of skipping.
-        if (defenderProtectChance > 0) dealt *= 1.0 - defenderProtectChance;
+        if (o.defenderProtectChance > 0) dealt *= 1.0 - o.defenderProtectChance;
+        // The smeared roll leaves the target's HP uncertain by half the span:
+        // the chance-free solver reads this before calling a KO exact.
+        if (dealt > 0 && est.maxPercent > est.minPercent) {
+            defender.hpUncertainty += (est.maxPercent - est.minPercent) / 2.0;
+        }
     }
-    // Substitute eats the hit before real HP (its body is 25% of max HP).
+    // Final Gambit deals the user's current HP (raw) and faints it.
+    if (moveId == "finalgambit" && hit) {
+        dealt = attacker.c.hpPercent * static_cast<double>(attacker.c.stats.hp) /
+                std::max(1, defender.c.stats.hp);
+    }
+    // High Jump Kick class: a miss (or a Protect) crashes the user for half
+    // its max HP — sampled when the dice are, smeared otherwise.
+    if (move->hasCrashDamage) {
+        const double crashP = rng ? (hit ? 0.0 : 1.0)
+                              : o.forcedDamagePercent >= 0 ? (dealt > 0 ? 0.0 : 1.0)
+                                                           : (1.0 - acc * (1.0 - o.defenderProtectChance));
+        if (crashP > 0 && attacker.c.ability != "magicguard") {
+            attacker.c.hpPercent = std::max(
+                0, attacker.c.hpPercent - static_cast<int>(std::lround(50 * crashP * actChance)));
+        }
+    }
+    // Substitute eats the hit before real HP (its body is 25% of max HP);
+    // sound moves and Infiltrator go straight through.
     const bool hadSub = defender.substitute;
-    if (hadSub && dealt > 0) {
+    const bool bypassesSub = move->isSound || attacker.c.ability == "infiltrator";
+    if (hadSub && !bypassesSub && dealt > 0) {
         const double absorbed = std::min(dealt, 25.0);
         if (dealt >= 25.0) defender.substitute = false;
         dealt -= absorbed;
     }
-    defender.c.hpPercent = static_cast<int>(defender.c.hpPercent - dealt);
+    // Damage is floored to whole percent: the bounds the solvers reason with
+    // (minPercent >= hp is a guaranteed KO) then agree with what the sim
+    // actually does — truncating the REMAINDER instead finished off targets
+    // the bounds said would survive.
+    const int preHp = defender.c.hpPercent;
+    // (+1e-9: a product like 0.9 * 30 sits a hair below the integer it means;
+    // floor must not turn 27 into 26.)
+    const int dmg = static_cast<int>(dealt + 1e-9);
+    defender.c.hpPercent = std::max(0, defender.c.hpPercent - dmg);
+    const bool connected = rng ? hit : (o.forcedDamagePercent >= 0 ? dealt > 0 : acc > 0);
     // First real hit busts Mimikyu's Disguise: later sim turns deal full damage.
-    if (dealt > 0) defender.c.disguiseBusted = true;
+    if (dmg > 0) defender.c.disguiseBusted = true;
+    // Items that react to being hit: a Focus Sash that just held at 1 HP is
+    // gone, an Air Balloon pops, a Weakness Policy fires on a super-effective
+    // hit, a Sitrus Berry restores 25% below half.
+    if (dmg > 0 && connected) {
+        // Focus Sash: a hit that would have KO'd from full leaves 1 HP and
+        // consumes the sash. The calc already caps the roll; here the EV
+        // smear reads "the max roll KOs" as the sash having been needed.
+        if (defender.c.item == "focussash" && preHp >= 100 &&
+            (rng || o.forcedDamagePercent >= 0 ? dmg >= 99 : est.maxPercent >= 99.0)) {
+            defender.c.hpPercent = std::max(1, defender.c.hpPercent);
+            consumeItem(defender);
+        }
+        if (defender.c.item == "airballoon") consumeItem(defender);
+        if (defender.c.item == "weaknesspolicy" && est.effectivenessSteps > 0 &&
+            !defender.fainted()) {
+            applySelfBoosts(defender, 2, 0, 2, 0, 0, defender.c.ability == "contrary" ? -1 : 1);
+            consumeItem(defender);
+        }
+        if (defender.c.item == "sitrusberry" && !defender.fainted() &&
+            defender.c.hpPercent <= 50) {
+            defender.c.hpPercent = std::min(100, defender.c.hpPercent + 25);
+            consumeItem(defender);
+        }
+        // Knock Off removes what it can.
+        if (moveId == "knockoff" && !defender.c.itemGone &&
+            !battle::calc::itemUnremovable(defender.c)) {
+            consumeItem(defender);
+        }
+        if (moveId == "saltcure") defender.saltCure = true;
+    }
 
     // Recoil/drain are fractions of damage dealt in real HP; convert across HP pools.
     const double hpRatio =
         defender.c.stats.hp > 0 && attacker.c.stats.hp > 0
             ? static_cast<double>(defender.c.stats.hp) / attacker.c.stats.hp
             : 1.0;
-    if (move->recoilFraction > 0) {
-        attacker.c.hpPercent =
-            static_cast<int>(attacker.c.hpPercent - dealt * move->recoilFraction * hpRatio);
+    const bool magicGuard = attacker.c.ability == "magicguard";
+    if (move->recoilFraction > 0 && !magicGuard && attacker.c.ability != "rockhead") {
+        attacker.c.hpPercent = std::max(
+            0, attacker.c.hpPercent - static_cast<int>(dmg * move->recoilFraction * hpRatio));
     }
-    if (move->drainFraction > 0) {
+    if (move->drainFraction > 0 && defender.c.ability != "liquidooze") {
         attacker.c.hpPercent = std::min(
-            100,
-            static_cast<int>(attacker.c.hpPercent + dealt * move->drainFraction * hpRatio));
+            100, attacker.c.hpPercent + static_cast<int>(dmg * move->drainFraction * hpRatio));
     }
     // Connect-gated chip (Life Orb, contact punishment) is EV-scaled by the
     // same accuracy/Protect fraction as the damage it accompanies — a 70%
     // move pays 70% of the expected helmet chip, matching sampled mode. In
     // forced mode the branch's dice already decided connect.
     const double evConnect =
-        forcedDamagePercent >= 0 ? (forcedDamagePercent > 0 ? 1.0 : 0.0)
-        : rng                    ? 1.0
-                                 : acc * (1.0 - defenderProtectChance);
-    // Life Orb chips the attacker 10% max HP whenever the move connects.
-    if (attacker.c.item == "lifeorb" && est.expected() > 0 &&
+        o.forcedDamagePercent >= 0 ? (o.forcedDamagePercent > 0 ? 1.0 : 0.0)
+        : rng                      ? 1.0
+                                   : acc * (1.0 - o.defenderProtectChance);
+    const bool sheerForced = attacker.c.ability == "sheerforce" && move->hasSecondaries;
+    // Life Orb chips the attacker 10% max HP whenever the move connects
+    // (not under Magic Guard, and not on a Sheer Force-boosted move).
+    if (attacker.c.item == "lifeorb" && est.expected() > 0 && !magicGuard && !sheerForced &&
         (rng ? hit : evConnect > 0)) {
-        attacker.c.hpPercent -= static_cast<int>(10 * actChance * evConnect);
+        attacker.c.hpPercent =
+            std::max(0, attacker.c.hpPercent - static_cast<int>(10 * actChance * evConnect));
     }
     // Contact punishment (Rocky Helmet 1/6, Rough Skin / Iron Barbs 1/8);
-    // a sampled miss makes no contact.
-    if (move->makesContact && !attacker.fainted() &&
-        (rng ? hit : evConnect > 0)) {
+    // a sampled miss makes no contact, Magic Guard takes none.
+    if (move->makesContact && !attacker.fainted() && !magicGuard && (rng ? hit : evConnect > 0)) {
         if (defender.c.item == "rockyhelmet") {
-            attacker.c.hpPercent -= static_cast<int>(16 * actChance * evConnect);
+            attacker.c.hpPercent =
+                std::max(0, attacker.c.hpPercent - static_cast<int>(16 * actChance * evConnect));
         }
         if (defender.c.ability == "roughskin" || defender.c.ability == "ironbarbs") {
-            attacker.c.hpPercent -= static_cast<int>(12 * actChance * evConnect);
+            attacker.c.hpPercent =
+                std::max(0, attacker.c.hpPercent - static_cast<int>(12 * actChance * evConnect));
         }
     }
-    // High-probability secondary statuses stick in the simulation (blocked by
-    // a Substitute, even one this hit just broke, and by a successful Protect;
-    // the act chance discounts them like everything else the move does).
-    // est.maxDamage > 0: a move the target is outright immune to (Nuzzle into
-    // a Ground type) delivers no secondary either.
-    const bool secondaryProcs =
-        rng ? hit && chance(move->secondaryChance)
-            : move->secondaryChance * actChance >= 0.5 && defenderProtectChance < 0.5;
-    if (!move->secondaryStatus.empty() && secondaryProcs && est.maxDamage > 0 &&
-        !hadSub && defender.c.status.empty() &&
-        !statusImmune(defender, *move, move->secondaryStatus, dex)) {
-        defender.c.status = move->secondaryStatus;
+    // Secondary effects: Sheer Force deletes them, Shield Dust / Covert Cloak
+    // block them on the target, Serene Grace doubles their odds. A move the
+    // target is outright immune to (Nuzzle into a Ground type) has none.
+    const double graceMul = attacker.c.ability == "serenegrace" ? 2.0 : 1.0;
+    const bool secondariesBlocked = sheerForced || defender.c.ability == "shielddust" ||
+                                    defender.c.item == "covertcloak" || est.maxDamage <= 0;
+    if (!secondariesBlocked && connected) {
+        const auto procs = [&](double p) {
+            if (p <= 0) return false;
+            return rng ? hit && chance(std::min(1.0, p * graceMul))
+                       : std::min(1.0, p * graceMul) * actChance >= 0.5 &&
+                             o.defenderProtectChance < 0.5;
+        };
+        if (!move->secondaryStatus.empty() && !hadSub && procs(move->secondaryChance)) {
+            inflictStatus(defender, move->secondaryStatus, *move, attacker, st, rng, dex);
+        }
+        // Flinch: only a faster attacker can cancel the target's click.
+        if (o.movesFirst && move->flinchChance > 0 && !defender.fainted() && !hadSub &&
+            defender.c.ability != "innerfocus" && procs(move->flinchChance)) {
+            defender.flinched = true;
+        }
+        if (move->targetDropChance > 0 && !defender.fainted() && !hadSub &&
+            procs(move->targetDropChance)) {
+            applyForeignBoosts(defender, &attacker, move->secondaryTargetAtk,
+                               move->secondaryTargetDef, move->secondaryTargetSpa,
+                               move->secondaryTargetSpd, move->secondaryTargetSpe);
+        }
     }
     // Phazing hits: Dragon Tail / Circle Throw drag the survivor out (blocked
     // by a Substitute, even one this hit just broke); Clear Smog resets the
     // target's boosts. Both are gated like other boolean effects.
     if (!defender.fainted() &&
-        (rng ? hit : actChance >= 0.5 && defenderProtectChance < 0.5)) {
+        (rng ? hit : actChance >= 0.5 && o.defenderProtectChance < 0.5)) {
         if ((moveId == "dragontail" || moveId == "circlethrow") && !hadSub &&
-            !defender.substitute) {
-            phazeOut(defSide, atkSide, dex);
+            !defender.substitute && defender.c.ability != "suctioncups") {
+            phazeOut(st, !ours, dex);
         } else if (moveId == "clearsmog" && !hadSub) {
             defender.c.boosts.reset();
         }
     }
+    // Rapid Spin / Mortal Spin clear the user's own hazards (and Mortal Spin
+    // poisons) when they connect; Mortal Spin's poison rides the hit.
+    if ((moveId == "rapidspin" || moveId == "mortalspin") && connected && est.maxDamage > 0) {
+        atkSide.cond.stealthRock = false;
+        atkSide.cond.spikes = atkSide.cond.toxicSpikes = 0;
+        atkSide.cond.stickyWeb = false;
+        attacker.leechSeed = false;
+        if (moveId == "mortalspin" && !hadSub) {
+            inflictStatus(defender, "psn", *move, attacker, st, rng, dex);
+        }
+    }
     // Self stat changes of damaging moves (Leaf Storm -2 SpA, Superpower
-    // -1 Atk/-1 Def...), inverted into free setup by Contrary above. Gated on
-    // the act chance: a mostly-immobilized attacker mostly doesn't get them.
+    // -1 Atk/-1 Def, Rapid Spin +1 Spe ...), inverted into free setup by
+    // Contrary above. Gated on the act chance: a mostly-immobilized attacker
+    // mostly doesn't get them.
     if (!attacker.fainted() && actChance >= 0.5 &&
         (move->selfBoostAtk != 0 || move->selfBoostSpa != 0 || move->selfBoostDef != 0 ||
          move->selfBoostSpd != 0 || move->selfBoostSpe != 0)) {
-        auto& b = attacker.c.boosts;
-        b.atk = clampStage(b.atk + selfBoostDir * move->selfBoostAtk);
-        b.spa = clampStage(b.spa + selfBoostDir * move->selfBoostSpa);
-        b.def = clampStage(b.def + selfBoostDir * move->selfBoostDef);
-        b.spd = clampStage(b.spd + selfBoostDir * move->selfBoostSpd);
-        b.spe = clampStage(b.spe + selfBoostDir * move->selfBoostSpe);
+        applySelfBoosts(attacker, move->selfBoostAtk, move->selfBoostDef, move->selfBoostSpa,
+                        move->selfBoostSpd, move->selfBoostSpe, selfBoostDir);
     }
+    if (move->isSound && attacker.c.item == "throatspray" && !attacker.fainted()) {
+        applySelfBoosts(attacker, 0, 0, 1, 0, 0, selfBoostDir);
+        consumeItem(attacker);
+    }
+    // Explosion class: the user faints (before any KO-triggered snowball).
+    if (move->userFaints) {
+        attacker.c.hpPercent = 0;
+        return defender.fainted();
+    }
+    if (move->needsRecharge && connected) attacker.mustRecharge = true;
     // KO-triggered snowball abilities: Moxie / Chilling Neigh +1 Atk, Grim
     // Neigh +1 SpA, Beast Boost +1 to the best raw stat (4 of 10 audited
     // losses were snowballs the sim priced at zero).
@@ -388,52 +879,78 @@ bool applyMove(SimSide& atkSide, SimSide& defSide, const std::string& moveId,
         } else if (ab == "grimneigh" || ab == "asonespectrier") {
             b.spa = clampStage(b.spa + 1);
         } else if (ab == "beastboost") {
-            const auto& st = attacker.c.stats;
+            const auto& stt = attacker.c.stats;
             int* best = &b.atk;
-            int bestStat = st.atk;
-            if (st.def > bestStat) { bestStat = st.def; best = &b.def; }
-            if (st.spa > bestStat) { bestStat = st.spa; best = &b.spa; }
-            if (st.spd > bestStat) { bestStat = st.spd; best = &b.spd; }
-            if (st.spe > bestStat) { bestStat = st.spe; best = &b.spe; }
+            int bestStat = stt.atk;
+            if (stt.def > bestStat) { bestStat = stt.def; best = &b.def; }
+            if (stt.spa > bestStat) { bestStat = stt.spa; best = &b.spa; }
+            if (stt.spd > bestStat) { bestStat = stt.spd; best = &b.spd; }
+            if (stt.spe > bestStat) { bestStat = stt.spe; best = &b.spe; }
             *best = clampStage(*best + 1);
         }
     }
-    return defender.fainted();
+    const bool ko = defender.fainted();
+    // Damaging pivots leave after a connected hit (a Volt Switch into a
+    // Ground type stays in).
+    if (isPivotMove(moveId) && connected && est.maxDamage > 0 && !attacker.fainted()) {
+        pivotOut(st, ours, false, false, dex);
+    }
+    return ko;
 }
 
+// --- entry / exit -----------------------------------------------------------------
+
 // Everything that greets a mon on entry, in server order: hazards first,
-// then ability triggers (Imposter transform, Intimidate) — so hazard chip and
+// then item/ability triggers (Booster Energy, Imposter transform, Intimidate,
+// weather and terrain setters, Download, Screen Cleaner) — so hazard chip and
 // Toxic Spikes grounding read the mon's OWN typing, not a copied one. Shared
 // by applySwitch and replaceFainted so post-KO replacements pay hazards too.
-void entryEffects(SimSide& side, SimSide& otherSide, const data::Dex& dex) {
+void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
+    SimSide& side = ours ? st.us : st.them;
+    SimSide& otherSide = ours ? st.them : st.us;
     SimMon& m = side.mons[side.active];
+    m.turnsOnField = 0;
+    if (side.healingWishPending) {
+        m.c.hpPercent = 100;
+        m.c.status.clear();
+        m.sleepTurns = 0;
+        side.healingWishPending = false;
+    }
     if (side.cond.stealthRock) {
-        m.c.hpPercent -= static_cast<int>(stealthRockDamage(m, dex));
+        m.c.hpPercent = std::max(0, m.c.hpPercent - static_cast<int>(stealthRockDamage(m, dex)));
     }
     if (m.c.item != "heavydutyboots" && m.c.ability != "magicguard" && isGrounded(m) &&
         side.cond.spikes > 0) {
-        m.c.hpPercent -= side.cond.spikes == 1 ? 12 : side.cond.spikes == 2 ? 16 : 25;
+        m.c.hpPercent = std::max(0, m.c.hpPercent - spikesDamage(side.cond.spikes));
     }
     // Sticky Web: grounded switch-ins arrive at -1 Spe (not damage, so Magic
-    // Guard doesn't help; Boots do).
+    // Guard doesn't help; Boots do). Defiant / Contrary / Clear Body react.
     if (side.cond.stickyWeb && isGrounded(m) && m.c.item != "heavydutyboots") {
-        m.c.boosts.spe = std::max(-6, m.c.boosts.spe - 1);
+        applyForeignBoosts(m, nullptr, 0, 0, 0, 0, -1);
     }
     // Toxic Spikes: a grounded Poison-type absorbs the layers; other grounded
     // non-Steel mons without Boots are poisoned (badly at 2 layers).
     if (side.cond.toxicSpikes > 0 && isGrounded(m)) {
-        if (hasType(m.c.types, "Poison")) {
+        const std::vector<std::string> types = effectiveTypes(m.c);
+        if (hasType(types, "Poison")) {
             side.cond.toxicSpikes = 0;
-        } else if (!hasType(m.c.types, "Steel") && m.c.item != "heavydutyboots" &&
+        } else if (!hasType(types, "Steel") && m.c.item != "heavydutyboots" &&
                    m.c.status.empty()) {
             m.c.status = side.cond.toxicSpikes >= 2 ? "tox" : "psn";
         }
     }
     if (m.fainted()) return;  // hazards can finish the switch-in
+    // Booster Energy: consumed on entry; the Protosynthesis / Quark Drive
+    // boost then rides boosterActivated (the calc reads either).
+    if (m.c.item == "boosterenergy" &&
+        (m.c.ability.empty() || m.c.ability == "protosynthesis" || m.c.ability == "quarkdrive")) {
+        m.c.boosterActivated = true;
+        consumeItem(m);
+    }
     // Impostor: a Ditto entering copies the opposing active on arrival —
     // stats (not HP), types, CURRENT boosts, moves, ability. Without this the
     // search boosted freely with a revealed Ditto waiting to clone the sweep.
-    const SimMon& mirror = otherSide.mons[otherSide.active];
+    SimMon& mirror = otherSide.mons[otherSide.active];
     if (m.c.ability == "imposter" && !mirror.fainted()) {
         const int hpStat = m.c.stats.hp;  // Transform keeps the user's HP
         m.c.stats = mirror.c.stats;
@@ -443,128 +960,43 @@ void entryEffects(SimSide& side, SimSide& otherSide, const data::Dex& dex) {
         m.moves = mirror.moves;
         m.c.ability = mirror.c.ability;
     }
-    // Intimidate greets the opposing active.
-    if (m.c.ability == "intimidate") {
-        SimMon& opp = otherSide.mons[otherSide.active];
-        if (!opp.fainted() && opp.c.ability != "unaware") {
-            opp.c.boosts.atk = std::max(-6, opp.c.boosts.atk - 1);
+    const std::string& ab = m.c.ability;
+    if (ab == "intimidate") intimidate(mirror, m);
+    else if (ab == "drizzle") setWeather(st, "RainDance");
+    else if (ab == "drought" || ab == "orichalcumpulse") setWeather(st, "SunnyDay");
+    else if (ab == "sandstream") setWeather(st, "Sandstorm");
+    else if (ab == "snowwarning") setWeather(st, "Snow");
+    else if (ab == "electricsurge" || ab == "hadronengine") setTerrain(st, "electricterrain");
+    else if (ab == "psychicsurge") setTerrain(st, "psychicterrain");
+    else if (ab == "grassysurge") setTerrain(st, "grassyterrain");
+    else if (ab == "mistysurge") setTerrain(st, "mistyterrain");
+    else if (ab == "download" && !mirror.fainted()) {
+        // Raises SpA when the foe's Def >= SpD, else Atk (boosted stats).
+        const int def = battle::calc::boostMultiplier(mirror.c.boosts.def) * mirror.c.stats.def;
+        const int spd = battle::calc::boostMultiplier(mirror.c.boosts.spd) * mirror.c.stats.spd;
+        if (def >= spd) m.c.boosts.spa = clampStage(m.c.boosts.spa + 1);
+        else m.c.boosts.atk = clampStage(m.c.boosts.atk + 1);
+    } else if (ab == "dauntlessshield") m.c.boosts.def = clampStage(m.c.boosts.def + 1);
+    else if (ab == "intrepidsword") m.c.boosts.atk = clampStage(m.c.boosts.atk + 1);
+    else if (ab == "screencleaner") {
+        for (SimSide* s2 : {&side, &otherSide}) {
+            s2->cond.reflect = s2->cond.lightScreen = s2->cond.auroraVeil = false;
+            s2->reflectTurns = s2->lightScreenTurns = s2->auroraVeilTurns = 0;
         }
     }
 }
 
-// Greedy replacement after a faint: best expected damage into their active.
-void replaceFainted(SimSide& side, SimSide& other, const std::string& weather, const std::string& terrain,
-                    const data::Dex& dex) {
-    if (!side.mons[side.active].fainted()) return;
-    double best = -1;
-    size_t bestIdx = side.active;
-    for (size_t i = 0; i < side.mons.size(); ++i) {
-        if (i == side.active || side.mons[i].fainted()) continue;
-        double score = 0;
-        const SimMon& oppActive = other.mons[other.active];
-        for (const auto& mId : side.mons[i].moves) {
-            if (const data::MoveData* m = dex.move(mId)) {
-                DamageContext ctx;
-                ctx.weather = weather;
-                ctx.terrain = terrain;
-                score = std::max(score,
-                                 battle::calc::estimateDamage(side.mons[i].c, oppActive.c,
-                                                              *m, dex, ctx)
-                                     .expected());
-            }
-        }
-        if (score > best) {
-            best = score;
-            bestIdx = i;
-        }
-    }
-    if (bestIdx != side.active) {
-        // The faint is a switch-out too, so the Protean/Libero retype ends here
-        // exactly as it does in applySwitch. This path swaps the active
-        // directly and used to skip the restore, leaving the fainted mon its
-        // phantom single typing on the bench — and Revival Blessing can put
-        // that mon back on the field, where the phantom typing feeds the
-        // hazard math (Stealth Rock effectiveness, Spikes grounding).
-        SimMon& gone = side.mons[side.active];
-        if (!gone.baseTypes.empty()) {
-            gone.c.types = gone.baseTypes;
-            gone.baseTypes.clear();
-        }
-        gone.proteanUsed = false;  // Protean/Libero re-arms for the next stay
-        // Death ends the volatiles too — Revival Blessing can put this mon
-        // back in, and it must not return with its death-stay substitute,
-        // seed, tox ramp, or once-per-stay history.
-        gone.substitute = gone.leechSeed = gone.confused = gone.encored = false;
-        gone.toxCounter = 0;
-        gone.lastMove.clear();
-        gone.usedOnceMoves.clear();
-        side.active = bestIdx;
-        side.mons[side.active].c.boosts.reset();
-        // The replacement pays entry like any switch-in: hazards, then
-        // Imposter/Intimidate — a post-KO switch-in does NOT arrive clean.
-        entryEffects(side, other, dex);
-    }
-}
-
-void endOfTurn(SimSide& side, SimSide& other) {
-    // Delayed-move locks tick down whether or not the active survived.
-    if (side.futureSightPending > 0) --side.futureSightPending;
-    if (side.wishPending > 0) --side.wishPending;
-    SimMon& m = side.mons[side.active];
-    if (m.fainted()) return;
-    // Magic Guard takes no residual damage at all (status, Leech Seed);
-    // Poison Heal turns its poison into 12.5%/turn RECOVERY — the audited
-    // sign error charged a tox'd Poison Heal mon residual damage instead and
-    // the sim fed it kills all game (a 6-0).
-    const bool magicGuard = m.c.ability == "magicguard";
-    const bool poisonHeal =
-        m.c.ability == "poisonheal" && (m.c.status == "psn" || m.c.status == "tox");
-    if (poisonHeal) {
-        m.c.hpPercent = std::min(100, m.c.hpPercent + 12);
-        if (m.c.status == "tox") ++m.toxCounter;  // the ramp still ticks silently
-    } else {
-        if ((m.c.status == "brn" || m.c.status == "psn") && !magicGuard) {
-            m.c.hpPercent -= 6;
-        }
-        if (m.c.status == "tox") {
-            // Real toxic ramp: 6.25% x turns served. Switching out resets the
-            // counter, so the sim can discover switching as a cure.
-            ++m.toxCounter;
-            if (!magicGuard) m.c.hpPercent -= static_cast<int>(6.25 * m.toxCounter);
-        }
-    }
-    if (m.leechSeed && !magicGuard) {
-        m.c.hpPercent -= 12;
-        // The seed drain feeds the other side's active (audit: ignoring the
-        // heal made Leech Seed stall look beatable by staying in).
-        SimMon& seeder = other.mons[other.active];
-        if (!seeder.fainted()) seeder.c.hpPercent = std::min(100, seeder.c.hpPercent + 12);
-    }
-    if (m.c.item == "leftovers" || m.c.item == "blacksludge") {
-        m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
-    }
-    // Speed Boost: +1 Spe at every end of turn (capped +6). The sim priced
-    // Blaziken/Yanmega-class sweepers at their base speed tier forever.
-    if (m.c.ability == "speedboost") {
-        m.c.boosts.spe = std::min(6, m.c.boosts.spe + 1);
-    }
-}
-
-double actionPriority(const SimSide& side, const Action& a, const data::Dex& dex,
-                      const std::string& terrain) {
-    if (a.kind == Action::Switch) return 100;  // switches resolve before moves
-    const data::MoveData* m = dex.move(a.moveId);
-    if (!m) return 0;
-    return movePriorityOf(side.mons[side.active], *m, a.moveId, terrain);
-}
-
-void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data::Dex& dex) {
-    if (a.kind != Action::Switch || a.switchTo >= side.mons.size()) return;
-    if (side.mons[a.switchTo].fainted()) return;
-    SimMon& out = side.mons[side.active];
-    out.substitute = out.leechSeed = out.confused = out.encored = false;  // volatiles end
+// The outgoing mon's bookkeeping (shared by switches, pivots, phazes and
+// faints): volatiles, tox ramp, locks, once-per-stay history, the Protean
+// retype and stat stages all end with the stay.
+void leaveField(SimMon& out) {
+    out.substitute = out.leechSeed = out.confused = out.encored = false;
+    out.encoreTurns = out.tauntTurns = out.confusedTurns = out.yawnTurns = 0;
+    out.saltCure = out.flinched = out.mustRecharge = false;
     out.toxCounter = 0;  // the toxic ramp restarts after a switch
+    out.protectCount = 0;
     out.lastMove.clear();
+    out.choiceLock.clear();
     out.usedOnceMoves.clear();  // No Retreat-class moves work again next stay
     // Protean/Libero: the retype ENDS when its user leaves the field (gen 9),
     // so the pre-retype typing comes back. Without this the bench mon kept the
@@ -575,18 +1007,367 @@ void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data:
         out.c.types = out.baseTypes;
         out.baseTypes.clear();
     }
-    out.proteanUsed = false;    // Protean/Libero re-arms for the next stay
+    if (!out.roostTypes.empty()) {
+        out.c.types = out.roostTypes;
+        out.roostTypes.clear();
+    }
+    out.proteanUsed = false;  // Protean/Libero re-arms for the next stay
+    out.c.boosterActivated = false;
     // Stat stages don't follow a mon to the bench: without this reset the
     // bench sweep census read phantom +N stages off previously-active mons.
     out.c.boosts.reset();
-    if (out.c.ability == "regenerator" && !out.fainted()) {
-        out.c.hpPercent = std::min(100, out.c.hpPercent + 33);
+    if (out.fainted()) return;
+    if (out.c.ability == "regenerator") out.c.hpPercent = std::min(100, out.c.hpPercent + 33);
+    if (out.c.ability == "naturalcure") {
+        out.c.status.clear();
+        out.sleepTurns = 0;
     }
-    side.active = a.switchTo;
+}
+
+void applySwitch(SimState& st, bool ours, size_t to, const data::Dex& dex) {
+    SimSide& side = ours ? st.us : st.them;
+    if (to >= side.mons.size() || to == side.active) return;
+    if (side.mons[to].fainted()) return;
+    leaveField(side.mons[side.active]);
+    side.active = to;
     side.mons[side.active].c.boosts.reset();
     // Hazards first, then Imposter/Intimidate (server order — the copied
     // typing must not decide Spikes grounding or SR effectiveness).
-    entryEffects(side, otherSide, dex);
+    entryEffects(st, ours, dex);
+}
+
+void applySwitchAction(SimState& st, bool ours, const Action& a, const data::Dex& dex) {
+    if (a.kind != Action::Switch) return;
+    applySwitch(st, ours, a.switchTo, dex);
+}
+
+// Greedy replacement after a faint: best expected damage into their active.
+void replaceFainted(SimState& st, bool ours, const data::Dex& dex) {
+    SimSide& side = ours ? st.us : st.them;
+    const SimSide& other = ours ? st.them : st.us;
+    if (!side.mons[side.active].fainted()) return;
+    const size_t bestIdx = bestReplacement(side, other, st, dex);
+    if (bestIdx == side.active) return;
+    // Death ends the stay too — Revival Blessing can put this mon back in,
+    // and it must not return with its death-stay substitute, seed, tox ramp,
+    // once-per-stay history or phantom Protean typing.
+    leaveField(side.mons[side.active]);
+    side.active = bestIdx;
+    side.mons[side.active].c.boosts.reset();
+    // The replacement pays entry like any switch-in: hazards, then
+    // Imposter/Intimidate — a post-KO switch-in does NOT arrive clean.
+    entryEffects(st, ours, dex);
+}
+
+// --- end of turn ------------------------------------------------------------------
+
+void endOfTurn(SimState& st, bool ours, std::mt19937* rng) {
+    SimSide& side = ours ? st.us : st.them;
+    SimSide& other = ours ? st.them : st.us;
+    // Delayed-move locks tick down whether or not the active survived; Wish
+    // lands at the end of the turn AFTER its click (pending 1 -> 0).
+    if (side.futureSightPending > 0) --side.futureSightPending;
+    if (side.wishPending > 0) {
+        if (side.wishPending == 1 && !side.mons[side.active].fainted()) {
+            side.mons[side.active].c.hpPercent =
+                std::min(100, side.mons[side.active].c.hpPercent + 50);
+        }
+        --side.wishPending;
+    }
+    // Side conditions expire (0 = unknown remaining: never expires here).
+    const auto tick = [](bool& flag, int& turns) {
+        if (flag && turns > 0 && --turns == 0) flag = false;
+    };
+    tick(side.cond.tailwind, side.tailwindTurns);
+    tick(side.cond.reflect, side.reflectTurns);
+    tick(side.cond.lightScreen, side.lightScreenTurns);
+    tick(side.cond.auroraVeil, side.auroraVeilTurns);
+
+    SimMon& m = side.mons[side.active];
+    if (m.fainted()) return;
+    const bool magicGuard = m.c.ability == "magicguard";
+    const std::vector<std::string> types = effectiveTypes(m.c);
+    // Sand chips 1/16 off everything that is not Rock / Ground / Steel or
+    // otherwise sand-proof.
+    if (st.weather == "Sandstorm" && !magicGuard && !hasType(types, "Rock") &&
+        !hasType(types, "Ground") && !hasType(types, "Steel") && m.c.ability != "overcoat" &&
+        m.c.ability != "sandrush" && m.c.ability != "sandforce" && m.c.ability != "sandveil" &&
+        m.c.item != "safetygoggles") {
+        m.c.hpPercent = std::max(0, m.c.hpPercent - 6);
+    }
+    // Residual heals: Grassy Terrain (grounded), Leftovers, Black Sludge (a
+    // heal for Poison-types, 1/8 damage for anyone else), Ice Body / Rain
+    // Dish / Dry Skin in their weather; Hydration cures in rain.
+    if (st.terrain == "grassyterrain" && isGrounded(m)) {
+        m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
+    }
+    if (m.c.item == "leftovers") {
+        m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
+    } else if (m.c.item == "blacksludge") {
+        if (hasType(types, "Poison")) m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
+        else if (!magicGuard) m.c.hpPercent = std::max(0, m.c.hpPercent - 12);
+    }
+    if ((m.c.ability == "icebody" && st.weather == "Snow") ||
+        ((m.c.ability == "raindish" || m.c.ability == "dryskin") && st.weather == "RainDance")) {
+        m.c.hpPercent = std::min(100, m.c.hpPercent + (m.c.ability == "dryskin" ? 12 : 6));
+    }
+    if (m.c.ability == "dryskin" && st.weather == "SunnyDay" && !magicGuard) {
+        m.c.hpPercent = std::max(0, m.c.hpPercent - 12);
+    }
+    if (m.c.ability == "hydration" && st.weather == "RainDance") {
+        m.c.status.clear();
+        m.sleepTurns = 0;
+    }
+    // Shed Skin: 1/3 per turn (sampled only; EV keeps the status).
+    if (m.c.ability == "shedskin" && rng && !m.c.status.empty() &&
+        std::uniform_real_distribution<double>(0.0, 1.0)(*rng) < 1.0 / 3.0) {
+        m.c.status.clear();
+        m.sleepTurns = 0;
+    }
+    if (m.leechSeed && !magicGuard) {
+        m.c.hpPercent = std::max(0, m.c.hpPercent - 12);
+        // The seed drain feeds the other side's active (audit: ignoring the
+        // heal made Leech Seed stall look beatable by staying in).
+        SimMon& seeder = other.mons[other.active];
+        if (!seeder.fainted()) seeder.c.hpPercent = std::min(100, seeder.c.hpPercent + 12);
+    }
+    // Status damage: burn 1/16, poison 1/8, toxic 1/16 x turns served. Magic
+    // Guard takes no residual damage at all; Poison Heal turns its poison
+    // into 12.5%/turn RECOVERY — the audited sign error charged a tox'd
+    // Poison Heal mon residual damage instead and the sim fed it kills all
+    // game (a 6-0).
+    const bool poisonHeal =
+        m.c.ability == "poisonheal" && (m.c.status == "psn" || m.c.status == "tox");
+    if (poisonHeal) {
+        m.c.hpPercent = std::min(100, m.c.hpPercent + 12);
+        if (m.c.status == "tox") ++m.toxCounter;  // the ramp still ticks silently
+    } else if (m.c.status == "brn") {
+        if (!magicGuard) m.c.hpPercent = std::max(0, m.c.hpPercent - 6);
+    } else if (m.c.status == "psn") {
+        if (!magicGuard) m.c.hpPercent = std::max(0, m.c.hpPercent - 12);
+    } else if (m.c.status == "tox") {
+        // Real toxic ramp: 6.25% x turns served. Switching out resets the
+        // counter, so the sim can discover switching as a cure.
+        ++m.toxCounter;
+        if (!magicGuard) {
+            m.c.hpPercent = std::max(0, m.c.hpPercent - static_cast<int>(6.25 * m.toxCounter));
+        }
+    }
+    if (m.saltCure && !magicGuard) {
+        const bool doubled = hasType(types, "Water") || hasType(types, "Steel");
+        m.c.hpPercent = std::max(0, m.c.hpPercent - (doubled ? 25 : 12));
+    }
+    // Yawn lands its sleep at the end of the turn after the click.
+    if (m.yawnTurns > 0 && --m.yawnTurns == 0 && m.c.status.empty()) {
+        m.c.status = "slp";
+        m.sleepTurns = rollSleepTurns(rng);
+    }
+    if (m.encoreTurns > 0 && --m.encoreTurns == 0) m.encored = false;
+    if (m.tauntTurns > 0) --m.tauntTurns;
+    // Speed Boost: +1 Spe at every end of turn after the entry turn (capped
+    // +6). The sim priced Blaziken/Yanmega-class sweepers at their base speed
+    // tier forever.
+    if (m.c.ability == "speedboost" && m.turnsOnField > 0) {
+        m.c.boosts.spe = std::min(6, m.c.boosts.spe + 1);
+    }
+    ++m.turnsOnField;
+    // Roost's Flying suppression ends with the turn.
+    if (!m.roostTypes.empty()) {
+        m.c.types = m.roostTypes;
+        m.roostTypes.clear();
+    }
+}
+
+// Field timers: weather / terrain / Trick Room (0 = unknown: no expiry).
+void tickField(SimState& st) {
+    if (!st.weather.empty() && st.weatherTurns > 0 && --st.weatherTurns == 0) st.weather.clear();
+    if (!st.terrain.empty() && st.terrainTurns > 0 && --st.terrainTurns == 0) st.terrain.clear();
+    if (st.trickRoomTurns > 0) --st.trickRoomTurns;
+}
+
+// --- the turn -------------------------------------------------------------------
+
+// Success chance of this side's Protect click GIVEN it resolves: certain when
+// fresh, 1/3^n after n consecutive successes.
+double protectChanceOf(const SimMon& mon, const Action& a) {
+    if (a.kind != Action::Move || !isProtectMove(a.moveId)) return 0.0;
+    if (!isProtectMove(mon.lastMove)) return 1.0;
+    return std::pow(1.0 / 3.0, std::max(1, mon.protectCount));
+}
+
+// The one turn resolver. `rng` non-null = sampled dice; `oursF`/`theirsF`
+// non-null = the solver's pre-decided dice (forced mode); both null = EV.
+SimState runTurn(const SimState& s, const Action& ours, const Action& theirs,
+                 const data::Dex& dex, std::mt19937* rng, const ForcedClick* oursF,
+                 const ForcedClick* theirsF, bool themFirstOnTie) {
+    SimState next = applyTurnPrelude(s, ours, theirs, dex);
+    next.turn = s.turn + 1;  // policy prior's turn feature tracks sim depth
+    const bool forced = oursF != nullptr;
+    const auto chance = [&](double p) {
+        return std::uniform_real_distribution<double>(0.0, 1.0)(*rng) < p;
+    };
+
+    struct Turn {
+        bool us;
+        const Action* action;
+        const ForcedClick* click;
+        double priority;
+        double speed;
+    };
+    const double ourSpe = battle::calc::effectiveSpeed(
+        next.us.mons[next.us.active].c, next.us.cond.tailwind, next.weather, next.terrain);
+    const double theirSpe = battle::calc::effectiveSpeed(
+        next.them.mons[next.them.active].c, next.them.cond.tailwind, next.weather, next.terrain);
+    std::vector<Turn> order{
+        {true, &ours, oursF, actionPriority(next.us, ours, dex, next.terrain), ourSpe},
+        {false, &theirs, theirsF, actionPriority(next.them, theirs, dex, next.terrain), theirSpe}};
+    // Speed ties: the solver branches them itself (themFirstOnTie), sampled
+    // mode flips a coin, EV mode keeps the deterministic us-first order.
+    const bool tie = order[0].priority == order[1].priority && order[0].speed == order[1].speed;
+    if (tie && ((forced && themFirstOnTie) || (rng && chance(0.5)))) {
+        std::swap(order[0], order[1]);
+    }
+    const bool trickRoom = next.trickRoomTurns > 0;
+    std::stable_sort(order.begin(), order.end(), [trickRoom](const Turn& a, const Turn& b) {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        return trickRoom ? a.speed < b.speed : a.speed > b.speed;
+    });
+
+    // Protect: success is decided by the PRE-turn chain (captured before any
+    // click overwrites lastMove) and conditioned on the protector actually
+    // acting — a fully slept Protect blocks nothing. Sampled mode rolls the
+    // protector's act and the success up front; EV mode multiplies them in;
+    // forced mode reads the attacker's `blocked` branch.
+    double protectP[2] = {0.0, 0.0};  // index: 0 = us protecting, 1 = them
+    bool protectorSkips[2] = {false, false};
+    for (int i = 0; i < 2; ++i) {
+        const bool usSide = i == 0;
+        const SimSide& side = usSide ? next.us : next.them;
+        const Action& a = usSide ? ours : theirs;
+        const SimMon& mon = side.mons[side.active];
+        double p = protectChanceOf(mon, a);
+        if (p <= 0) continue;
+        double act = 1.0;
+        if (mon.sleepTurns > 0) act = 0.0;
+        else if (mon.c.status == "slp") act = mon.c.ability == "earlybird" ? 0.65 : 0.45;
+        else if (mon.c.status == "frz") act = 0.20;
+        else if (mon.c.status == "par") act = 0.75;
+        if (mon.flinched || mon.mustRecharge) act = 0.0;
+        if (forced) {
+            const ForcedClick* other = usSide ? theirsF : oursF;
+            p = other->blocked ? 1.0 : 0.0;
+        } else if (rng) {
+            if (act < 1.0 && !chance(act)) {
+                protectorSkips[i] = true;
+                p = 0.0;
+            } else {
+                p = chance(p) ? 1.0 : 0.0;
+            }
+        } else {
+            p *= act;
+        }
+        protectP[i] = p;
+    }
+
+    for (size_t idx = 0; idx < order.size(); ++idx) {
+        const Turn& turn = order[idx];
+        if (turn.action->kind != Action::Move || turn.action->moveId.empty()) continue;
+        SimSide& atk = turn.us ? next.us : next.them;
+        SimMon& mon = atk.mons[atk.active];
+        if (mon.fainted()) continue;  // died before moving: move cancelled
+        // Turn-loss states that never reach the click: a flinch, a recharge
+        // turn, a counted sleep (Sleep Talk still acts while asleep).
+        if (mon.flinched) {
+            mon.flinched = false;
+            mon.lastMove.clear();
+            continue;
+        }
+        if (mon.mustRecharge) {
+            mon.mustRecharge = false;
+            mon.lastMove.clear();
+            continue;
+        }
+        bool sleepTalkForced = false;
+        if (mon.c.status == "slp" && mon.sleepTurns > 0) {
+            if (--mon.sleepTurns == 0) mon.c.status.clear();
+            if (mon.c.status == "slp" && turn.action->moveId == "sleeptalk") {
+                sleepTalkForced = true;
+            } else {
+                mon.lastMove.clear();
+                continue;
+            }
+        }
+        if (forced && !turn.click->acts) {
+            mon.lastMove.clear();  // the click never happened: no Protect chain
+            continue;
+        }
+        if (protectorSkips[turn.us ? 0 : 1]) {
+            mon.lastMove.clear();
+            continue;
+        }
+        // Sucker Punch / Thunderclap only work if the target's QUEUED action
+        // is a damaging move (server: moves.ts suckerpunch onTry) that has not
+        // resolved yet. Sleep/freeze are resolved at the TARGET's execution
+        // point, long after our +1 priority landed, so they do NOT make it
+        // fail — and the sleeper's lost turn is already EV-discounted by
+        // actChance, so vetoing here double-counted it and took away the
+        // move's best use case (a sleeping setup mon).
+        const Action* defAct = turn.us ? &theirs : &ours;
+        if (turn.action->moveId == "suckerpunch" || turn.action->moveId == "thunderclap") {
+            const data::MoveData* dm =
+                defAct->kind == Action::Move ? dex.move(defAct->moveId) : nullptr;
+            const bool targetAlreadyMoved = idx > 0 && defAct->kind == Action::Move;
+            if (!dm || dm->category == data::MoveCategory::Status || targetAlreadyMoved) {
+                mon.lastMove.clear();
+                continue;  // fails
+            }
+        }
+        MoveOpts o;
+        o.defenderSwitchedIn = defAct->kind == Action::Switch;
+        o.defenderProtectChance = protectP[turn.us ? 1 : 0];
+        o.rng = rng;
+        o.movesFirst = idx == 0;
+        if (forced) {
+            o.forcedDamagePercent = turn.click->damagePercent;
+            o.forceAct = true;
+            o.forcedBlocked = turn.click->blocked;
+        }
+        if (sleepTalkForced) o.forceAct = true;
+        applyMove(next, turn.us, turn.action->moveId, dex, o);
+        // Replacements happen at end of turn (replaceFainted below): a KO'd
+        // side's queued move stays cancelled, and the survivor's move into a
+        // fainted target has no target (server: "but there was no target").
+    }
+
+    // Protect chains: a success extends the chain, anything else resets it.
+    for (int i = 0; i < 2; ++i) {
+        const bool usSide = i == 0;
+        const Action& a = usSide ? ours : theirs;
+        if (a.kind != Action::Move || !isProtectMove(a.moveId)) continue;
+        SimSide& side = usSide ? next.us : next.them;
+        SimMon& mon = side.mons[side.active];
+        const bool resolved = isProtectMove(mon.lastMove);
+        const double p = protectP[i];
+        // EV mode counts the click as a success while the chain is still
+        // likely (>= 0.5) — the next click then reads 1/3, 1/9, ...
+        if (resolved && p >= 0.5) mon.protectCount += 1;
+        else if (resolved && !rng && !forced && p > 0) mon.protectCount += 1;
+        else mon.protectCount = 0;
+    }
+
+    endOfTurn(next, true, rng);
+    endOfTurn(next, false, rng);
+    tickField(next);
+    replaceFainted(next, true, dex);
+    replaceFainted(next, false, dex);
+    // Their stay streak, settled AFTER replaceFainted so a post-faint
+    // replacement counts as a fresh mon: any change of their active — chosen
+    // switch, drag, or replacement — restarts the count at 0.
+    next.themStayStreak =
+        (theirs.kind == Action::Switch || next.them.active != s.them.active)
+            ? 0
+            : s.themStayStreak + 1;
+    return next;
 }
 
 }  // namespace
@@ -594,8 +1375,38 @@ void applySwitch(SimSide& side, SimSide& otherSide, const Action& a, const data:
 SimState applyTurnPrelude(const SimState& s, const Action& ours, const Action& theirs,
                           const data::Dex& dex) {
     SimState next = s;
-    applySwitch(next.us, next.them, ours, dex);
-    applySwitch(next.them, next.us, theirs, dex);
+    // Both switch-ins happen before either entry ability fires, so a
+    // double-switch Intimidate greets the NEW opponent (gen 8+); the faster
+    // side's entry effects go first.
+    const bool bothSwitch = ours.kind == Action::Switch && theirs.kind == Action::Switch;
+    if (bothSwitch) {
+        auto enterQuietly = [&](bool usSide, const Action& a) {
+            SimSide& side = usSide ? next.us : next.them;
+            if (a.switchTo >= side.mons.size() || a.switchTo == side.active ||
+                side.mons[a.switchTo].fainted()) {
+                return false;
+            }
+            leaveField(side.mons[side.active]);
+            side.active = a.switchTo;
+            side.mons[side.active].c.boosts.reset();
+            return true;
+        };
+        const bool usIn = enterQuietly(true, ours);
+        const bool themIn = enterQuietly(false, theirs);
+        const double usSpe = battle::calc::effectiveSpeed(next.us.mons[next.us.active].c,
+                                                          next.us.cond.tailwind, next.weather,
+                                                          next.terrain);
+        const double themSpe = battle::calc::effectiveSpeed(
+            next.them.mons[next.them.active].c, next.them.cond.tailwind, next.weather,
+            next.terrain);
+        const bool usFirst = usSpe >= themSpe;
+        if (usFirst && usIn) entryEffects(next, true, dex);
+        if (themIn) entryEffects(next, false, dex);
+        if (!usFirst && usIn) entryEffects(next, true, dex);
+    } else {
+        applySwitchAction(next, true, ours, dex);
+        applySwitchAction(next, false, theirs, dex);
+    }
     // Terastallization happens at turn start, before moves resolve.
     const auto applyTera = [](SimSide& side, const Action& a) {
         if (a.kind == Action::Move && a.tera && side.teraAvailable && !side.teraUsed) {
@@ -614,153 +1425,13 @@ SimState applyTurnPrelude(const SimState& s, const Action& ours, const Action& t
 
 SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
                       const data::Dex& dex, std::mt19937* rng) {
-    SimState next = applyTurnPrelude(s, ours, theirs, dex);
-    next.turn = s.turn + 1;  // policy prior's turn feature tracks sim depth
-
-    struct Turn {
-        bool us;
-        const Action* action;
-        double priority;
-        double speed;
-    };
-    const double ourSpe = battle::calc::effectiveSpeed(next.us.mons[next.us.active].c,
-                                                       next.us.cond.tailwind, next.weather);
-    const double theirSpe = battle::calc::effectiveSpeed(
-        next.them.mons[next.them.active].c, next.them.cond.tailwind, next.weather);
-    std::vector<Turn> order{
-        {true, &ours, actionPriority(next.us, ours, dex, next.terrain), ourSpe},
-        {false, &theirs, actionPriority(next.them, theirs, dex, next.terrain), theirSpe}};
-    std::stable_sort(order.begin(), order.end(), [](const Turn& a, const Turn& b) {
-        if (a.priority != b.priority) return a.priority > b.priority;
-        return a.speed > b.speed;
-    });
-
-    // Protect blocks moves aimed at its user this turn. Success probability is
-    // decided by the PRE-turn lastMove (a consecutive Protect succeeds 1/3);
-    // it must be captured before applyMove overwrites lastMove below.
-    const auto protectChanceOf = [](const SimSide& side, const Action& a) {
-        if (a.kind != Action::Move || a.moveId != "protect") return 0.0;
-        return side.mons[side.active].lastMove == "protect" ? 1.0 / 3.0 : 1.0;
-    };
-    const double usProtected = protectChanceOf(next.us, ours);
-    const double themProtected = protectChanceOf(next.them, theirs);
-
-    for (const auto& turn : order) {
-        if (turn.action->kind != Action::Move || turn.action->moveId.empty()) continue;
-        SimSide& atk = turn.us ? next.us : next.them;
-        SimSide& def = turn.us ? next.them : next.us;
-        if (atk.mons[atk.active].fainted()) continue;  // died before moving: move cancelled
-        // Sucker Punch only works if the target's QUEUED action is a damaging
-        // move (server: moves.ts suckerpunch onTry). Sleep/freeze are resolved
-        // at the TARGET's execution point, long after our +1 priority landed,
-        // so they do NOT make it fail — and the sleeper's lost turn is already
-        // EV-discounted by actChance, so vetoing here double-counted it and
-        // took away the move's best use case (a sleeping setup mon).
-        const Action* defAct = turn.us ? &theirs : &ours;
-        if (turn.action->moveId == "suckerpunch") {
-            const data::MoveData* dm =
-                defAct->kind == Action::Move ? dex.move(defAct->moveId) : nullptr;
-            // Also fails when the target already took its turn slot (server
-            // onTry: the target must still be ABOUT to use a damaging move).
-            const bool targetAlreadyMoved =
-                &turn != &order[0] && defAct->kind == Action::Move;
-            if (!dm || dm->category == data::MoveCategory::Status || targetAlreadyMoved) {
-                continue;  // fails
-            }
-        }
-        applyMove(atk, def, turn.action->moveId, next.weather, next.terrain, dex,
-                  /*defenderSwitchedIn=*/defAct->kind == Action::Switch,
-                  /*defenderProtectChance=*/turn.us ? themProtected : usProtected, rng);
-        // Replacements happen at end of turn (replaceFainted below), so a
-        // KO'd side's queued move stays cancelled.
-    }
-
-    endOfTurn(next.us, next.them);
-    endOfTurn(next.them, next.us);
-    replaceFainted(next.us, next.them, next.weather, next.terrain, dex);
-    replaceFainted(next.them, next.us, next.weather, next.terrain, dex);
-    // Their stay streak, settled AFTER replaceFainted so a post-faint
-    // replacement counts as a fresh mon: any change of their active — chosen
-    // switch, drag, or replacement — restarts the count at 0.
-    next.themStayStreak =
-        (theirs.kind == Action::Switch || next.them.active != s.them.active)
-            ? 0
-            : s.themStayStreak + 1;
-    return next;
+    return runTurn(s, ours, theirs, dex, rng, nullptr, nullptr, false);
 }
 
 SimState simulateTurnForced(const SimState& s, const Action& ours, const Action& theirs,
                             const ForcedClick& oursF, const ForcedClick& theirsF,
                             const data::Dex& dex, bool themFirstOnTie) {
-    // Mirrors simulateTurn's sequencing exactly (prelude -> ordered clicks ->
-    // end-of-turn -> replacements); differences are confined to the dice:
-    // a side whose ForcedClick says acts=false simply never moves, and a
-    // forced damagePercent flows into applyMove unscaled.
-    SimState next = applyTurnPrelude(s, ours, theirs, dex);
-    next.turn = s.turn + 1;
-
-    struct Turn {
-        bool us;
-        const Action* action;
-        const ForcedClick* forced;
-        double priority;
-        double speed;
-    };
-    const double ourSpe = battle::calc::effectiveSpeed(next.us.mons[next.us.active].c,
-                                                       next.us.cond.tailwind, next.weather);
-    const double theirSpe = battle::calc::effectiveSpeed(
-        next.them.mons[next.them.active].c, next.them.cond.tailwind, next.weather);
-    std::vector<Turn> order{
-        {true, &ours, &oursF, actionPriority(next.us, ours, dex, next.terrain), ourSpe},
-        {false, &theirs, &theirsF, actionPriority(next.them, theirs, dex, next.terrain),
-         theirSpe}};
-    // The solver branches speed ties itself; stable_sort's insertion order is
-    // the deterministic us-first arm, this swap is the them-first arm.
-    if (themFirstOnTie) std::swap(order[0], order[1]);
-    std::stable_sort(order.begin(), order.end(), [](const Turn& a, const Turn& b) {
-        if (a.priority != b.priority) return a.priority > b.priority;
-        return a.speed > b.speed;
-    });
-
-    const auto protectChanceOf = [](const SimSide& side, const Action& a) {
-        if (a.kind != Action::Move || a.moveId != "protect") return 0.0;
-        return side.mons[side.active].lastMove == "protect" ? 1.0 / 3.0 : 1.0;
-    };
-    const double usProtected = protectChanceOf(next.us, ours);
-    const double themProtected = protectChanceOf(next.them, theirs);
-
-    for (const auto& turn : order) {
-        if (turn.action->kind != Action::Move || turn.action->moveId.empty()) continue;
-        if (!turn.forced->acts) continue;  // this branch: the click never happens
-        SimSide& atk = turn.us ? next.us : next.them;
-        SimSide& def = turn.us ? next.them : next.us;
-        if (atk.mons[atk.active].fainted()) continue;
-        const Action* defAct = turn.us ? &theirs : &ours;
-        if (turn.action->moveId == "suckerpunch") {
-            const data::MoveData* dm =
-                defAct->kind == Action::Move ? dex.move(defAct->moveId) : nullptr;
-            const bool targetAlreadyMoved =
-                &turn != &order[0] && defAct->kind == Action::Move;
-            if (!dm || dm->category == data::MoveCategory::Status || targetAlreadyMoved) {
-                continue;
-            }
-        }
-        applyMove(atk, def, turn.action->moveId, next.weather, next.terrain, dex,
-                  /*defenderSwitchedIn=*/defAct->kind == Action::Switch,
-                  /*defenderProtectChance=*/turn.us ? themProtected : usProtected,
-                  /*rng=*/nullptr, turn.forced->damagePercent, /*forceAct=*/true,
-                  /*forcedBlocked=*/turn.forced->blocked);
-    }
-
-    endOfTurn(next.us, next.them);
-    endOfTurn(next.them, next.us);
-    replaceFainted(next.us, next.them, next.weather, next.terrain, dex);
-    replaceFainted(next.them, next.us, next.weather, next.terrain, dex);
-    next.themStayStreak =
-        (theirs.kind == Action::Switch || next.them.active != s.them.active)
-            ? 0
-            : s.themStayStreak + 1;
-    return next;
+    return runTurn(s, ours, theirs, dex, nullptr, &oursF, &theirsF, themFirstOnTie);
 }
 
 }  // namespace bot::search

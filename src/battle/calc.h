@@ -37,6 +37,9 @@ struct Combatant {
     // knocked off (ours: the request shows no item). Anything keyed on "has an
     // item" must test this, not item.empty().
     bool itemGone = false;
+    // Booster Energy already consumed on entry: the Protosynthesis / Quark
+    // Drive boost persists until the mon leaves even though the item is gone.
+    bool boosterActivated = false;
     bool nfe = false;                // Eviolite eligibility
     double weightKg = 0;             // species weight (Grass Knot / Heavy Slam classes)
     // Mimikyu only: Disguise already broken. While intact, the first hit only
@@ -59,6 +62,7 @@ struct DamageEstimate {
     int maxDamage = 0;      // raw HP, high roll
     double minPercent = 0;  // damage as % of defender's max HP
     double maxPercent = 0;
+    int effectivenessSteps = 0;  // +1 per 2x, -1 per 0.5x (Weakness Policy, Expert Belt)
     double expected() const { return (minPercent + maxPercent) / 2.0; }
     bool guaranteedKO(int defenderHpPercent) const { return minPercent >= defenderHpPercent; }
     bool possibleKO(int defenderHpPercent) const { return maxPercent >= defenderHpPercent; }
@@ -96,6 +100,11 @@ void clearDamageMemo();
 
 // True when either active's ability negates weather (Air Lock / Cloud Nine).
 bool weatherNegated(const Combatant& a, const Combatant& b);
+
+// The sim refuses to remove this mon's item (Sticky Hold, Arceus plates,
+// Ogerpon masks, the Origin-forme orbs, the Rusted weapons, Booster Energy):
+// Knock Off deals no bonus and removes nothing; Trick fails.
+bool itemUnremovable(const Combatant& mon);
 
 // Accuracy fraction after weather: Thunder/Hurricane can't miss in rain and
 // drop to 50% in sun; Blizzard can't miss in snow. Pass the effective

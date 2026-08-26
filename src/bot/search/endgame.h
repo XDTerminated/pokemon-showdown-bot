@@ -61,14 +61,16 @@ EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth
 // NOT confuse have to hash apart, and the ones it may share have to collapse.
 uint64_t endgamePositionKey(const SimState& s, int depthLeft, bool chanceFree);
 
-// STOCHASTIC 1v1 solve: both sides exactly one living mon, everything
-// revealed. Unlike endgameSolve above, chance is ENUMERATED rather than
-// refused: act-chance (slp/frz/par), accuracy, speed ties, and damage rolls
-// that straddle the KO boundary each become explicit probability branches
-// (via simulateTurnForced), so every faint reached is a genuine terminal and
-// the returned values are honest win PROBABILITIES — an 80%-accuracy lethal
-// really is 0.8, not a "forced loss" EV artifact. Chance the solver does not
-// branch (secondaries, confusion self-hits, Protect odds) stays EV-smeared;
+// STOCHASTIC small-endgame solve: at most three living mons in total (1v1,
+// 2v1, 1v2 — the agent's gate), everything revealed. Unlike endgameSolve
+// above, chance is ENUMERATED rather than refused: act-chance (slp/frz/par),
+// accuracy, speed ties, Protect success (1/3^n on a chain, conditioned on
+// the protector acting), and damage rolls that straddle the KO boundary each
+// become explicit probability branches (via simulateTurnForced), so every
+// faint reached is a genuine terminal and the returned values are honest win
+// PROBABILITIES — an 80%-accuracy lethal really is 0.8, not a "forced loss"
+// EV artifact. Chance the solver does not branch (secondaries, confusion
+// self-hits) stays EV-smeared;
 // repeated positions (heal loops) value 0.5. Sized for 1v1 trees: measured
 // over S33-S36, 13.2% of games end in a true 1v1 and the bot won only 35.8%
 // of them — the largest bucket where exact play is computable at all.

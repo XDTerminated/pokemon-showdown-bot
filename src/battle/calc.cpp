@@ -144,6 +144,7 @@ void hashCombatant(Fnv1a& k, const Combatant& c) {
     k.str(c.ability);
     k.str(c.item);
     k.num(c.itemGone);  // distinct from item: two mons differ on Knock Off alone
+    k.num(c.boosterActivated);
     k.num(c.nfe);
     k.real(c.weightKg);
     k.num(c.disguiseBusted);
@@ -218,7 +219,7 @@ int typeModSteps(const std::string& moveType, const data::MoveData& move,
 // order on ties (the sim's getBestStat, strict >).
 std::string paradoxBoostedStat(const Combatant& mon, const std::string& weather,
                                const std::string& terrain) {
-    const bool booster = mon.item == "boosterenergy" &&
+    const bool booster = (mon.item == "boosterenergy" || mon.boosterActivated) &&
                          (mon.ability.empty() || mon.ability == "protosynthesis" ||
                           mon.ability == "quarkdrive");
     const bool proto = mon.ability == "protosynthesis" && weather == "SunnyDay";
@@ -410,6 +411,7 @@ double moveAccuracy(const data::MoveData& move, const std::string& weather) {
 double moveAccuracy(const data::MoveData& move, const std::string& weather,
                     const Combatant& attacker) {
     if (attacker.ability == "noguard") return 1.0;
+    if (move.name == "Toxic" && hasType(attacker.types, "Poison")) return 1.0;
     double acc = moveAccuracy(move, weather);
     if (acc >= 1.0 && move.accuracy < 0) return 1.0;  // "can't miss" stays exempt
     if (attacker.ability == "compoundeyes") acc *= 1.3;
@@ -467,7 +469,7 @@ std::string itemBoostedType(const std::string& item) {
 // Items the sim refuses to remove (Knock Off deals no bonus damage and the
 // item stays): Arceus plates, Ogerpon masks, the Origin-forme orbs, the
 // Rusted weapons, Booster Energy on a Paradox mon. Sticky Hold likewise.
-bool itemUnremovable(const Combatant& d) {
+bool itemUnremovableImpl(const Combatant& d) {
     if (d.ability == "stickyhold") return true;
     const std::string& it = d.item;
     if (it.empty()) return false;
@@ -793,7 +795,7 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     // human replays before this existed: 3146 real Knock Offs, 82.6% landed
     // outside the predicted roll range, under-predicted by 7.1pp on average -
     // the single most-used move in the format.
-    if (move.name == "Knock Off" && !defender.itemGone && !itemUnremovable(defender)) {
+    if (move.name == "Knock Off" && !defender.itemGone && !itemUnremovableImpl(defender)) {
         bpMod = chainMod(bpMod, 6144);
     }
     if (attacker.ability == "strongjaw" && move.isBite) bpMod = chainMod(bpMod, 6144);
@@ -1006,10 +1008,15 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     const double maxHp = std::max(1, defender.stats.hp);
     out.minPercent = out.minDamage * 100.0 / maxHp;
     out.maxPercent = out.maxDamage * 100.0 / maxHp;
+    out.effectivenessSteps = steps;
     return out;
 }
 
 }  // namespace
+
+bool itemUnremovable(const Combatant& mon) {
+    return itemUnremovableImpl(mon);
+}
 
 DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defender,
                               const data::MoveData& move, const data::Dex& dex,

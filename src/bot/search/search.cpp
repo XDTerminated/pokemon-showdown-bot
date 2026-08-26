@@ -54,17 +54,29 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
         if (m.fainted()) continue;
 
         double monScore = m.c.hpPercent;
-        if (!m.c.item.empty()) monScore += kHasItem;
+        // "Has an item" is keyed on itemGone, never item.empty(): the
+        // opponent's item is usually just unknown, and in randbats every set
+        // carries one (calc.h's contract) — the old key handed our six +10
+        // each and their unpinned six nothing, and priced Knock Off at zero.
+        if (!m.c.itemGone) monScore += kHasItem;
         monScore += statusValue(m);
 
-        // Hazard exposure per living mon.
-        if (m.c.item != "heavydutyboots" && m.c.ability != "magicguard") {
-            if (side.cond.stealthRock) {
-                monScore -= kSR * std::min(4.0, dex.effectiveness("Rock", m.c.types) * 2);
+        // Hazard exposure per living mon, by CURRENT typing (tera persists on
+        // the bench). Magic Guard blanks the damage hazards only: Sticky Web
+        // and Toxic Spikes still land, as the sim applies them. Toxic Spikes
+        // charge nothing to Poison / Steel types and already-statused mons.
+        if (m.c.item != "heavydutyboots") {
+            const bool magicGuard = m.c.ability == "magicguard";
+            const std::vector<std::string> types = effectiveTypes(m.c);
+            if (side.cond.stealthRock && !magicGuard) {
+                monScore -= kSR * std::min(4.0, dex.effectiveness("Rock", types) * 2);
             }
             if (isGrounded(m)) {
-                monScore -= kSpikesLayer * side.cond.spikes;
-                monScore -= kTSpikes * side.cond.toxicSpikes;
+                if (!magicGuard) monScore -= kSpikesLayer * side.cond.spikes;
+                if (side.cond.toxicSpikes > 0 && m.c.status.empty() &&
+                    !hasType(types, "Poison") && !hasType(types, "Steel")) {
+                    monScore -= kTSpikes * side.cond.toxicSpikes;
+                }
                 if (side.cond.stickyWeb) monScore -= kWeb;
             }
         }
@@ -96,15 +108,30 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
     // keeps the resource priced without forbidding it.
     if (side.teraUsed) score -= 25;
     score += side.hiddenCount * kHidden;
+    // Hidden mons pay a typical hazard fee too (neutral SR, ~70% grounded):
+    // without it hazards were worth nothing against a mostly unrevealed team,
+    // exactly when setting them matters most.
+    if (side.hiddenCount > 0) {
+        double fee = side.cond.stealthRock ? 2.0 * kSR : 0.0;
+        fee += 0.7 * (kSpikesLayer * side.cond.spikes + kTSpikes * side.cond.toxicSpikes +
+                      (side.cond.stickyWeb ? kWeb : 0.0));
+        score -= side.hiddenCount * fee;
+    }
     return score;
 }
 
+// Legal actions for one side. Locks the sim tracks narrow the move list: a
+// Choice item locks its holder into the move it used, Encore into the
+// target's last move, Taunt bars status moves, a recharge turn allows
+// nothing, Fake Out / First Impression only work on the entry turn. A lock
+// that would leave NO move falls back to the full list (the sim's contract
+// is "never an empty side", and Struggle is not modeled).
 std::vector<Action> legalActions(const SimSide& side, bool allowSwitch,
                                  const data::Dex& dex) {
     std::vector<Action> actions;
     const SimMon& active = side.mons[side.active];
     if (!active.fainted()) {
-        for (const auto& mId : active.moves) {
+        const auto pushMove = [&](const std::string& mId) {
             actions.push_back({Action::Move, mId, 0, false});
             // Terastallizing is a search action for EVERY move: defensive tera
             // alongside a status/utility click is a real line (the old
@@ -112,6 +139,32 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch,
             if (side.teraAvailable && !side.teraUsed &&
                 !active.pendingTeraType.empty()) {
                 actions.push_back({Action::Move, mId, 0, true});
+            }
+        };
+        if (active.mustRecharge) {
+            actions.push_back({Action::Move, "", 0, false});  // the turn is lost
+        } else {
+            std::vector<std::string> pool = active.moves;
+            if (active.encored && !active.lastMove.empty() &&
+                contains(active.moves, active.lastMove)) {
+                pool = {active.lastMove};
+            } else if (!active.choiceLock.empty() && isChoiceItem(active.c.item) &&
+                       contains(active.moves, active.choiceLock)) {
+                pool = {active.choiceLock};
+            }
+            const size_t before = actions.size();
+            for (const auto& mId : pool) {
+                const data::MoveData* m = dex.move(mId);
+                if (m && active.tauntTurns > 0 && m->category == data::MoveCategory::Status) {
+                    continue;
+                }
+                if ((mId == "fakeout" || mId == "firstimpression") && active.turnsOnField > 0) {
+                    continue;
+                }
+                pushMove(mId);
+            }
+            if (actions.size() == before) {
+                for (const auto& mId : active.moves) pushMove(mId);
             }
         }
     }
@@ -208,10 +261,25 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     // are provable no-ops (No Retreat was clicked 4x — 3 -fails — at v=+174).
     if (isOncePerStayMove(moveId) && contains(user.usedOnceMoves, moveId)) return true;
 
-    // Provable -fails the sim doesn't model (S31 g267: Rest clicked at full
-    // HP x7 and Sleep Talk clicked awake x15 inside one 65-turn loss).
-    if (moveId == "rest" && user.c.hpPercent >= 100) return true;
+    // Provable -fails (S31 g267: Rest clicked at full HP x7 and Sleep Talk
+    // clicked awake x15 inside one 65-turn loss). Belly Drum / Fillet Away
+    // need more than half HP, Clangorous Soul more than a third; Fake Out
+    // and First Impression only work on the entry turn; Yawn / Taunt /
+    // Encore into a target already under them fail.
+    if (moveId == "rest" &&
+        (user.c.hpPercent >= 100 || user.c.ability == "insomnia" ||
+         user.c.ability == "vitalspirit")) {
+        return true;
+    }
     if (moveId == "sleeptalk" && user.c.status != "slp") return true;
+    if ((moveId == "bellydrum" || moveId == "filletaway") && user.c.hpPercent <= 50) return true;
+    if (moveId == "bellydrum" && user.c.boosts.atk >= 6) return true;
+    if (moveId == "clangoroussoul" && user.c.hpPercent <= 33) return true;
+    if ((moveId == "fakeout" || moveId == "firstimpression") && user.turnsOnField > 0) {
+        return true;
+    }
+    if (moveId == "yawn" && (!target.c.status.empty() || target.yawnTurns > 0)) return true;
+    if (moveId == "taunt" && target.tauntTurns > 0) return true;
 
     // Powder moves: Grass-types, Overcoat, and Safety Goggles are immune
     // (audit: Spored a Grass-type twice in one loss).
@@ -252,9 +320,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
         }
     }
 
-    // TODO(drainFraction/wishDelay): twin of the applyMove heal TODOs —
-    // flags.heal also covers drain moves (heal is a fraction of DAMAGE DEALT,
-    // not a flat 50) and Wish (its heal lands the turn AFTER the click).
+    // Status-move healing (drain moves are damaging and never reach here;
+    // Wish is priced at the same 50 although it lands a turn late).
     if (m->heals) {
         if (user.c.hpPercent >= 100 || incoming >= user.c.hpPercent + 45) return true;
         // Attrition arithmetic: healing that can't outpace the per-turn chip
@@ -265,7 +332,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
             std::min(100, user.c.hpPercent + healFrac) - user.c.hpPercent;
         double chip = incomingTypical;
         if (user.c.status == "tox") chip += 6.25 * (user.toxCounter + 1);
-        else if (user.c.status == "psn" || user.c.status == "brn") chip += 6;
+        else if (user.c.status == "psn") chip += 12;
+        else if (user.c.status == "brn") chip += 6;
         if (user.leechSeed) chip += 12;
         if (gain <= chip) return true;
         // Rest's 2-turn self-sleep is a free setup window: never click it while
@@ -288,7 +356,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
         if (target.c.item == "lumberry") return true;
         if (target.c.item == "chestoberry" && m->inflictsStatus == "slp") return true;
         return !target.c.status.empty() ||
-               statusImmune(target, *m, m->inflictsStatus, dex);
+               statusImmune(target, *m, m->inflictsStatus, dex, user.c.ability, s.terrain,
+                            s.weather);
     }
     if (m->selfBoostSum > 0) {
         // Boost shelf-life vs a phazer: stacking a SECOND-plus stage into a
@@ -344,9 +413,13 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     if (moveId == "lightscreen") return atkSide.cond.lightScreen;
     if (moveId == "auroraveil") return atkSide.cond.auroraVeil;
     if (moveId == "tailwind") return atkSide.cond.tailwind;
-    if (moveId == "rapidspin" || moveId == "defog") {
+    if (moveId == "defog") {
+        // Defog also strips the target's screens and the terrain (Rapid Spin
+        // is damaging and never reaches here).
         const auto& c = atkSide.cond;
-        return !(c.stealthRock || c.spikes > 0 || c.toxicSpikes > 0 || c.stickyWeb);
+        const auto& d = defSide.cond;
+        return !(c.stealthRock || c.spikes > 0 || c.toxicSpikes > 0 || c.stickyWeb ||
+                 d.reflect || d.lightScreen || d.auroraVeil || !s.terrain.empty());
     }
     return false;
 }
@@ -383,7 +456,7 @@ double bestMoveDamagePct(const SimState& s, const SimMon& attacker,
         best = std::max(best, battle::calc::estimateDamage(attacker.c, defender.c, *md,
                                                            dex, ctx)
                                       .expected() *
-                                  battle::calc::moveAccuracy(*md, effWeather));
+                                  battle::calc::moveAccuracy(*md, effWeather, attacker.c));
     }
     return best;
 }
@@ -538,7 +611,7 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
         if (rowValues[i] >= bestWorst - 8.0) {
             band.push_back(i);
             const double d = bestWorst - rowValues[i];
-            weights.push_back(1.0 / (1.0 + d));  // best ~5x more likely than -8
+            weights.push_back(1.0 / (1.0 + d));  // best 9x more likely than -8
         }
     }
     if (band.size() > 1 && census <= 80.0) {
@@ -648,7 +721,8 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         // Seed) is part of the no-progress ledger — out-chipping their
         // Leftovers while bleeding faster than that is still a stall loss.
         double ourResidual = 0;
-        if (ourActive.c.status == "psn" || ourActive.c.status == "brn") ourResidual += 6;
+        if (ourActive.c.status == "psn") ourResidual += 12;
+        else if (ourActive.c.status == "brn") ourResidual += 6;
         else if (ourActive.c.status == "tox") ourResidual += 6.25 * (ourActive.toxCounter + 1);
         if (ourActive.leechSeed) ourResidual += 12;
         if (ourBest < recovery + ourResidual && 3.0 * ourBest < oppActive.c.hpPercent) {
@@ -773,11 +847,9 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             }
             const data::MoveData* md = dex.move(mid);
             if (md && !md->inflictsStatus.empty() && enemy.c.status.empty() &&
-                !statusImmune(enemy, *md, md->inflictsStatus, dex) &&
-                dex.effectiveness(md->type,
-                                  enemy.c.teraType.empty()
-                                      ? enemy.c.types
-                                      : std::vector<std::string>{enemy.c.teraType}) > 0) {
+                !statusImmune(enemy, *md, md->inflictsStatus, dex, own.c.ability, s.terrain,
+                              s.weather) &&
+                dex.effectiveness(md->type, effectiveTypes(enemy.c)) > 0) {
                 hasAnswer = true;
                 break;
             }

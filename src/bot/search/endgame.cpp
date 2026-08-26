@@ -13,20 +13,9 @@ namespace bot::search {
 
 namespace {
 
-// Same 200-points-~certain squash the MCTS leaves use (bot/mcts.cpp), so the
-// depth-capped heuristic leaves live on the same [0,1] scale as the exact
-// 0/1 terminals.
-double sigmoid(double x) {
-    return 1.0 / (1.0 + std::exp(-0.0125 * x));
-}
-
-bool sideAlive(const SimSide& side) {
-    for (const auto& m : side.mons) {
-        if (!m.fainted()) return true;
-    }
-    return false;
-}
-
+// Depth-capped heuristic leaves live on the same [0,1] scale as the exact
+// 0/1 terminals: the shared leafSigmoid (search_internal.h) the MCTS leaves
+// use too.
 // Word-mixing hasher (same construction as the damage memo's): collisions
 // within a solve are accepted — a colliding transposition returns a slightly
 // wrong value for one subtree, never a crash.
@@ -64,9 +53,13 @@ struct Hasher {
 // through a coin flip may not claim an exact terminal.
 void hashSide(Hasher& k, const SimSide& side) {
     k.num(static_cast<int64_t>(side.active));
-    k.num((side.teraAvailable << 4) | (side.teraUsed << 3));
+    k.num((side.teraAvailable << 4) | (side.teraUsed << 3) | (side.healingWishPending << 2));
     k.num(side.futureSightPending);
     k.num(side.wishPending);
+    k.num(side.tailwindTurns);
+    k.num(side.reflectTurns);
+    k.num(side.lightScreenTurns);
+    k.num(side.auroraVeilTurns);
     const auto& c = side.cond;
     k.num((c.reflect << 7) | (c.lightScreen << 6) | (c.auroraVeil << 5) |
           (c.stealthRock << 4) | (c.stickyWeb << 3) | (c.tailwind << 2));
@@ -85,6 +78,17 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(b.spe);
         k.num((m.substitute << 4) | (m.leechSeed << 3) | (m.confused << 2) |
               (m.encored << 1) | m.proteanUsed);
+        k.num((m.mustRecharge << 3) | (m.saltCure << 2) | (m.flinched << 1) |
+              m.c.boosterActivated);
+        k.num(m.sleepTurns);
+        k.num(m.protectCount);
+        k.num(m.turnsOnField);
+        k.num(m.encoreTurns);
+        k.num(m.tauntTurns);
+        k.num(m.confusedTurns);
+        k.num(m.yawnTurns);
+        k.num(static_cast<int64_t>(m.hpUncertainty * 4));
+        k.str(m.choiceLock);
         k.str(m.lastMove);
         // Every variable-length list mixes its SIZE first: three of them run
         // back to back here, so without a delimiter {a} + {b,c} and {a,b} + {c}
@@ -95,6 +99,8 @@ void hashSide(Hasher& k, const SimSide& side) {
         for (const auto& t : m.c.types) k.str(t);
         k.num(static_cast<int64_t>(m.baseTypes.size()));
         for (const auto& t : m.baseTypes) k.str(t);
+        k.num(static_cast<int64_t>(m.roostTypes.size()));
+        for (const auto& t : m.roostTypes) k.str(t);
         k.str(m.c.teraType);
         k.str(m.c.ability);
         k.str(m.c.item);
@@ -116,6 +122,13 @@ uint64_t positionKey(const SimState& s, int depthLeft, bool chanceFree) {
     hashSide(k, s.us);
     k.num(-7);  // side separator
     hashSide(k, s.them);
+    // Weather / terrain / Trick Room change within a solve now (setters,
+    // entry abilities, expiry), so they are state, not per-world constants.
+    k.str(s.weather);
+    k.num(s.weatherTurns);
+    k.str(s.terrain);
+    k.num(s.terrainTurns);
+    k.num(s.trickRoomTurns);
     return k.h;
 }
 
@@ -144,6 +157,12 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     if (a.kind == Action::Switch) return out;  // switches always resolve, no roll
     if (a.moveId.empty()) return out;          // the maximin no-action filler
     const SimMon& user = atk.mons[atk.active];
+    // Deterministic non-clicks roll nothing: a counted sleep, a flinch, a
+    // recharge turn (runTurn skips them without dice).
+    if ((user.c.status == "slp" && user.sleepTurns > 0 && a.moveId != "sleeptalk") ||
+        user.flinched || user.mustRecharge) {
+        return out;
+    }
     if (user.c.status == "slp" || user.c.status == "frz" || user.c.status == "par" ||
         user.confused) {
         out.chanceFree = false;
@@ -159,8 +178,8 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     if ((m->secondaryChance > 0 && m->secondaryChance < 1.0) ||
         (m->flinchChance > 0 && m->flinchChance < 1.0) ||
         (m->targetDropChance > 0 && m->targetDropChance < 1.0) ||
-        m->variableMultihit ||
-        (a.moveId == "protect" && user.lastMove == "protect")) {  // succeeds 1/3
+        m->variableMultihit || m->multiaccuracy ||
+        (isProtectMove(a.moveId) && isProtectMove(user.lastMove))) {  // succeeds 1/3^n
         out.chanceFree = false;
         return out;
     }
@@ -169,7 +188,7 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     const SimMon& target = def.mons[def.active];
     const std::string effWeather =
         battle::calc::weatherNegated(user.c, target.c) ? std::string() : s.weather;
-    if (battle::calc::moveAccuracy(*m, effWeather) < 1.0) {
+    if (battle::calc::moveAccuracy(*m, effWeather, user.c) < 1.0) {
         out.chanceFree = false;
         return out;
     }
@@ -188,24 +207,22 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     // a clean kill and stamped a hard 0/1 on a coin flip — the sub eats 25 and
     // 15-23 goes into 20 real HP. (The old blanket `&& !target.substitute` went
     // the other way on the far side: a 130% hit through a sub IS still exact.)
-    const int hp = target.c.hpPercent + (target.substitute ? 25 : 0);
-    out.guaranteedKO = est.guaranteedKO(hp);
-    out.chanceFree = !est.possibleKO(hp) || est.guaranteedKO(hp);
+    // Earlier EV-smeared hits left the target's HP uncertain by their
+    // accumulated half-spans (SimMon::hpUncertainty): a KO is exact only
+    // when the low roll clears the HIGH end of that band, a survive only
+    // when the high roll misses the LOW end. Without this, two mid-roll hits
+    // "settled" a boundary the real rolls could straddle (the fix10/fix12
+    // class the header warns about, across turns instead of within one).
+    const double hp = target.c.hpPercent + (target.substitute ? 25 : 0);
+    const double slack = target.hpUncertainty;
+    out.guaranteedKO = est.minPercent >= hp + slack;
+    out.chanceFree = out.guaranteedKO || est.maxPercent < hp - slack;
     return out;
 }
 
-// Mirrors the simulator's actionPriority: switches resolve before every move,
-// and conditional priority (Prankster/Gale Wings/Triage/Grassy Glide) counts —
-// the chance-free race exemption and the tie branching must agree with the
-// order simulateTurn will actually use.
-double clickPriority(const SimSide& side, const Action& a, const data::Dex& dex,
-                     const std::string& terrain) {
-    if (a.kind == Action::Switch) return 100;
-    const data::MoveData* m = dex.move(a.moveId);
-    if (!m) return 0;
-    return movePriorityOf(side.mons[side.active], *m, a.moveId, terrain);
-}
-
+// The simulator's own actionPriority (search_internal.h) orders the clicks:
+// the chance-free race exemption and the tie branching agree with the order
+// simulateTurn will actually use by construction.
 // The whole turn is chance-free when neither click rolls dice — with one
 // exemption: a click that never RESOLVES cannot inject chance. When the side
 // that strictly wins the priority/speed race lands a chance-free guaranteed
@@ -228,14 +245,18 @@ bool turnChanceFree(const SimState& s, const Action& ours, const Action& theirs,
     const Click a = checkClick(mid, mid.us, mid.them, ours, theirs, dex);
     const Click b = checkClick(mid, mid.them, mid.us, theirs, ours, dex);
     if (a.chanceFree && b.chanceFree) return true;
-    const double pa = clickPriority(mid.us, ours, dex, mid.terrain);
-    const double pb = clickPriority(mid.them, theirs, dex, mid.terrain);
+    const double pa = actionPriority(mid.us, ours, dex, mid.terrain);
+    const double pb = actionPriority(mid.them, theirs, dex, mid.terrain);
     const double sa = battle::calc::effectiveSpeed(mid.us.mons[mid.us.active].c,
-                                                   mid.us.cond.tailwind, mid.weather);
+                                                   mid.us.cond.tailwind, mid.weather, mid.terrain);
     const double sb = battle::calc::effectiveSpeed(mid.them.mons[mid.them.active].c,
-                                                   mid.them.cond.tailwind, mid.weather);
-    if (pa > pb || (pa == pb && sa > sb)) return a.chanceFree && a.guaranteedKO;
-    if (pb > pa || (pb == pa && sb > sa)) return b.chanceFree && b.guaranteedKO;
+                                                   mid.them.cond.tailwind, mid.weather,
+                                                   mid.terrain);
+    const bool trickRoom = mid.trickRoomTurns > 0;
+    const bool aFirst = pa > pb || (pa == pb && (trickRoom ? sa < sb : sa > sb));
+    const bool bFirst = pb > pa || (pb == pa && (trickRoom ? sb < sa : sb > sa));
+    if (aFirst) return a.chanceFree && a.guaranteedKO;
+    if (bFirst) return b.chanceFree && b.guaranteedKO;
     return false;  // speed tie: the order itself is a roll
 }
 
@@ -269,18 +290,20 @@ struct Solver {
 
     // Depth-cap / inexact-terminal fallback: the same relative sigmoid the
     // MCTS leaves use.
-    double leaf(const SimState& s) const { return sigmoid(evaluate(s, dex) - rootEval); }
+    double leaf(const SimState& s) const { return leafSigmoid(evaluate(s, dex) - rootEval); }
 
     // `chanceFree` is true only while EVERY turn on the path to `s` was
     // chance-free. A terminal reached through a coin flip is NOT exact — an
     // 80%-accuracy lethal deals 0.8x expected damage and never KOs in EV
     // mode, so a line we win 80% of the time got labelled a forced loss —
-    // and must collapse to the heuristic leaf instead of a hard 0/1.
+    // and must collapse to the heuristic leaf instead of a hard 0/1. A
+    // simultaneous last-mon double KO is a tie (0.5), as the server scores it.
     double value(const SimState& s, int depthLeft, bool chanceFree) {
-        if (!sideAlive(s.us)) return chanceFree ? 0.0 : leaf(s);
-        if (!sideAlive(s.them) && s.them.hiddenCount == 0) {
-            return chanceFree ? 1.0 : leaf(s);
-        }
+        const bool usDead = !sideAlive(s.us);
+        const bool themDead = !sideAlive(s.them) && s.them.hiddenCount == 0;
+        if (usDead && themDead) return chanceFree ? 0.5 : leaf(s);
+        if (usDead) return chanceFree ? 0.0 : leaf(s);
+        if (themDead) return chanceFree ? 1.0 : leaf(s);
         if (depthLeft <= 0 || budgetBlown) {
             return leaf(s);
         }
@@ -345,15 +368,24 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk,
         out.push_back({1.0, {true, -1}});
         return out;
     }
+    // Deterministic non-clicks (a counted sleep, a flinch, a recharge turn)
+    // are one branch that never acts — runTurn skips them without dice and
+    // still ticks the sleep counter. Sleep Talk acts through a counted sleep.
+    if ((user.c.status == "slp" && user.sleepTurns > 0 && a.moveId != "sleeptalk") ||
+        user.flinched || user.mustRecharge) {
+        out.push_back({1.0, {false, -1}});
+        return out;
+    }
     double actP = 1.0;
     if (user.c.status == "slp") actP = user.c.ability == "earlybird" ? 0.65 : 0.45;
     else if (user.c.status == "frz") actP = 0.20;
     else if (user.c.status == "par") actP = 0.75;
+    if (user.c.status == "slp" && user.sleepTurns > 0) actP = 1.0;  // Sleep Talk
 
     const SimMon& target = def.mons[def.active];
     const std::string effWeather =
         battle::calc::weatherNegated(user.c, target.c) ? std::string() : mid.weather;
-    const double acc = battle::calc::moveAccuracy(*m, effWeather);
+    const double acc = battle::calc::moveAccuracy(*m, effWeather, user.c);
     const double pLand = actP * acc;
 
     if (pLand < 1.0) out.push_back({1.0 - pLand, {false, -1}});
@@ -402,18 +434,22 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk,
 }
 
 // Protect handling for the stochastic solver: success is a real branch, not
-// an EV smear. Certain when fresh, 1/3 on a consecutive click; conditioned on
-// the protector's own click resolving (a fully-slept Protect blocks nothing).
+// an EV smear. Certain when fresh, 1/3^n after n consecutive successes (the
+// sim's stall counter); conditioned on the protector's own click resolving
+// (a fully-slept Protect blocks nothing).
 struct ProtectSpec {
-    bool active = false;    // this side clicked Protect
+    bool active = false;    // this side clicked a Protect-class move
     double pSucceed = 0.0;  // block chance GIVEN the click resolves
 };
 
 ProtectSpec protectSpec(const SimSide& side, const Action& a) {
     ProtectSpec out;
-    if (a.kind != Action::Move || a.moveId != "protect") return out;
+    if (a.kind != Action::Move || !isProtectMove(a.moveId)) return out;
+    const SimMon& mon = side.mons[side.active];
     out.active = true;
-    out.pSucceed = side.mons[side.active].lastMove == "protect" ? 1.0 / 3.0 : 1.0;
+    out.pSucceed = isProtectMove(mon.lastMove)
+                       ? std::pow(1.0 / 3.0, std::max(1, mon.protectCount))
+                       : 1.0;
     return out;
 }
 
@@ -465,7 +501,7 @@ struct Solver1v1 {
         }
     }
 
-    double leaf(const SimState& s) const { return sigmoid(evaluate(s, dex) - rootEval); }
+    double leaf(const SimState& s) const { return leafSigmoid(evaluate(s, dex) - rootEval); }
 
     // Expected value of one joint action: sum over both sides' click branches
     // (and both speed-tie orders when the tie is real) of the child's value.
@@ -498,12 +534,14 @@ struct Solver1v1 {
 
         // A speed tie between equal priorities is itself a 50/50: branch both
         // orders. Anything else is deterministic and one order suffices.
-        const double pa = clickPriority(mid.us, a, dex, mid.terrain);
-        const double pb = clickPriority(mid.them, b, dex, mid.terrain);
+        const double pa = actionPriority(mid.us, a, dex, mid.terrain);
+        const double pb = actionPriority(mid.them, b, dex, mid.terrain);
         const double sa = battle::calc::effectiveSpeed(mid.us.mons[mid.us.active].c,
-                                                       mid.us.cond.tailwind, mid.weather);
+                                                       mid.us.cond.tailwind, mid.weather,
+                                                       mid.terrain);
         const double sb = battle::calc::effectiveSpeed(mid.them.mons[mid.them.active].c,
-                                                       mid.them.cond.tailwind, mid.weather);
+                                                       mid.them.cond.tailwind, mid.weather,
+                                                       mid.terrain);
         const bool tie = pa == pb && sa == sb &&
                          a.kind == Action::Move && b.kind == Action::Move;
 
@@ -556,14 +594,16 @@ struct Solver1v1 {
         if (themDead) return 1.0;
         if (depthLeft <= 0 || budgetBlown) return leaf(s);
 
-        const uint64_t key = positionKey(s, depthLeft, /*chanceFree=*/true);
-        const auto it = memo.find(key);
-        if (it != memo.end()) return it->second;
+        // One full-identity hash per node; the memo key mixes the depth in.
         // Heal loops revisit exact positions (HP is integer %): a cycle with
         // neither side able to break it is a standoff — 0.5, not a stack
         // overflow. Keyed depth-free so the SAME position deeper in the loop
         // still matches.
         const uint64_t cycleKey = positionKey(s, 0, true);
+        const uint64_t key =
+            cycleKey ^ (static_cast<uint64_t>(depthLeft + 1) * 0x9E3779B97F4A7C15ull);
+        const auto it = memo.find(key);
+        if (it != memo.end()) return it->second;
         if (onPath[cycleKey] > 0) return 0.5;
         ++onPath[cycleKey];
 

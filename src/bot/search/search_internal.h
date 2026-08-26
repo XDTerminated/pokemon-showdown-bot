@@ -1,11 +1,12 @@
 #pragma once
 
-// Small helpers shared by search.cpp (evaluation / action selection) and
-// search_sim.cpp (the turn simulator). Header-inline so the split TUs share
-// ONE definition; everything else in either TU stays in its own anonymous
-// namespace. Do not add state here.
+// Small helpers shared by search.cpp (evaluation / action selection),
+// search_sim.cpp (the turn simulator), endgame.cpp (the exact solvers) and
+// mcts.cpp. Header-inline so the split TUs share ONE definition; everything
+// else in each TU stays in its own anonymous namespace. Do not add state here.
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -19,45 +20,81 @@ inline bool hasType(const std::vector<std::string>& types, const std::string& t)
     return std::find(types.begin(), types.end(), t) != types.end();
 }
 
+inline bool contains(const std::vector<std::string>& list, const std::string& v) {
+    return std::find(list.begin(), list.end(), v) != list.end();
+}
+
+inline int clampStage(int v) {
+    return std::clamp(v, -6, 6);
+}
+
+// The target's CURRENT defensive typing: a (non-Stellar) tera replaces the
+// originals entirely, and it persists across switches — every hazard,
+// grounding and immunity check reads this, never `c.types`.
+inline std::vector<std::string> effectiveTypes(const battle::calc::Combatant& c) {
+    if (c.teraType.empty() || c.teraType == "Stellar") return c.types;
+    return std::vector<std::string>{c.teraType};
+}
+
+// Grounded for Spikes / Toxic Spikes / Sticky Web / terrain: not Flying by
+// CURRENT typing, no Levitate, no (unpopped) Air Balloon.
+inline bool isGrounded(const SimMon& m) {
+    return battle::calc::isGroundedMon(m.c);
+}
+
 // SR entry damage as % of max HP; also used by applySwitch so the search's
-// switch costs agree with the evaluator.
+// switch costs agree with the evaluator. Boots / Magic Guard take none.
 inline double stealthRockDamage(const SimMon& m, const data::Dex& dex) {
     if (m.c.item == "heavydutyboots" || m.c.ability == "magicguard") return 0;
-    return 12.5 * dex.effectiveness("Rock", m.c.types);
+    return 12.5 * dex.effectiveness("Rock", effectiveTypes(m.c));
 }
 
-inline bool isGrounded(const SimMon& m) {
-    return !hasType(m.c.types, "Flying") && m.c.ability != "levitate" &&
-           m.c.item != "airballoon";
+// Spikes entry damage (% of max HP) by layer count: 1/8, 1/6, 1/4.
+inline int spikesDamage(int layers) {
+    return layers <= 0 ? 0 : layers == 1 ? 12 : layers == 2 ? 16 : 25;
 }
 
-// The target's defensive typing (tera replaces the originals entirely).
-inline std::vector<std::string> effectiveTypes(const battle::calc::Combatant& c) {
-    return c.teraType.empty() ? c.types : std::vector<std::string>{c.teraType};
-}
-
+// Can `target` be given status `st` by `move` from a user with `userAbility`?
 // `move` is the move CARRYING the status (the status move itself, or the
 // damaging move whose secondary it is): a status move that respects type
 // immunity is blanked by the type chart for its OWN type — Thunder Wave is
 // Electric and fails into Ground types, tera included (audit: T-Wave clicked
-// into a tera-Ground repeatedly).
-inline bool statusImmune(const SimMon& target, const data::MoveData& move,
-                  const std::string& st, const data::Dex& dex) {
+// into a tera-Ground repeatedly). Type immunities (Poison/Steel vs poison,
+// Fire vs burn, Electric vs paralysis, Ice vs freeze — Corrosion lifts the
+// poison one), ability immunities (Purifying Salt, Comatose, Thermal
+// Exchange, Water Veil / Water Bubble, Limber, Insomnia / Vital Spirit,
+// Immunity / Pastel Veil, Leaf Guard in sun, Shields Down at full HP) and
+// terrain (Misty blocks every status, Electric blocks sleep, on grounded
+// targets) all count.
+inline bool statusImmune(const SimMon& target, const data::MoveData& move, const std::string& st,
+                         const data::Dex& dex, const std::string& userAbility = "",
+                         const std::string& terrain = "", const std::string& weather = "") {
     const std::vector<std::string> types = effectiveTypes(target.c);
     if (move.respectsTypeImmunity && dex.effectiveness(move.type, types) == 0.0) {
         return true;
     }
-    if ((st == "psn" || st == "tox") &&
+    if ((st == "psn" || st == "tox") && userAbility != "corrosion" &&
         (hasType(types, "Poison") || hasType(types, "Steel"))) {
         return true;
     }
     if (st == "brn" && hasType(types, "Fire")) return true;
     if (st == "par" && hasType(types, "Electric")) return true;
+    if (st == "frz" && hasType(types, "Ice")) return true;
+    const std::string& a = target.c.ability;
+    if (a == "purifyingsalt" || a == "comatose") return true;
+    if (a == "leafguard" && weather == "SunnyDay") return true;
+    if (a == "shieldsdown" && target.c.hpPercent > 50) return true;
+    if (st == "brn" && (a == "thermalexchange" || a == "waterveil" || a == "waterbubble")) {
+        return true;
+    }
+    if (st == "par" && a == "limber") return true;
+    if (st == "slp" && (a == "insomnia" || a == "vitalspirit" || a == "sweetveil")) return true;
+    if ((st == "psn" || st == "tox") && (a == "immunity" || a == "pastelveil")) return true;
+    if (!terrain.empty() && isGrounded(target)) {
+        if (terrain == "mistyterrain") return true;
+        if (terrain == "electricterrain" && st == "slp") return true;
+    }
     return false;
-}
-
-inline int clampStage(int v) {
-    return std::clamp(v, -6, 6);
 }
 
 // Move priority including conditional boosts: Prankster (+1 status), Gale
@@ -80,8 +117,28 @@ inline double movePriorityOf(const SimMon& user, const data::MoveData& m,
     return p;
 }
 
-inline bool contains(const std::vector<std::string>& list, const std::string& v) {
-    return std::find(list.begin(), list.end(), v) != list.end();
+// Priority of a whole action: switches resolve before every move (100).
+inline double actionPriority(const SimSide& side, const Action& a, const data::Dex& dex,
+                             const std::string& terrain) {
+    if (a.kind == Action::Switch) return 100;
+    const data::MoveData* m = dex.move(a.moveId);
+    if (!m) return 0;
+    return movePriorityOf(side.mons[side.active], *m, a.moveId, terrain);
+}
+
+inline bool sideAlive(const SimSide& side) {
+    for (const auto& m : side.mons) {
+        if (!m.fainted()) return true;
+    }
+    return false;
+}
+
+// The one squash every [0,1]-valued consumer shares (MCTS leaves, both
+// endgame solvers' depth-capped leaves, the agent's inverse mapping):
+// ~200 eval points is a near-certain win (poke-engine mcts.rs).
+inline constexpr double kLeafSigmoidScale = 0.0125;
+inline double leafSigmoid(double evalDelta) {
+    return 1.0 / (1.0 + std::exp(-kLeafSigmoidScale * evalDelta));
 }
 
 }  // namespace bot::search

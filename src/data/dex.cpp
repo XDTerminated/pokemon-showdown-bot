@@ -151,6 +151,17 @@ Dex Dex::load(const std::string& dataDir) {
                              m.selfBoostSpd + m.selfBoostSpe;
         }
         m.hasCrashDamage = entry.value("hasCrashDamage", false);
+        // Guaranteed target stage changes of foe-targeted moves (Charm, Parting
+        // Shot, Strength Sap ...): top-level "boosts" on a non-self target.
+        if (entry.value("target", "") != "self" && entry.contains("boosts") &&
+            entry["boosts"].is_object()) {
+            const auto& b = entry["boosts"];
+            m.targetBoostAtk = b.value("atk", 0);
+            m.targetBoostDef = b.value("def", 0);
+            m.targetBoostSpa = b.value("spa", 0);
+            m.targetBoostSpd = b.value("spd", 0);
+            m.targetBoostSpe = b.value("spe", 0);
+        }
         // Secondary effects: single object or "secondaries" array (Ice Fang etc).
         auto readSecondary = [&m](const nlohmann::json& sec) {
             const double chance = sec.value("chance", 0) / 100.0;
@@ -162,14 +173,34 @@ Dex Dex::load(const std::string& dataDir) {
             }
             if (sec.value("volatileStatus", "") == "flinch") m.flinchChance = chance;
             if (sec.contains("boosts") && sec["boosts"].is_object()) {
+                const auto& b = sec["boosts"];
                 int sum = 0;
-                for (const auto& [stat, amt] : sec["boosts"].items()) {
+                for (const auto& [stat, amt] : b.items()) {
                     if (amt.is_number()) sum += amt.get<int>();
                 }
                 if (sum < 0) {
                     m.targetDropChance = chance;
                     m.targetDropSum = sum;
+                    m.secondaryTargetAtk = b.value("atk", 0);
+                    m.secondaryTargetDef = b.value("def", 0);
+                    m.secondaryTargetSpa = b.value("spa", 0);
+                    m.secondaryTargetSpd = b.value("spd", 0);
+                    m.secondaryTargetSpe = b.value("spe", 0);
                 }
+            }
+            // Guaranteed self boosts riding a secondary (Rapid Spin +1 Spe,
+            // Flame Charge, Trailblaze, Power-Up Punch): the sim applies them
+            // like any self boost, so fold them into the selfBoost fields.
+            if (chance >= 1.0 && sec.contains("self") && sec["self"].is_object() &&
+                sec["self"].contains("boosts") && sec["self"]["boosts"].is_object()) {
+                const auto& b = sec["self"]["boosts"];
+                m.selfBoostAtk += b.value("atk", 0);
+                m.selfBoostSpa += b.value("spa", 0);
+                m.selfBoostDef += b.value("def", 0);
+                m.selfBoostSpd += b.value("spd", 0);
+                m.selfBoostSpe += b.value("spe", 0);
+                m.selfBoostSum = m.selfBoostAtk + m.selfBoostSpa + m.selfBoostDef +
+                                 m.selfBoostSpd + m.selfBoostSpe;
             }
         };
         if (entry.contains("secondary") && entry["secondary"].is_object()) {
@@ -193,6 +224,21 @@ Dex Dex::load(const std::string& dataDir) {
             const auto& dmg = entry["damage"];
             if (dmg.is_number()) m.fixedDamage = dmg.get<int>();
             else if (dmg.is_string() && dmg.get<std::string>() == "level") m.damageIsLevel = true;
+        }
+        // Boosts the data encodes in callbacks rather than fields: Belly Drum
+        // (+6 Atk for half HP), Curse for non-Ghosts (+1 Atk/+1 Def/-1 Spe),
+        // Meteor Beam (+1 SpA on the charge turn).
+        if (id == "bellydrum") {
+            m.selfBoostAtk = 6;
+            m.selfBoostSum = 6;
+        } else if (id == "curse") {
+            m.selfBoostAtk = 1;
+            m.selfBoostDef = 1;
+            m.selfBoostSpe = -1;
+            m.selfBoostSum = 1;
+        } else if (id == "meteorbeam") {
+            m.selfBoostSpa = 1;
+            m.selfBoostSum = 1;
         }
         if (entry.contains("multihit")) {
             const auto& mh = entry["multihit"];

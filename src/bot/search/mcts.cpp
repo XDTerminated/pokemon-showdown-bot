@@ -2,7 +2,9 @@
 
 #include "bot/eval/leaf_eval.h"
 #include "bot/eval/policy_prior.h"
+#include "bot/search/search_internal.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -11,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <tuple>
 
 namespace bot::mcts {
 
@@ -18,11 +21,8 @@ namespace {
 
 using search::Action;
 using search::SimState;
-
-// ~200 eval points ~ certain win (poke-engine mcts.rs).
-double sigmoid(double x) {
-    return 1.0 / (1.0 + std::exp(-0.0125 * x));
-}
+using search::leafSigmoid;
+using search::sideAlive;
 
 // Leaf value in eval units: the distilled net correction when the root opted
 // in (SimState::leafNet), the raw hand-crafted eval otherwise. Root and leaves
@@ -102,15 +102,23 @@ struct Child {
     double n = 0;
 };
 
+// Child key: the joint action pair PLUS the resulting active pair. Open-loop
+// re-simulation means one joint action can lead to different actives (a KO
+// and its greedy replacement in one sample, a survive in another); a child
+// node's action lists are built from the first state that reaches it, so a
+// node must only ever see states with the actives it was built for. The
+// root's payoff matrix sums every child of a pair regardless of actives.
+using ChildKey = std::tuple<size_t, size_t, size_t, size_t>;
+
 struct Node {
     SideStats us, them;
     double visits = 0;
-    // Children keyed by the joint action pair chosen at this node. No cached
-    // child STATES: the turn is re-simulated with sampled chance events on
-    // every visit (open-loop MCTS), so a node's statistics average over the
-    // real outcome distribution — an 80%-accurate lethal hit shows up as ~80%
+    // Children keyed by joint action + resulting actives. No cached child
+    // STATES: the turn is re-simulated with sampled chance events on every
+    // visit (open-loop MCTS), so a node's statistics average over the real
+    // outcome distribution — an 80%-accurate lethal hit shows up as ~80%
     // losses instead of one frozen "expected damage" state that survives it.
-    std::map<std::pair<size_t, size_t>, Child> children;
+    std::map<ChildKey, Child> children;
 };
 
 void initNode(Node& node, const SimState& s, const data::Dex& dex) {
@@ -128,32 +136,25 @@ void initNode(Node& node, const SimState& s, const data::Dex& dex) {
     node.them.priors = policy::opponentActionPriors(s, node.them.actions, dex);
 }
 
-bool sideAlive(const search::SimSide& side) {
-    for (const auto& m : side.mons) {
-        if (!m.fainted()) return true;
-    }
-    return false;
-}
-
-// One MCTS iteration: descend by decoupled UCB1, expand, evaluate, backprop.
-// Returns the leaf value from OUR perspective in [0,1].
+// One MCTS iteration: descend by decoupled UCB1 / PUCT, expand, evaluate,
+// backprop. Returns the leaf value from OUR perspective in [0,1].
 double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootEval,
                int depthLeft, std::mt19937& rng) {
     // Terminal or depth cap.
     if (!sideAlive(s.us)) return 0.0;
     if (!sideAlive(s.them) && s.them.hiddenCount == 0) return 1.0;
-    if (depthLeft <= 0) return sigmoid(leafEval(s, dex) - rootEval);
+    if (depthLeft <= 0) return leafSigmoid(leafEval(s, dex) - rootEval);
 
     if (node.us.actions.empty()) initNode(node, s, dex);
 
     const size_t ui = node.us.pickUcb(node.visits, rng);
     const size_t ti = node.them.pickPuct(node.visits, rng);
-    const auto key = std::make_pair(ui, ti);
 
     // Re-simulate this joint action with sampled chance events — every visit
     // draws a fresh outcome (hit/miss, damage roll, full-turn status loss).
     const SimState next = search::simulateTurn(s, node.us.actions[ui],
                                                node.them.actions[ti], dex, &rng);
+    const ChildKey key{ui, ti, next.us.active, next.them.active};
     double value;
     auto child = node.children.find(key);
     if (child == node.children.end()) {
@@ -161,7 +162,7 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootE
         value = !sideAlive(next.us) ? 0.0
                 : (!sideAlive(next.them) && next.them.hiddenCount == 0)
                     ? 1.0
-                    : sigmoid(leafEval(next, dex) - rootEval);
+                    : leafSigmoid(leafEval(next, dex) - rootEval);
         child = node.children.emplace(key, Child{}).first;
         child->second.node = std::make_unique<Node>();
     } else {
@@ -202,22 +203,21 @@ std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q,
     for (int t = 1; t <= iterations; ++t) {
         strategy(regU, su);
         strategy(regT, st);
+        // ev = su^T q st is the same bilinear form from both sides.
         double ev = 0;
         for (size_t i = 0; i < m; ++i) {
             u[i] = 0;
             for (size_t j = 0; j < n; ++j) u[i] += st[j] * q[i][j];
             ev += su[i] * u[i];
         }
-        double evT = 0;
         for (size_t j = 0; j < n; ++j) {
             v[j] = 0;
             for (size_t i = 0; i < m; ++i) v[j] += su[i] * q[i][j];
-            evT += st[j] * v[j];
         }
         // RM+: clamp cumulative regrets at zero (faster convergence, no
         // stale negative regret to dig out of).
         for (size_t i = 0; i < m; ++i) regU[i] = std::max(0.0, regU[i] + (u[i] - ev));
-        for (size_t j = 0; j < n; ++j) regT[j] = std::max(0.0, regT[j] + (evT - v[j]));
+        for (size_t j = 0; j < n; ++j) regT[j] = std::max(0.0, regT[j] + (ev - v[j]));
         // Linear averaging: later iterates weigh more.
         for (size_t i = 0; i < m; ++i) avg[i] += t * su[i];
     }
@@ -250,9 +250,9 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
                                 .count();
             if (ms >= timeBudgetMs) break;
         }
-        // Runaway backstop. Was 200k, which the calc-memo speedup (+64%
-        // iters/sec) turned into the BINDING limit — a 6s production search
-        // would cap out well before its clock and throw the speedup away.
+        // Runaway backstop, far above what a 750 ms world budget reaches
+        // (was 200k, which the calc-memo speedup turned into the binding
+        // limit).
         if (iterations >= 2000000) break;
     }
     // Throughput instrumentation (benchmarks only; off in normal runs).
@@ -274,20 +274,24 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
                      calls > 0 ? static_cast<double>(hits) / calls : 0.0);
     }
 
-    // Root payoff matrix from the joint table. A pair the tree never
-    // sampled falls back to our row's marginal average (0.5 if unvisited):
-    // unknown, not adversarially bad.
+    // Root payoff matrix from the joint table (every child of a joint pair,
+    // whatever actives it led to). A pair the tree never sampled falls back
+    // to our row's marginal average (0.5 if unvisited): unknown, not
+    // adversarially bad.
     const size_t m = rootNode.us.actions.size(), n = rootNode.them.actions.size();
+    std::vector<std::vector<double>> pairSum(m, std::vector<double>(n, 0.0));
+    std::vector<std::vector<double>> pairN(m, std::vector<double>(n, 0.0));
+    for (const auto& [key, child] : rootNode.children) {
+        pairSum[std::get<0>(key)][std::get<1>(key)] += child.sum;
+        pairN[std::get<0>(key)][std::get<1>(key)] += child.n;
+    }
     std::vector<std::vector<double>> q(m, std::vector<double>(n, 0.5));
     for (size_t i = 0; i < m; ++i) {
         const double rowAvg = rootNode.us.visits[i] > 0
                                   ? rootNode.us.total[i] / rootNode.us.visits[i]
                                   : 0.5;
         for (size_t j = 0; j < n; ++j) {
-            const auto it = rootNode.children.find({i, j});
-            q[i][j] = (it != rootNode.children.end() && it->second.n > 0)
-                          ? it->second.sum / it->second.n
-                          : rowAvg;
+            q[i][j] = pairN[i][j] > 0 ? pairSum[i][j] / pairN[i][j] : rowAvg;
         }
     }
     const std::vector<double> mix = regretMatchRow(q);

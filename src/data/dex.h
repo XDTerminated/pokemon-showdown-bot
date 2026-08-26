@@ -41,6 +41,14 @@ struct MoveData {
     double flinchChance = 0;      // 0..1 (Iron Head, Air Slash, ...)
     double targetDropChance = 0;  // 0..1 chance of dropping a target stat (Moonblast)
     int targetDropSum = 0;        // total negative stages it can inflict
+    // Per-stat target stage changes: secondary ones at targetDropChance
+    // (Moonblast -1 SpA at 30%, Icy Wind -1 Spe at 100%) and the guaranteed
+    // ones of foe-targeted status moves (Charm -2 Atk, Parting Shot -1/-1,
+    // Strength Sap -1 Atk).
+    int secondaryTargetAtk = 0, secondaryTargetDef = 0, secondaryTargetSpa = 0,
+        secondaryTargetSpd = 0, secondaryTargetSpe = 0;
+    int targetBoostAtk = 0, targetBoostDef = 0, targetBoostSpa = 0, targetBoostSpd = 0,
+        targetBoostSpe = 0;
     double recoilFraction = 0;    // fraction of damage dealt taken as recoil
     bool hasCrashDamage = false;  // High Jump Kick class: 50% max HP on a miss
     double drainFraction = 0;     // fraction of damage dealt healed back
