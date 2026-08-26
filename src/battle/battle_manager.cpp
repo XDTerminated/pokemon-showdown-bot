@@ -205,8 +205,17 @@ void BattleManager::handleMessage(const protocol::Message& msg) {
 }
 
 void BattleManager::handleBattleMessage(const protocol::Message& msg) {
+    if (closedRooms_.count(msg.room)) return;  // tombstoned: left after the result
     auto& state = battles_[msg.room];
-    if (state.over) return;
+    if (state.over) {
+        // The |deinit| that answers our /leave is the last message a finished
+        // room ever sends: drop its state and tombstone the name.
+        if (msg.type == "deinit") {
+            battles_.erase(msg.room);
+            closedRooms_.insert(msg.room);
+        }
+        return;
+    }
 
     state.lastRoomMsg = std::chrono::steady_clock::now();  // watchdog: room is alive
     state.state.observe(msg, userId_);
@@ -270,6 +279,9 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
             queueNext();
         }
         smartAgents_.erase(msg.room);  // per-room agent is done either way
+        battles_.erase(msg.room);      // `state` is dead past this line
+        closedRooms_.insert(msg.room);
+        return;
     } else if (msg.type == "win") {
         const bool won = !msg.args.empty() && net::toUserId(msg.args[0]) == userId_;
         if (won) ++wins_;

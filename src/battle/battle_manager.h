@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "battle/battle_state.h"
@@ -162,6 +163,11 @@ private:
     bot::DecisionLog decisionLog_;
     std::map<std::string, std::shared_ptr<bot::SmartAgent>> smartAgents_;  // one per room
     std::unordered_map<std::string, ActiveBattle> battles_;
+    // Rooms we have fully left (|deinit| after the result): their ActiveBattle
+    // is erased so a 400-game grind doesn't carry 400 dead BattleStates, and
+    // the name is tombstoned here so any late message for the room is ignored
+    // exactly as `over` used to ignore it (never re-processed on a fresh entry).
+    std::unordered_set<std::string> closedRooms_;
     std::atomic<int> finished_{0};
     std::atomic<int> live_{0};   // battles started but not yet over
     bool pendingAccept_ = false;  // accepted a challenge whose room hasn't opened yet
