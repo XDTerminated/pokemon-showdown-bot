@@ -24,6 +24,12 @@ struct ObservedPokemon {
     // what does is RECOVERY: Roost 30, Recover 28, Rest 8, Moonlight 8,
     // Soft-Boiled 5. A wall out of Roost stops being unbreakable.
     std::vector<int> moveUses;
+    // Of those clicks, how many were made while OUR active had announced
+    // Pressure (parallel to `moves`). Pressure charges a second PP for every
+    // move aimed at us or our side (attacks, hazards, weather) but not for
+    // self/ally-targeted ones (Roost, Swords Dance) — the target decides, so
+    // the split is resolved where the dex is available (ppExhausted).
+    std::vector<int> moveUsesPressured;
     std::string ability;                  // ability id, "" until revealed
     std::string item;                     // item id, "" until revealed
     std::string lastItem;                 // item id that was consumed/knocked off
@@ -119,6 +125,8 @@ public:
     int ourActiveTurnsOnField() const { return ourTurnsOnField_; }
     // Our own last used move id (consecutive Protect/Wish fail otherwise).
     const std::string& ourLastMove() const { return ourLastMove_; }
+    // Our active's announced ability id ("pressure"), "" until announced.
+    const std::string& ourActiveAbility() const { return ourActiveAbility_; }
     // ourLastMove() produced |-fail| (on our mon) or |-immune| (on theirs):
     // the click provably did nothing — instant no-progress evidence for the
     // agent, cleared by our next move/switch.
@@ -182,6 +190,9 @@ private:
     // Our active's species/level (from our own |switch| details): the
     // -transform handler snapshots these into the transformed opponent.
     std::string ourActiveSpecies_;
+    // Our active's ability as the server announced it (|-ability| on OUR
+    // mon: Pressure/Intimidate/... announce on entry). Cleared on our switch.
+    std::string ourActiveAbility_;
     int ourActiveLevel_ = 100;
     std::string ourLastMove_;
     bool ourLastMoveFailed_ = false;

@@ -338,26 +338,26 @@ int main() {
             "|player|p1|OurBot|169|\n"
             "|switch|p1a: Us|Pikachu, L93|100/100\n"
             "|switch|p2a: A|Great Tusk, L77|100/100\n"      // their LEAD: NOT logged
-            "|turn|1\n"
+"|turn|1\n"
             "|move|p1a: Us|Surf|p2a: A\n"                   // ours: never logged
-            "|move|p2a: A|Headlong Rush|p1a: Us\n"          // 0: move
+"|move|p2a: A|Headlong Rush|p1a: Us\n"          // 0: move
             "|turn|2\n"
             "|switch|p2a: B|Iron Valiant, L77|100/100\n"    // 1: voluntary (A stood)
-            "|turn|3\n"
+"|turn|3\n"
             "|move|p2a: B|Swords Dance|p2a: B\n"            // 2: move
-            "|turn|4\n"
+"|turn|4\n"
             "|switch|p2a: A|Great Tusk, L77|100/100\n"      // 3: voluntary (B stood)
-            "|turn|5\n"
+"|turn|5\n"
             "|move|p2a: A|Knock Off|p1a: Us\n"              // 4: move
-            "|faint|p2a: A\n"
+"|faint|p2a: A\n"
             "|switch|p2a: B|Iron Valiant, L77|100/100\n"    // 5: post-faint (forced)
-            "|turn|6\n"
+"|turn|6\n"
             "|move|p2a: B|Moonblast|p1a: Us\n"              // 6: move
-            "|faint|p2a: B\n"
+"|faint|p2a: B\n"
             "|switch|p2a: C|Skarmory, L80|100/100\n"        // 7: post-faint (forced)
-            "|turn|7\n"
+"|turn|7\n"
             "|drag|p2a: D|Corviknight, L80|100/100\n"       // phazed in: NOT logged
-            "|switch|p1a: Us|Blissey, L80|100/100\n";       // ours: never logged
+"|switch|p1a: Us|Blissey, L80|100/100\n";       // ours: never logged
         battle::BattleState st;
         for (const auto& msg : protocol::parseFrame(script)) {
             st.observe(msg, "ourbot");
@@ -417,11 +417,11 @@ int main() {
             "|move|p2a: A|Body Press|p1a: Us\n"
             "|turn|4\n"
             "|move|p2a: A|Roost|p2a: A|[from]Sleep Talk\n"   // called: no PP spent
-            "|turn|5\n"
+"|turn|5\n"
             "|move|p2a: A|Outrage|p1a: Us|[from]lockedmove\n"  // continuation
-            "|turn|6\n"
+"|turn|6\n"
             "|move|p2a: A|Struggle|p1a: Us\n"                  // never a real move
-            "|turn|7\n"
+"|turn|7\n"
             // Our Stealth Rock bounced back by their ability: NOT their move.
             "|move|p2a: A|Stealth Rock|p1a: Us|[from] ability: Magic Bounce\n";
         battle::BattleState st;
@@ -457,6 +457,55 @@ int main() {
         }
         CHECK(real == 3);
         CHECK(called == 3);
+    }
+
+    // --- Pressure ledger: clicks made while OUR active has announced Pressure
+    // are counted separately (moveUsesPressured, parallel to moves). Called
+    // moves never count; our switch clears the announced ability; a new
+    // announcement re-arms it. ---
+    {
+        const std::string script =
+            "|player|p1|OurBot|1|\n"
+            "|switch|p1a: Us|Corviknight, L80|100/100\n"
+            "|-ability|p1a: Us|Pressure\n"
+            "|switch|p2a: A|Skarmory, L80|100/100\n"
+            "|turn|1\n"
+            "|move|p2a: A|Roost|p2a: A\n"                     // pressured (target decides later)
+            "|turn|2\n"
+            "|move|p2a: A|Body Press|p1a: Us\n"               // pressured
+            "|turn|3\n"
+            "|move|p2a: A|Body Press|p1a: Us|[from]Sleep Talk\n"  // called: no PP at all
+            "|turn|4\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"          // Pressure gone
+            "|move|p2a: A|Body Press|p1a: Us\n"               // plain click
+            "|turn|5\n"
+            "|switch|p1a: Us|Corviknight, L80|100/100\n"
+            "|-ability|p1a: Us|Pressure\n"                    // re-armed
+            "|move|p2a: A|Body Press|p1a: Us\n";              // pressured
+        battle::BattleState st;
+        for (const auto& msg : protocol::parseFrame(script)) {
+            st.observe(msg, "ourbot");
+        }
+        CHECK(st.ourActiveAbility() == "pressure");
+        const battle::ObservedPokemon* a = st.opponentActive();
+        CHECK(a != nullptr);
+        if (a != nullptr) {
+            CHECK(a->moves.size() == a->moveUses.size());
+            CHECK(a->moves.size() == a->moveUsesPressured.size());
+            auto idx = [&](const std::string& id) -> int {
+                for (size_t i = 0; i < a->moves.size(); ++i) {
+                    if (a->moves[i] == id) return static_cast<int>(i);
+                }
+                return -1;
+            };
+            const int r = idx("roost"), b = idx("bodypress");
+            CHECK(r >= 0 && b >= 0);
+            if (r >= 0 && b >= 0) {
+                CHECK(a->moveUses[r] == 1 && a->moveUsesPressured[r] == 1);
+                CHECK(a->moveUses[b] == 3);           // called click not counted
+                CHECK(a->moveUsesPressured[b] == 2);  // turns 2 and 5 only
+            }
+        }
     }
 
     // --- typechange (Protean/Libero burn, Soak, ...): the live typing

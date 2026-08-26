@@ -131,6 +131,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         if (!isOpponent(args[0])) {
             ourSubstitute_ = ourLeechSeed_ = ourConfused_ = ourEncored_ = false;
             ourTurnsOnField_ = 0;
+            ourActiveAbility_.clear();
             if (args.size() > 1) {  // -transform snapshots these
                 ourActiveSpecies_ = speciesFromDetails(args[1]);
                 size_t pos = args[1].find(", L");
@@ -257,6 +258,12 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             ourLastMoveFailTarget_.clear();
             lastMoveWasOurs_ = false;
         }
+        // |-ability|p1a: Us|Pressure — entry announcements (Pressure,
+        // Intimidate, ...) name our active's ability; the Pressure PP ledger
+        // reads it.
+        if (msg.type == "-ability" && args.size() > 1) {
+            ourActiveAbility_ = util::toId(args[1]);
+        }
         return;
     }
 
@@ -358,8 +365,12 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
                     if (idx == mon->moves.size()) {
                         mon->moves.push_back(moveId);
                         mon->moveUses.push_back(0);
+                        mon->moveUsesPressured.push_back(0);
                     }
-                    if (from == nullptr) ++mon->moveUses[idx];
+                    if (from == nullptr) {
+                        ++mon->moveUses[idx];
+                        if (ourActiveAbility_ == "pressure") ++mon->moveUsesPressured[idx];
+                    }
                 }
             }
         }

@@ -107,6 +107,9 @@ Dex Dex::load(const std::string& dataDir) {
             m.targetsFoe = tgt == "normal" || tgt == "adjacentFoe" ||
                            tgt == "allAdjacent" || tgt == "allAdjacentFoes" ||
                            tgt == "any" || tgt == "randomNormal" || tgt == "scripted";
+            m.targetsSelfOrAlly = tgt == "self" || tgt == "adjacentAlly" ||
+                                  tgt == "adjacentAllyOrSelf" || tgt == "allySide" ||
+                                  tgt == "allyTeam" || tgt == "allies";
         }
         // Status moves ignore type immunity UNLESS the data says otherwise
         // (Thunder Wave ships "ignoreImmunity": false).

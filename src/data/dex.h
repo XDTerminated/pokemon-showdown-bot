@@ -54,6 +54,10 @@ struct MoveData {
     bool isBullet = false;        // flags.bullet: blocked by Bulletproof
     bool isSound = false;         // flags.sound: blocked by Soundproof
     bool targetsFoe = false;      // targets an opposing mon (not self/side/field)
+    // Aimed only at the user / its own side (Roost, Swords Dance, Reflect):
+    // the one class of move an opposing Pressure does NOT double-charge.
+    // Hazards (foeSide), weather (all) and every attack DO get charged.
+    bool targetsSelfOrAlly = false;
     // Status move that RESPECTS type immunity ("ignoreImmunity": false —
     // Thunder Wave is Electric and can't touch Ground types). Status moves
     // otherwise ignore the type chart (Glare paralyzes Ghosts).

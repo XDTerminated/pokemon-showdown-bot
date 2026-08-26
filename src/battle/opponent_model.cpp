@@ -145,15 +145,21 @@ constexpr const char* kAllTypes[] = {
 
 // A revealed move whose self-initiated clicks (BattleState's moveUses ledger)
 // have reached randbats max PP (base * 8/5 — randbats hands out full PP Ups)
-// cannot be pressed again. std::min guard: test-built ObservedPokemon may
-// carry moves without a parallel ledger.
+// cannot be pressed again. Clicks made into our Pressure (moveUsesPressured)
+// cost a second PP unless the move only targets the user/its side. std::min
+// guards: test-built ObservedPokemon may carry moves without parallel ledgers.
 bool ppExhausted(const ObservedPokemon& mon, const std::string& moveId,
                  const data::Dex& dex) {
     const size_t n = std::min(mon.moves.size(), mon.moveUses.size());
     for (size_t i = 0; i < n; ++i) {
         if (mon.moves[i] != moveId) continue;
         const data::MoveData* md = dex.move(moveId);
-        return md != nullptr && md->maxPp() > 0 && mon.moveUses[i] >= md->maxPp();
+        if (md == nullptr || md->maxPp() <= 0) return false;
+        int spent = mon.moveUses[i];
+        if (!md->targetsSelfOrAlly && i < mon.moveUsesPressured.size()) {
+            spent += mon.moveUsesPressured[i];
+        }
+        return spent >= md->maxPp();
     }
     return false;
 }

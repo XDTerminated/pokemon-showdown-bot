@@ -364,12 +364,17 @@ As of 2026-08-11:
    adapt in-game); a flat pool result is not disqualifying by itself.
    **Deferred engineering** (each wants its own pass): decomposing choose()
    (~1200 lines) into pipeline-stage members; review deferrals from the PP
-   round (Struggle ⇒ all-moves-unselectable inference, Pressure's 2x PP
-   drain, Zoroark ledger migration); remaining open items from the
-   2026-08-11 deep review
-   (docs/review-2026-08-11.md — 28 of 36 findings FIXED in-tree with test
-   coverage; still open: Encore/confusion sim modeling, the |replace|
-   Illusion ledger, battles_ map growth, priority-finisher guard asymmetry).
+   round (Struggle ⇒ all-moves-unselectable inference, Zoroark ledger
+   migration; **Pressure's 2x PP drain DONE 2026-08-25** — our announced
+   ability is tracked from |-ability| on our side, a parallel
+   `moveUsesPressured` ledger counts clicks made into it, and ppExhausted
+   charges them for every move except self/ally-targeted ones via the new
+   dex flag `targetsSelfOrAlly`; mutation-tested both halves); remaining
+   open items from the 2026-08-11 deep review
+   (docs/review-2026-08-11.md — 29 of 36 findings FIXED in-tree with test
+   coverage; **battles_ growth FIXED 2026-08-25** with a |deinit| erase +
+   closedRooms_ tombstone; still open: Encore/confusion sim modeling, the
+   |replace| Illusion ledger, priority-finisher guard asymmetry).
    The fixed batch passed its gauntlet 2026-08-16 as fix24 (both legs even;
    see binary lineage) — cleared for feature work on top; ladder use still
    wants its own paired validation.

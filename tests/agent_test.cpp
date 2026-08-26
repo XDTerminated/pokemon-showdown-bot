@@ -721,6 +721,37 @@ int main(int argc, char** argv) {
         ghost.moveUses = {maxPp};
         const auto pg = battle::predictSet(ghost, dex);
         CHECK(pg.possibleMoves == std::vector<std::string>{"roost"});
+
+        // Pressure: clicks made into our Pressure cost a second PP for moves
+        // aimed at us/our side (Body Press, Stealth Rock) — NOT for
+        // self-targeted ones (Roost). The BattleState ledger records the
+        // split; the dex decides which moves it applies to.
+        const data::MoveData* bp = dex.move("bodypress");
+        const data::MoveData* sr = dex.move("stealthrock");
+        CHECK(bp != nullptr && sr != nullptr);
+        CHECK(roost->targetsSelfOrAlly);
+        CHECK(!bp->targetsSelfOrAlly);
+        CHECK(!sr->targetsSelfOrAlly);  // foeSide: Pressure charges hazards
+        const auto has = [](const battle::PredictedSet& ps, const char* id) {
+            return std::find(ps.possibleMoves.begin(), ps.possibleMoves.end(), id) !=
+                   ps.possibleMoves.end();
+        };
+        battle::ObservedPokemon pr;
+        pr.species = "Skarmory";
+        pr.details = "Skarmory, L80";
+        pr.moves = {"roost", "bodypress"};
+        // Roost: maxPp clicks all under Pressure still leaves it usable only
+        // if uses < maxPp — the pressured count is NOT added for self-target.
+        pr.moveUses = {maxPp - 1, bp->maxPp() / 2};
+        pr.moveUsesPressured = {maxPp - 1, bp->maxPp() / 2};
+        p = battle::predictSet(pr, dex);
+        CHECK(has(p, "roost"));       // maxPp-1 real clicks: one left
+        CHECK(!has(p, "bodypress"));  // half the clicks, all doubled: gone
+        // Half the Body Press clicks doubled, minus one: still one PP left.
+        pr.moveUses = {0, bp->maxPp() / 2};
+        pr.moveUsesPressured = {0, bp->maxPp() / 2 - 1};
+        p = battle::predictSet(pr, dex);
+        CHECK(has(p, "bodypress"));
     }
 
     // --- Leaf net: exported forward pass reproduces the training pipeline's
