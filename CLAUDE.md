@@ -260,15 +260,15 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
   backoff, finished-room erase + tombstone in battle_manager, Pressure's
   2x opponent-PP drain. No strength thesis. Gauntlet PASSED 2026-08-26:
   30-30 vs fix28 (p=1.0), 33-27 vs fix25 (p=0.52); search-mix rate
-  12.5%/13.9%. **CHAMPION as of 2026-08-26** (champion.exe = botFix29.exe,
-  hash 04AE4A0A8CF8) as the no-regression base; its ladder validation
-  rides on the next feature's paired run.
+  12.5%/13.9%. Champion for one day on 2026-08-26 (hash 04AE4A0A8CF8),
+  superseded by fix30 the same day; never ladder-validated on its own.
 - fix30: the 2026-08-26 deep-audit tree (docs/audit-2026-08-26.md): the
   calc, simulator, solvers, MCTS child keying, agent guards, opponent
   model, battle_state and manager fixes in one binary. Correctness
   thesis, not a single-feature one. Gauntlet PASSED 2026-08-26: 31-24 vs
-  fix29 (p=0.42), 31-28 vs fix28 (p=0.79); search-mix 14.3%/13.3%, zero
-  choose() exceptions. **CHAMPION as of 2026-08-26** (champion.exe =
+  fix29 (p=0.42), 31-28 vs fix28 (p=0.79; pool runs 20260826-122101 and
+  20260826-133059); search-mix 14.3%/13.3%, zero choose() exceptions.
+  **CHAMPION as of 2026-08-26** (champion.exe =
   botFix30.exe, hash 5C3BDFD6372D). Its ladder validation wants a paired
   run vs fix29 — it is the largest behaviour change since fix15.
 
@@ -330,7 +330,7 @@ As of 2026-08-11:
    (superset of fix22, equal overall, mechanism-consistent conditional, no
    harm evidence); champion.exe = botFix23.exe as of 2026-08-16. NOTE:
    botFix23r.exe is a later rebuild, not part of this measurement.
-2. **IN FLIGHT: 2v1/1v2 solver extension (fix25)** — stochastic solver scope
+2. **RESOLVED 2026-08-18 (historical): 2v1/1v2 solver extension (fix25)** — stochastic solver scope
    widened to <=3 living mons + Protect-success enumeration (fixes a fix23
    solver gap: damage previously sailed through Protect in forced mode;
    mutation-tested). Gauntlet PASSED 2026-08-18: leg 1 vs fix23 33-27
@@ -392,7 +392,7 @@ As of 2026-08-11:
    data volume. Machine-sleep note: overnight runs need sleep disabled
    (3 of 5 v5 fragments were sleep/outage-caused; hung bots after wake
    need killing — nametaken ghosts clear in ~5-90 min).
-   **IN FLIGHT: fix28 = fix25 + MCTS root regret-matching** (commit
+   **RESOLVED 2026-08-25 (historical): fix28 = fix25 + MCTS root regret-matching** (commit
    f0928fe): the root's joint child table is now a real payoff matrix;
    RM+ solves it into an equilibrium mix per world, world-averaged
    (policies, not values), sampled with a 0.10 floor in place of the
