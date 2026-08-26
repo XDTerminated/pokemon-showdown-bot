@@ -16,6 +16,8 @@ config/config.json
 # OS
 Thumbs.db
 .DS_Store
+
+# Bot runtime: per-instance stop-loss flag (written to the bot's cwd)
 stop.grind
 
 # Offline A/B harness: local server clone, per-run logs, binary copies

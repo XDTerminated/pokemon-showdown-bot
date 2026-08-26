@@ -105,7 +105,7 @@ try {
         if ($server.HasExited) { throw "Server exited early; see $runDir\server-err.log" }
         if (Test-NetConnection 127.0.0.1 -Port $Port -InformationLevel Quiet -WarningAction SilentlyContinue) { $up = $true; break }
     }
-    if (-not $up) { throw "Server did not open port $Port within 120s." }
+    if (-not $up) { throw "Server did not open port $Port after 60 probes (2s sleep + probe time each, i.e. 2+ minutes)." }
     Write-Host "[ab] server is up."
 
     # --- bot B (acceptor) first, wait until logged in ------------------------
@@ -138,7 +138,13 @@ try {
         $outA = @(Get-Content (Join-Path $runDir "botA-out.log") -ErrorAction SilentlyContinue)
         $done = @($outA | Select-String -Pattern '^\[battle\] (WON|LOST|TIED) ').Count
         if ($done -ne $lastCount) { Write-Host "[ab] games finished: $done/$Games"; $lastCount = $done }
-        if ($procA.HasExited -and ($procB.HasExited -or $done -ge $Games)) { break }
+        # A drives the run (it challenges, exits after max_battles). Once it is
+        # gone nothing more can complete: stop here (B is stopped in finally)
+        # instead of spinning to the deadline when A crashes early.
+        if ($procA.HasExited) {
+            if ($done -lt $Games) { Write-Warning "[ab] bot A exited after $done/$Games games; see $runDir\botA-*.log" }
+            break
+        }
     }
     if (-not $procA.HasExited) { Write-Warning "[ab] timeout: A still running after $TimeoutMinutes min; tallying what completed." }
 }
@@ -148,7 +154,9 @@ finally {
     }
     if ($server -and -not $server.HasExited) {
         # /T: the server may fork worker processes; kill the tree we started.
-        taskkill /PID $server.Id /T /F 2>$null | Out-Null
+        # No stderr redirect: under $ErrorActionPreference = "Stop" PS 5.1
+        # turns a native command's stderr into a terminating error.
+        try { taskkill /PID $server.Id /T /F | Out-Null } catch {}
     }
 }
 

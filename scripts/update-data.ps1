@@ -28,11 +28,23 @@ foreach ($name in $files.Keys) {
 foreach ($name in $jsFiles.Keys) {
     $dest = Join-Path $dataDir $name
     Write-Host "Downloading + converting $name..."
-    $raw = (Invoke-WebRequest -Uri $jsFiles[$name] -UseBasicParsing).Content
+    # Download to a temp file and decode as UTF-8 explicitly: PS 5.1's
+    # .Content guesses the charset (mojibake on the non-ASCII item names).
+    $tmp = "$dest.js.tmp"
+    Invoke-WebRequest -Uri $jsFiles[$name] -OutFile $tmp -UseBasicParsing
+    $raw = [System.IO.File]::ReadAllText($tmp, [System.Text.Encoding]::UTF8)
+    Remove-Item $tmp -Force
     $start = $raw.IndexOf('{')
     if ($start -lt 0) { throw "No object literal found in $($jsFiles[$name])" }
     $body = $raw.Substring($start).TrimEnd().TrimEnd(';')
-    $json = [regex]::Replace($body, '([{,])([A-Za-z0-9_]+)\s*:', '$1"$2":')
+    # The source is one minified line, so keys cannot be anchored to line
+    # starts. Instead the pattern consumes every double-quoted string literal
+    # as an alternative and returns it untouched, so a ",word:" inside a desc
+    # string is never mistaken for a bare key.
+    $json = [regex]::Replace($body, '"(?:[^"\\]|\\.)*"|([{,])([A-Za-z0-9_]+)\s*:', {
+        param($m)
+        if ($m.Groups[1].Success) { $m.Groups[1].Value + '"' + $m.Groups[2].Value + '":' } else { $m.Value }
+    })
     $null = $json | ConvertFrom-Json  # validate before writing
     [System.IO.File]::WriteAllText($dest, $json, [System.Text.UTF8Encoding]::new($false))
     $kb = [Math]::Round((Get-Item $dest).Length / 1KB)
