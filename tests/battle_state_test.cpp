@@ -543,6 +543,274 @@ int main() {
         }
     }
 
+    // --- Audit round (2026-08): forme changes keep the level, reconnect
+    // reset, Illusion |replace|, Shed Tail, [from] item/ability harvesting,
+    // Trick originals, Court Change, -fail on their slot, -setboost, status
+    // tokens, forced switches, Ditto's ledger, Trick Room. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-5\n"
+            "|player|p1|OurBot|169|\n"
+            "|player|p2|Enemy|170|1200\n"
+            "|switch|p1a: Us|Pikachu, L93|100/100\n"
+            "|switch|p2a: Foe|Cramorant, L86|100/100\n";
+        auto feed = [&](const std::string& extra) {
+            battle::BattleState st;
+            for (const auto& msg : protocol::parseFrame(base + extra)) {
+                st.observe(msg, "ourbot");
+            }
+            return st;
+        };
+        battle::BattleState st;
+
+        // -formechange carries the BARE species: level must survive it.
+        st = feed("|-formechange|p2a: Foe|Cramorant-Gorging|\n");
+        CHECK(st.opponentTeam()[0].species == "Cramorant-Gorging");
+        CHECK(st.opponentTeam()[0].level() == 86);
+        CHECK(st.opponentTeam()[0].details == "Cramorant-Gorging, L86");
+        // detailschange carries full details and overwrites them.
+        st = feed("|detailschange|p2a: Foe|Cramorant-Gorging, L86, F\n");
+        CHECK(st.opponentTeam()[0].details == "Cramorant-Gorging, L86, F");
+        CHECK(st.opponentTeam()[0].level() == 86);
+
+        // reset(): replaying the log after a reset equals a single pass.
+        {
+            const std::string log =
+                "|move|p2a: Foe|Surf|p1a: Us\n|turn|2\n"
+                "|move|p2a: Foe|Surf|p1a: Us\n"
+                "|-sidestart|p1: OurBot|Spikes\n|turn|3\n";
+            battle::BattleState once = feed(log);
+            battle::BattleState twice;
+            for (int pass = 0; pass < 2; ++pass) {
+                if (pass == 1) twice.reset();
+                for (const auto& msg : protocol::parseFrame(base + log)) {
+                    twice.observe(msg, "ourbot");
+                }
+            }
+            CHECK(once.opponentTeam()[0].moveUses.size() == 1 && once.opponentTeam()[0].moveUses[0] == 2);
+            CHECK(twice.opponentTeam()[0].moveUses.size() == 1 && twice.opponentTeam()[0].moveUses[0] == 2);
+            CHECK(twice.oppActionLog().size() == once.oppActionLog().size());
+            CHECK(twice.ourConditions().spikes == 1);
+            CHECK(twice.turn() == 3 && twice.ourActiveTurnsOnField() == 2);
+            CHECK(twice.opponentTeam().size() == 1);
+        }
+
+        // Illusion: the "Skarmory" that Nasty Plotted and took our EQ was a
+        // Zoroark. Its boosts, moves and HP move to Zoroark; Skarmory goes
+        // back to never-seen; nothing about the switch bookkeeping fires.
+        st = feed(
+            "|switch|p2a: Skarmory|Skarmory, L80|100/100\n"
+            "|move|p2a: Skarmory|Nasty Plot|p2a: Skarmory\n"
+            "|-boost|p2a: Skarmory|spa|2\n"
+            "|move|p1a: Us|Earthquake|p2a: Skarmory\n"
+            "|-damage|p2a: Skarmory|40/100\n"
+            "|replace|p2a: Zoroark|Zoroark, L80\n"
+            "|-end|p2a: Zoroark|Illusion\n");
+        {
+            const auto* zoro = st.opponentActive();
+            CHECK(zoro != nullptr && zoro->species == "Zoroark");
+            CHECK(zoro && zoro->level() == 80);
+            CHECK(zoro && zoro->hpPercent() == 40);
+            CHECK(zoro && zoro->moves.size() == 1 && zoro->moves[0] == "nastyplot");
+            CHECK(zoro && zoro->moves.size() == 1 && zoro->moveUses[0] == 1);
+            CHECK(zoro && zoro->ability == "illusion");
+            CHECK(st.opponentBoosts().spa == 2);  // the disguise's boost stays
+            const auto& skarm = st.opponentTeam()[1];
+            CHECK(skarm.species == "Skarmory" && !skarm.active);
+            CHECK(skarm.moves.empty() && skarm.hpPercent() == 100);
+            CHECK(skarm.ability.empty());
+            CHECK(st.opponentTeam().size() == 3);  // Cramorant, Skarmory, Zoroark
+            // One logged switch (Skarmory's arrival), none for the replace.
+            int switches = 0;
+            for (const auto& a : st.oppActionLog()) switches += a.isSwitch;
+            CHECK(switches == 1);
+        }
+        // A Skarmory seen BEFORE the disguise keeps its own evidence.
+        st = feed(
+            "|switch|p2a: Skarmory|Skarmory, L80|100/100\n"
+            "|move|p2a: Skarmory|Roost|p2a: Skarmory\n"
+            "|switch|p2a: Foe|Cramorant, L86|100/100\n"
+            "|switch|p2a: Skarmory|Skarmory, L80|100/100\n"
+            "|move|p2a: Skarmory|Nasty Plot|p2a: Skarmory\n"
+            "|replace|p2a: Zoroark|Zoroark, L80\n");
+        {
+            const auto& skarm = st.opponentTeam()[1];
+            CHECK(skarm.moves.size() == 1 && skarm.moves[0] == "roost");
+            const auto* zoro = st.opponentActive();
+            CHECK(zoro && zoro->moves.size() == 1 && zoro->moves[0] == "nastyplot");
+        }
+
+        // Shed Tail: the arrival inherits the Substitute, on either side.
+        st = feed(
+            "|move|p2a: Foe|Shed Tail|p2a: Foe\n"
+            "|-start|p2a: Foe|Substitute|[from] move: Shed Tail\n"
+            "|switch|p2a: Other|Great Tusk, L77|100/100|[from] Shed Tail\n");
+        CHECK(st.opponentActive() && st.opponentActive()->substitute);
+        CHECK(!st.opponentTeam()[0].substitute);
+        st = feed(
+            "|move|p1a: Us|Shed Tail|p1a: Us\n"
+            "|-start|p1a: Us|Substitute|[from] move: Shed Tail\n"
+            "|switch|p1a: Us2|Blissey, L80|100/100|[from] Shed Tail\n");
+        CHECK(st.ourSubstitute());
+        // Mutation control: a plain switch drops the sub as before.
+        st = feed(
+            "|-start|p1a: Us|Substitute\n"
+            "|switch|p1a: Us2|Blissey, L80|100/100\n");
+        CHECK(!st.ourSubstitute());
+
+        // [from] item / ability harvesting, one shape per line type.
+        st = feed("|-heal|p2a: Foe|80/100|[from] item: Leftovers\n");
+        CHECK(st.opponentTeam()[0].item == "leftovers");
+        CHECK(st.opponentTeam()[0].originalItem == "leftovers");
+        st = feed("|-damage|p2a: Foe|90/100|[from] item: Life Orb\n");
+        CHECK(st.opponentTeam()[0].item == "lifeorb");
+        st = feed("|-status|p2a: Foe|tox|[from] item: Toxic Orb\n");
+        CHECK(st.opponentTeam()[0].item == "toxicorb" && st.opponentTeam()[0].status == "tox");
+        // Rocky Helmet / Rough Skin chip OUR mon and name the holder in [of].
+        st = feed("|-damage|p1a: Us|84/100|[from] item: Rocky Helmet|[of] p2a: Foe\n");
+        CHECK(st.opponentTeam()[0].item == "rockyhelmet");
+        st = feed("|-damage|p1a: Us|84/100|[from] ability: Rough Skin|[of] p2a: Foe\n");
+        CHECK(st.opponentTeam()[0].ability == "roughskin");
+        st = feed("|-status|p1a: Us|par|[from] ability: Static|[of] p2a: Foe\n");
+        CHECK(st.opponentTeam()[0].ability == "static");
+        // Drought on a -weather line (no ident of its own).
+        st = feed("|-weather|SunnyDay|[from] ability: Drought|[of] p2a: Foe\n");
+        CHECK(st.weather() == "SunnyDay" && st.opponentTeam()[0].ability == "drought");
+        st = feed("|-heal|p2a: Foe|100/100|[from] ability: Regenerator\n");
+        CHECK(st.opponentTeam()[0].ability == "regenerator");
+        st = feed("|-fail|p2a: Foe|unboost|[from] ability: Clear Body|[of] p2a: Foe\n");
+        CHECK(st.opponentTeam()[0].ability == "clearbody");
+        // OUR Clear Body refusing THEIR Growl must not land on them.
+        st = feed("|-fail|p1a: Us|unboost|[from] ability: Clear Body|[of] p1a: Us\n");
+        CHECK(st.opponentTeam()[0].ability.empty());
+        // Water Absorb: the [of] is the mon whose move was absorbed, the
+        // holder is the healed mon.
+        st = feed("|-heal|p2a: Foe|100/100|[from] ability: Water Absorb|[of] p1a: Us\n");
+        CHECK(st.opponentTeam()[0].ability == "waterabsorb");
+        st = feed("|-heal|p1a: Us|100/100|[from] ability: Water Absorb|[of] p2a: Foe\n");
+        CHECK(st.opponentTeam()[0].ability.empty());
+        // Trace: the [of] mon is the one traced FROM, not a holder; and the
+        // tracer's own ability is Trace.
+        st = feed("|-ability|p1a: Us|Drought|Trace|[from] ability: Trace|[of] p2a: Foe\n");
+        CHECK(st.opponentTeam()[0].ability.empty());
+        st = feed("|-ability|p2a: Foe|Static|Trace|[from] ability: Trace|[of] p1a: Us\n");
+        CHECK(st.opponentTeam()[0].ability == "trace");
+        // Bare |-activate| reveals.
+        st = feed("|-activate|p2a: Foe|ability: Supreme Overlord\n");
+        CHECK(st.opponentTeam()[0].ability == "supremeoverlord");
+        st = feed("|-activate|p2a: Foe|item: Custap Berry|[consumed]\n");
+        CHECK(st.opponentTeam()[0].item.empty() && st.opponentTeam()[0].lastItem == "custapberry");
+        // Frisk on OUR side names them as the holder.
+        st = feed("|-item|p1a: Us|Light Ball|[from] ability: Frisk|[of] p2a: Foe\n");
+        CHECK(st.opponentTeam()[0].ability == "frisk");
+
+        // Trick: `item` is what they hold now, `originalItem` what they
+        // were generated with (learned from the mirror line on OUR slot).
+        st = feed(
+            "|move|p2a: Foe|Trick|p1a: Us\n"
+            "|-activate|p2a: Foe|move: Trick|[of] p1a: Us\n"
+            "|-item|p1a: Us|Choice Scarf|[from] move: Trick\n"
+            "|-item|p2a: Foe|Light Ball|[from] move: Trick\n");
+        CHECK(st.opponentTeam()[0].item == "lightball");
+        CHECK(st.opponentTeam()[0].originalItem == "choicescarf");
+        CHECK(st.opponentTeam()[0].itemSwapped);
+        // A later reveal of the swapped-in item must not become the original.
+        st = feed(
+            "|-item|p2a: Foe|Light Ball|[from] move: Trick\n"
+            "|-enditem|p2a: Foe|Light Ball|[from] move: Knock Off|[of] p1a: Us\n");
+        CHECK(st.opponentTeam()[0].originalItem.empty());
+        CHECK(st.opponentTeam()[0].lastItem == "lightball");
+        // Knock Off before any Trick IS the original.
+        st = feed("|-enditem|p2a: Foe|Heavy-Duty Boots|[from] move: Knock Off|[of] p1a: Us\n");
+        CHECK(st.opponentTeam()[0].originalItem == "heavydutyboots");
+        CHECK(st.opponentTeam()[0].item.empty());
+
+        // Court Change swaps every side condition.
+        st = feed(
+            "|-sidestart|p1: OurBot|move: Stealth Rock\n"
+            "|-sidestart|p1: OurBot|Spikes\n"
+            "|-sidestart|p2: Enemy|Reflect\n"
+            "|-swapsideconditions\n");
+        CHECK(!st.ourConditions().stealthRock && st.ourConditions().spikes == 0);
+        CHECK(st.ourConditions().reflect);
+        CHECK(st.opponentConditions().stealthRock && st.opponentConditions().spikes == 1);
+        CHECK(!st.opponentConditions().reflect);
+
+        // -fail on THEIR slot right after our click is our click's verdict
+        // (re-applied status, Taunt into a Taunted mon); their own move
+        // failing on their own slot is not.
+        st = feed("|move|p1a: Us|Thunder Wave|p2a: Foe\n|-fail|p2a: Foe|par\n");
+        CHECK(st.ourLastMoveFailed() && !st.ourLastMoveImmune());
+        CHECK(st.ourLastMoveFailTarget() == "Cramorant");
+        st = feed("|move|p2a: Foe|Substitute|p2a: Foe\n|-fail|p2a: Foe|move: Substitute\n");
+        CHECK(!st.ourLastMoveFailed());
+        st = feed(
+            "|move|p1a: Us|Thunder Wave|p2a: Foe\n|-status|p2a: Foe|par\n"
+            "|move|p2a: Foe|Substitute|p2a: Foe\n|-fail|p2a: Foe|move: Substitute\n");
+        CHECK(!st.ourLastMoveFailed());
+
+        // -setboost is an absolute stage (Belly Drum +6, a negative target,
+        // and clamping).
+        st = feed("|-boost|p2a: Foe|atk|2\n|-setboost|p2a: Foe|atk|6\n");
+        CHECK(st.opponentBoosts().atk == 6);
+        st = feed("|-boost|p2a: Foe|atk|2\n|-setboost|p2a: Foe|atk|-2\n");
+        CHECK(st.opponentBoosts().atk == -2);
+        st = feed("|-setboost|p2a: Foe|spe|9\n");
+        CHECK(st.opponentBoosts().spe == 6);
+        st = feed("|-setboost|p1a: Us|def|-8\n");
+        CHECK(st.ourBoosts().def == -6);
+
+        // The status token on a switch / HP line is a status read.
+        st = feed("|switch|p2a: Other|Great Tusk, L77|45/100 par\n");
+        CHECK(st.opponentActive()->status == "par" && st.opponentActive()->hpPercent() == 45);
+        st = feed("|-damage|p2a: Foe|60/100 brn\n");
+        CHECK(st.opponentTeam()[0].status == "brn");
+        st = feed("|-status|p2a: Foe|brn\n|-heal|p2a: Foe|70/100\n");
+        CHECK(st.opponentTeam()[0].status.empty());  // condition says healthy
+
+        // Eject Button: the switch it forces is `called`, not a pivot read.
+        st = feed(
+            "|move|p1a: Us|Surf|p2a: Foe\n|-damage|p2a: Foe|60/100\n"
+            "|-enditem|p2a: Foe|Eject Button\n"
+            "|switch|p2a: Other|Great Tusk, L77|100/100\n");
+        CHECK(st.oppActionLog().back().isSwitch && st.oppActionLog().back().called);
+        CHECK(st.opponentTeam()[0].lastItem == "ejectbutton");
+        // Mutation control: an ordinary switch is a decision.
+        st = feed(
+            "|move|p1a: Us|Surf|p2a: Foe\n|-damage|p2a: Foe|60/100\n|turn|2\n"
+            "|switch|p2a: Other|Great Tusk, L77|100/100\n");
+        CHECK(st.oppActionLog().back().isSwitch && !st.oppActionLog().back().called);
+        // ...and the flag does not leak across a |turn| or a |move|.
+        st = feed(
+            "|-enditem|p2a: Foe|Eject Pack\n|turn|2\n"
+            "|switch|p2a: Other|Great Tusk, L77|100/100\n");
+        CHECK(!st.oppActionLog().back().called);
+        // A sim that tags the switch line itself names the OUTGOING mon.
+        st = feed(
+            "|switch|p2a: Other|Great Tusk, L77|100/100|[from] ability: Emergency Exit\n");
+        CHECK(st.oppActionLog().back().called);
+        CHECK(st.opponentTeam()[0].ability == "emergencyexit");
+        CHECK(st.opponentTeam()[1].ability.empty());
+
+        // A transformed Ditto clicks OUR moves: they stay out of its ledger.
+        st = feed(
+            "|switch|p2a: Blob|Ditto, L86|100/100\n"
+            "|-transform|p2a: Blob|p1a: Us|[from] ability: Imposter\n"
+            "|move|p2a: Blob|Volt Switch|p1a: Us\n");
+        CHECK(st.opponentTeam()[1].moves.empty());
+        CHECK(st.opponentTeam()[1].lastMove == "voltswitch");  // choice-lock tracking still works
+        CHECK(st.opponentTeam()[1].ability == "imposter");
+        CHECK(st.oppActionLog().back().moveId == "voltswitch");  // still their decision
+
+        // Trick Room.
+        st = feed("|-fieldstart|move: Trick Room|[of] p2a: Foe\n");
+        CHECK(st.trickRoom());
+        st = feed("|-fieldstart|move: Trick Room|[of] p2a: Foe\n|-fieldend|move: Trick Room\n");
+        CHECK(!st.trickRoom());
+        st = feed("|-fieldstart|move: Psychic Terrain\n");
+        CHECK(!st.trickRoom() && st.terrain() == "psychicterrain");
+    }
+
     if (failures == 0) {
         std::printf("OK: all battle-state checks passed\n");
         return 0;

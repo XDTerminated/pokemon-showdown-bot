@@ -55,6 +55,8 @@ std::optional<Request> Request::parse(const std::string& json) {
             slot.ability = p.value("ability", p.value("baseAbility", ""));
             slot.teraType = p.value("teraType", "");
             slot.terastallized = !p.value("terastallized", std::string()).empty();
+            slot.reviving = p.value("reviving", false);
+            if (slot.reviving) req.reviving = true;
             if (p.contains("stats")) {
                 const auto& st = p["stats"];
                 slot.stats = {st.value("atk", 0), st.value("def", 0), st.value("spa", 0),

@@ -10,8 +10,9 @@ namespace bot::leafeval {
 // features, the last of which is search::evaluate(s) itself — it CORRECTS the
 // hand-crafted eval (held-out residual sd 60 pts vs the raw eval's 93), it does
 // not replace it. Feature construction here must stay in exact lockstep with
-// scratchpad/s38_distill.py; the parity test in agent_test pins the net forward
-// pass to reference vectors exported alongside the weights.
+// tools/ml/distill_leaf.py (weights exported by tools/ml/export_leaf_net.py);
+// the parity test in agent_test pins the net forward pass to reference vectors
+// exported alongside the weights.
 //
 // This is a fix10-class change (learned recalibration at MCTS leaves): it ships
 // config-gated (leaf_net, default OFF) and only after clean pool legs.

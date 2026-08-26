@@ -17,7 +17,7 @@ static_assert(kFeatureCount == pn::kFeatures, "feature count out of sync");
 
 namespace {
 
-// Feature indices, matching bot/policy_net.h's exported order exactly
+// Feature indices, matching bot/eval/policy_net.h's exported order exactly
 // (im2_build.py FEATS + im2_train.py PRIOR_FEATS).
 enum Feat {
     kIsMove, kIsSwitch,

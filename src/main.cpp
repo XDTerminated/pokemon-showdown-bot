@@ -53,9 +53,10 @@ int main(int argc, char** argv) {
 
     ix::initNetSystem();  // WSAStartup on Windows
 
-    net::ShowdownClient client(cfg.server_url, cfg.insecure_tls);
-
-    battle::BattleManager battles(client, cfg, dex);
+    // Everything the socket-thread handler captures is declared BEFORE the
+    // client (and the manager): locals are destroyed in reverse order, and
+    // the socket thread only stops in the client's destructor, so anything
+    // declared after it would be dead while the handler could still run.
 
     // The server re-sends |updateuser| on idle-status changes, renames, etc.,
     // so post-login actions must only run once per login handshake.
@@ -75,6 +76,27 @@ int main(int argc, char** argv) {
                    std::chrono::steady_clock::now().time_since_epoch())
             .count();
     };
+    // Assertion fetch failed (login server down, network blip): pace another
+    // attempt with the same backoff as a |nametaken|. Returns false when the
+    // budget is spent. Caller must NOT hold retryMutex.
+    const auto scheduleLoginRetry = [&](const char* why) -> bool {
+        std::lock_guard<std::mutex> lock(retryMutex);
+        const int delay = retry.nextDelaySeconds();
+        if (delay < 0) {
+            std::cerr << "[login] " << why << "; giving up after " << retry.attempts
+                      << " retries.\n";
+            return false;
+        }
+        std::cout << "[login] " << why << "; retrying in " << delay << "s (attempt "
+                  << retry.attempts << "/" << retry.maxAttempts << ")\n";
+        retryAtMs = nowMs() + 1000LL * delay;
+        return true;
+    };
+
+    net::ShowdownClient client(cfg.server_url, cfg.insecure_tls);
+
+    battle::BattleManager battles(client, cfg, dex);
+
     const auto sendTrn = [&](const std::string& challstr) -> bool {
         if (cfg.local) {
             // Local server started with --no-security: names are trusted
@@ -114,8 +136,13 @@ int main(int argc, char** argv) {
             }
             retryAtMs = -1;  // a fresh handshake supersedes any pending retry
             if (!sendTrn(challstr)) {
-                std::cerr << "[login] Could not obtain a login assertion; giving up.\n";
-                g_running = false;
+                // On a RECONNECT challstr this used to set g_running=false —
+                // with live battles that forfeited all of them over one
+                // failed HTTP round trip. Schedule a retry instead; only an
+                // exhausted budget gives up.
+                if (!scheduleLoginRetry("Could not obtain a login assertion")) {
+                    g_running = false;
+                }
             }
         } else if (msg.type == "updateuser") {
             // |updateuser|USER|NAMED|AVATAR|SETTINGS — NAMED is "1" once we're logged in.
@@ -169,14 +196,9 @@ int main(int argc, char** argv) {
             std::cout << "[login] Retrying /trn as " << cfg.username << "...\n";
             if (!sendTrn(challstr)) {
                 // Assertion fetch failed (network blip): treat as another
-                // rejection so the backoff keeps pacing us.
-                const int delay = retry.nextDelaySeconds();
-                if (delay < 0) {
-                    std::cerr << "[login] Giving up after " << retry.attempts << " retries.\n";
-                    break;
-                }
-                std::cout << "[login] Assertion fetch failed; retrying in " << delay << "s\n";
-                retryAtMs = nowMs() + 1000LL * delay;
+                // rejection so the backoff keeps pacing us. The retry state
+                // is shared with the socket-thread handler: take its lock.
+                if (!scheduleLoginRetry("Assertion fetch failed")) break;
             }
         }
         // Graceful stop: once stop.grind exists and all battles have finished,

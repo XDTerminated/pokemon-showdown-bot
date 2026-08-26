@@ -1,8 +1,12 @@
 #include "battle/battle_manager.h"
 
 #include <algorithm>
+#include <chrono>
+#include <exception>
 #include <fstream>
 #include <iostream>
+#include <string>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -106,6 +110,7 @@ void BattleManager::onLoggedIn() {
         std::cout << "[battle] Challenging " << challengeUser_ << " to " << format_ << "\n";
         client_.sendGlobal("/challenge " + challengeUser_ + ", " + format_);
         pendingChallenge_ = true;
+        pendingChallengeAt_ = std::chrono::steady_clock::now();
     } else if (ladder_) {
         std::cout << "[battle] Searching for a " << format_ << " battle...\n";
         client_.sendGlobal("/search " + format_);
@@ -118,6 +123,15 @@ void BattleManager::onLoggedIn() {
 
 void BattleManager::handleMessage(const protocol::Message& msg) {
     std::lock_guard<std::mutex> lock(mutex_);
+    try {
+        handleMessageLocked(msg);
+    } catch (const std::exception& e) {
+        std::cerr << "[battle] handleMessage threw (" << e.what() << "); dropping: " << msg.raw
+                  << "\n";
+    }
+}
+
+void BattleManager::handleMessageLocked(const protocol::Message& msg) {
     if (msg.room.rfind("battle-", 0) == 0) {
         handleBattleMessage(msg);
     } else if (msg.type == "updatesearch") {
@@ -127,39 +141,61 @@ void BattleManager::handleMessage(const protocol::Message& msg) {
         const std::string json = protocol::joinArgs(msg.args);
         const bool searching = json.find("\"searching\":[]") == std::string::npos &&
                                json.find("\"searching\": []") == std::string::npos;
-        if (pendingSearch_ && !searching) {
+        // An empty-searching update that lands within 2s of our /search is
+        // the server describing the state BEFORE our search reached it (the
+        // login-time and game-end updates): acting on it re-issued the
+        // search and drew an "already searching" popup.
+        const bool staleEmpty =
+            !searching &&
+            std::chrono::steady_clock::now() - lastSearchSent_ < std::chrono::seconds(2);
+        if (pendingSearch_ && !searching && !staleEmpty) {
             pendingSearch_ = false;
             queueNext();
         }
     } else if (msg.type == "popup" ||
                (msg.type == "pm" && msg.args.size() > 2 &&
                 msg.args[2].rfind("/error", 0) == 0)) {
-        // Server-side rejections (per-IP battle rate limit above all) arrive
-        // as popups/error-PMs and send NO updatesearch — the guard above never
-        // fires and pendingSearch_ strands true forever. Arm the backoff
-        // retry; if an updatesearch DOES clear the flag first, the retry
-        // no-ops. 65s keeps attempts ~3 per 3-minute quota window.
-        // "already searching" is the one popup that PROVES the search is
-        // alive — arming on it would turn a harmless duplicate /search into a
-        // 65s-period spam loop.
+        // The per-IP battle rate limit ("...limited to 12 battles every 3
+        // minutes") rejects a /search with a popup and NO updatesearch — the
+        // guard above never fires and pendingSearch_ strands true forever.
+        // Arm the backoff retry on THAT text only; if an updatesearch DOES
+        // clear the flag first, the retry no-ops. 65s keeps attempts ~3 per
+        // 3-minute quota window. Any other popup (a /challenge to an offline
+        // user, "already searching", a chat notice) is not a dropped search:
+        // arming on all of them turned a harmless duplicate /search into a
+        // 65s-period spam loop, and the 3-minute staleness net in queueNext
+        // still catches a search dropped with no popup at all.
         const std::string text = protocol::joinArgs(msg.args);
-        if (pendingSearch_ && ladder_ &&
-            text.find("already searching") == std::string::npos) {
+        const bool rateLimited = text.find("limited to") != std::string::npos ||
+                                 text.find("battles every") != std::string::npos;
+        if (pendingSearch_ && ladder_ && rateLimited) {
             searchRetryAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(65);
             searchRetryArmed_ = true;
             retryCv_.notify_all();
+        }
+        // A popup while our /challenge is outstanding is almost always its
+        // rejection (user offline, wrong format, rate limit) — the local
+        // server sends no updatechallenges for it. Make sure the 45s expiry
+        // in tick() is armed so the refill loop cannot strand.
+        if (pendingChallenge_ && pendingChallengeAt_ == std::chrono::steady_clock::time_point{}) {
+            pendingChallengeAt_ = std::chrono::steady_clock::now();
         }
     } else if (msg.type == "raw" &&
                msg.raw.find("message-throttle-notice") != std::string::npos) {
         // The throttle notice arrives with an EMPTY room, so it must be
         // handled here — an in-room check never fires. It's the only trace of
-        // a silently-dropped message; any outstanding choice was likely the
-        // victim, so resend every pending one.
+        // a silently-dropped message. The victim is whatever we sent just
+        // before it: resend the choices sent in the last 1.5s, not every
+        // room's outstanding choice — a choice the server accepted 20s ago
+        // (opponent still thinking) draws a "too late" rejection when resent,
+        // and those cascaded into defaults that replaced searched moves.
+        const auto now = std::chrono::steady_clock::now();
         for (auto& [room, st] : battles_) {
             if (st.over || st.pendingChoice.empty()) continue;
+            if (now - st.pendingChoiceSent > std::chrono::milliseconds(1500)) continue;
             std::cerr << "[battle] " << room
                       << ": server throttle dropped a message; resending choice\n";
-            st.pendingChoiceSent = std::chrono::steady_clock::now();
+            st.pendingChoiceSent = now;
             client_.sendRoom(room, st.pendingChoice);
         }
     } else if (msg.type == "updatechallenges") {
@@ -218,6 +254,21 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
     }
 
     state.lastRoomMsg = std::chrono::steady_clock::now();  // watchdog: room is alive
+    if (msg.type == "init" && state.started) {
+        // Re-join after a reconnect: the server replays the whole battle log
+        // after this second |init|. Observing it on top of the live state
+        // doubled every counter (PP clicks, spikes layers, action log, turn
+        // counters), so start from nothing — the replay rebuilds it. Same for
+        // the turn-order scratch; the fresh |request| that follows the log
+        // supplies ourEffSpeed again.
+        std::cout << "[battle] Re-joined " << msg.room << "; replaying the log from scratch\n";
+        state.state.reset();
+        state.ourEffSpeed = 0;
+        state.movesThisTurn = 0;
+        state.firstMoverWasOpp = false;
+        state.firstMoveId.clear();
+        state.turnTainted = false;
+    }
     state.state.observe(msg, userId_);
     observeTurnOrder(state, msg);
 
@@ -228,6 +279,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
             pendingAccept_ = false;
             pendingSearch_ = false;     // the ladder search was consumed by this game
             pendingChallenge_ = false;  // ...or the outgoing challenge was
+            pendingChallengeAt_ = {};
             queueNext();                // top back up to the concurrency target
         }
         std::cout << "[battle] Started: " << msg.room << "\n";
@@ -239,7 +291,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
         state.pendingChoice.clear();
         state.pendingChoiceRqid = -1;
         const std::string json = protocol::joinArgs(msg.args);
-        if (!json.empty()) handleRequest(msg.room, json);
+        if (!json.empty()) handleRequest(state, msg.room, json);
     } else if (msg.type == "error") {
         // |error| is the generic command-failure channel. Only fall back to
         // "default" for genuine choice rejections — a default sent after an
@@ -259,8 +311,22 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
             state.pendingChoice.clear();
             state.pendingChoiceRqid = -1;
         } else {
-            const bool choiceError = err.rfind("[Invalid choice]", 0) == 0 ||
-                                     err.rfind("[Unavailable choice]", 0) == 0;
+            // "[Unavailable choice]" is the server saying our request was
+            // stale and it has RE-SENT it: sim/side.ts emitChoiceError emits
+            // that prefix exactly when updateRequestForPokemon changed the
+            // request, and then calls emitRequest(activeRequest, true) — a
+            // fresh |request| (same rqid, update:true) follows the error. The
+            // blind "/choose default" here raced that request: whichever the
+            // server processed first stood, and default won often enough to
+            // replace searched moves. Let the re-sent request drive a new
+            // choose(); only a plain "[Invalid choice]" (nothing re-sent)
+            // needs the default fallback.
+            const bool unavailable = err.rfind("[Unavailable choice]", 0) == 0;
+            if (unavailable) {
+                state.pendingChoice.clear();  // the re-sent request supersedes it
+                state.pendingChoiceRqid = -1;
+            }
+            const bool choiceError = err.rfind("[Invalid choice]", 0) == 0;
             if (choiceError && state.rqid > 0 && state.defaultedRqid != state.rqid) {
                 state.defaultedRqid = state.rqid;
                 state.pendingChoice = "/choose default|" + std::to_string(state.rqid);
@@ -284,7 +350,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
         return;
     } else if (msg.type == "win") {
         const bool won = !msg.args.empty() && net::toUserId(msg.args[0]) == userId_;
-        if (won) ++wins_;
+        if (won) wins_.fetch_add(1);
         battleFinished(msg.room, won ? "WON" : "LOST");
     } else if (msg.type == "tie") {
         battleFinished(msg.room, "TIED");
@@ -319,6 +385,17 @@ void BattleManager::tick() {
     if (pendingAccept_ && now - pendingAcceptAt_ > std::chrono::seconds(30)) {
         std::cerr << "[battle] Accepted challenge never opened a room; re-enabling accepts\n";
         pendingAccept_ = false;
+    }
+    // The mirror for our OUTGOING challenge: no |init|, no updatechallenges,
+    // no rejection pm within 45s means the server swallowed it (target
+    // offline, a popup we could not attribute). Expire it and re-challenge
+    // through the usual delayed path.
+    if (pendingChallenge_ && pendingChallengeAt_ != std::chrono::steady_clock::time_point{} &&
+        now - pendingChallengeAt_ > std::chrono::seconds(45)) {
+        std::cerr << "[battle] Outgoing challenge unanswered for 45s; re-challenging\n";
+        pendingChallenge_ = false;
+        pendingChallengeAt_ = {};
+        challengeRetryAt_ = now + std::chrono::seconds(3);
     }
     for (auto& [room, state] : battles_) {
         if (state.over || state.pendingChoice.empty()) continue;
@@ -374,6 +451,7 @@ void BattleManager::observeTurnOrder(ActiveBattle& state, const protocol::Messag
     if (!first || !second || first->priority != second->priority) return;
 
     // Conditions that legitimately explain them moving first: skip the read.
+    if (state.state.trickRoom()) return;  // order is inverted: the slower mon goes first
     if (!state.state.weather().empty()) return;
     if (state.state.opponentBoosts().spe != 0 || opp->status == "par") return;
     if (state.state.opponentConditions().tailwind || state.state.ourConditions().tailwind) {
@@ -407,11 +485,11 @@ void BattleManager::observeTurnOrder(ActiveBattle& state, const protocol::Messag
     }
 }
 
-void BattleManager::handleRequest(const std::string& room, const std::string& json) {
+void BattleManager::handleRequest(ActiveBattle& state, const std::string& room,
+                                  const std::string& json) {
     auto parsed = Request::parse(json);
     if (!parsed) return;
 
-    auto& state = battles_[room];
     state.rqid = parsed->rqid;
 
     // Record our active's effective speed for the turn-order Scarf inference.
@@ -482,24 +560,48 @@ void BattleManager::workerLoop() {
         std::shared_ptr<bot::SmartAgent> agent = agentFor(room);
 
         lock.unlock();
-        const std::string choice = agent->choose(req, snapshot);  // seconds of search
+        // The search must not take the process down: an exception out of
+        // choose() (a dex lookup on an unexpected forme, a bad_alloc under
+        // 8 worlds) is logged and the server's "default" choice sent instead
+        // — one blind turn beats forfeiting every live battle.
+        std::string choice;
+        try {
+            choice = agent->choose(req, snapshot);  // seconds of search
+        } catch (const std::exception& e) {
+            std::cerr << "[battle] " << room << ": choose() threw: " << e.what()
+                      << "; choosing default\n";
+            choice = "default";
+        } catch (...) {
+            std::cerr << "[battle] " << room << ": choose() threw a non-std exception; "
+                      << "choosing default\n";
+            choice = "default";
+        }
+        // Snapshot the agent's per-decision readouts NOW, while this worker
+        // still holds the room's `choosing` claim: once it is released below
+        // another worker may start the next choose() on this same agent.
+        const std::string reason = agent->lastDecision();
+        const double searchValue = agent->lastSearchValue();
+        const double searchDelta = agent->lastSearchDelta();
+        const bool teraProposed = agent->lastTeraProposed();
+        const std::string teraClause = agent->lastTeraClause();
+        const double threatTypical = agent->lastThreatTypical();
+        const double threatMax = agent->lastThreatMax();
+        const double pwin = agent->lastPWin();
         lock.lock();
 
         auto after = battles_.find(room);
         if (after == battles_.end()) continue;  // room vanished mid-search
         ActiveBattle& st = after->second;
         // Send only if this request is still the live one: a newer |request|
-        // supersedes ours, and a finished battle needs no choice at all.
+        // supersedes ours, and a finished battle needs no choice at all. The
+        // rqid check and the send stay under the lock; the decision log and
+        // the console line do not need it and are done after — the log's
+        // JSON build plus a flushed file write sat under mutex_ on every
+        // decision, stalling the websocket thread for every other room.
+        bool sent = false;
         if (!st.over && st.rqid == req.rqid && !choice.empty()) {
-            std::cout << "[decide] " << room << ": " << choice << " ("
-                      << agent->lastDecision() << ")\n";
-            // Bank the decision for future ML: one JSONL line per choose().
-            decisionLog_.logDecision(room, req, snapshot, choice,
-                                     agent->lastDecision(), agent->lastSearchValue(),
-                                     agent->lastSearchDelta(), agent->lastTeraProposed(),
-                                     agent->lastTeraClause(), agent->lastThreatTypical(),
-                                     agent->lastThreatMax(), agent->lastPWin());
             sendChoiceLocked(st, room, choice, req.rqid);
+            sent = true;
         }
         if (st.queuedRequest && !st.over) {
             // A newer request arrived while we searched: keep the room claimed
@@ -509,12 +611,21 @@ void BattleManager::workerLoop() {
         } else {
             st.choosing = false;
         }
+        if (sent) {
+            lock.unlock();
+            std::cout << "[decide] " << room << ": " << choice << " (" << reason << ")\n";
+            // Bank the decision for future ML: one JSONL line per choose().
+            decisionLog_.logDecision(room, req, snapshot, choice, reason, searchValue,
+                                     searchDelta, teraProposed, teraClause, threatTypical,
+                                     threatMax, pwin);
+            lock.lock();
+        }
     }
 }
 
 void BattleManager::handleChallenges(const std::string& json) {
     auto j = nlohmann::json::parse(json, nullptr, /*allow_exceptions=*/false);
-    if (j.is_discarded()) return;
+    if (j.is_discarded() || !j.is_object()) return;
 
     // Outgoing-challenge sync (challenge_user mode), the analogue of the
     // updatesearch handling: a rejected/cancelled challenge reports
@@ -528,7 +639,7 @@ void BattleManager::handleChallenges(const std::string& json) {
         challengeRetryAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     }
 
-    if (!j.contains("challengesFrom")) return;
+    if (!j.contains("challengesFrom") || !j["challengesFrom"].is_object()) return;
 
     // Only accept-only mode takes incoming challenges, up to the concurrency
     // target — beyond that a random challenger would drag us over the budget
@@ -559,7 +670,7 @@ void BattleManager::battleFinished(const std::string& room, const std::string& r
     if (state.started) live_.fetch_sub(1);
 
     const int played = finished_.fetch_add(1) + 1;
-    std::cout << "[battle] " << result << " " << room << " (" << wins_ << "/" << played
+    std::cout << "[battle] " << result << " " << room << " (" << wins_.load() << "/" << played
               << " won, target " << maxBattles_ << ")\n";
     if (agentName_ != "random" && agentName_ != "effective") {
         decisionLog_.logResult(room, result == "WON"   ? "W"
@@ -592,6 +703,7 @@ void BattleManager::queueNext() {
                   << live_.load() << " live)\n";
         client_.sendGlobal("/challenge " + challengeUser_ + ", " + format_);
         pendingChallenge_ = true;
+        pendingChallengeAt_ = std::chrono::steady_clock::now();
     } else if (ladder_) {
         // Keep `concurrent_` games in flight. Showdown allows only one
         // outstanding ladder search, so wait until |init| consumes it.

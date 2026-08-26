@@ -8,7 +8,7 @@
 namespace bot::policy {
 
 // Imitation-model prior over the OPPONENT's candidate actions: the exported
-// im2 policy net (bot/policy_net.h) scored from THEIR perspective (them =
+// im2 policy net (bot/eval/policy_net.h) scored from THEIR perspective (them =
 // acting side, us = their opponent), softmaxed over the action set, then
 // blended with uniform (0.35/0.65 model/uniform; 0.5/0.5 once >= 15 of
 // their decisions are logged) — the model must never zero-out an action, a

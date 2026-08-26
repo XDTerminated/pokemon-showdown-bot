@@ -1,6 +1,7 @@
 #include "bot/eval/leaf_eval.h"
 
 #include <algorithm>
+#include <cassert>
 #include <string>
 #include <vector>
 
@@ -15,7 +16,7 @@ using search::SimSide;
 using search::SimState;
 
 // Positive/negative stage sums over the five battle stats, /6 — matches
-// boosts_pm in s38_distill.py.
+// boosts_pm in tools/ml/distill_leaf.py.
 void boostsPm(const battle::Boosts& b, double* up, double* dn) {
     int u = 0, d = 0;
     for (int v : {b.atk, b.def, b.spa, b.spd, b.spe}) {
@@ -110,6 +111,8 @@ void buildFeatures(const SimState& s, const data::Dex& dex, double* f) {
     const double ev = std::clamp(search::evaluate(s, dex), -600.0, 600.0);
     f[k++] = ev / 200.0;
     static_assert(leafnet::kFeatures == 42, "feature count drifted from training");
+    assert(k == leafnet::kFeatures && "leaf feature fill drifted from the exported net");
+    (void)k;
 }
 
 double leafNetValue(const SimState& s, const data::Dex& dex) {

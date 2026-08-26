@@ -54,7 +54,9 @@ static void testLoginRetry() {
     CHECK(!net::LoginRetry::isPermanentRejection("You are already logged in as X."));
     CHECK(net::LoginRetry::isPermanentRejection("The name \"X\" is registered."));
     CHECK(net::LoginRetry::isPermanentRejection("You are BANNED from this server."));
-    CHECK(net::LoginRetry::isPermanentRejection("Your name is locked."));
+    // A namelock expires on its own: retrying with backoff is the right call.
+    CHECK(!net::LoginRetry::isPermanentRejection("Your name is locked."));
+    CHECK(!net::LoginRetry::isPermanentRejection("You are namelocked."));
 }
 
 int main() {

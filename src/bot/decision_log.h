@@ -10,9 +10,10 @@
 namespace bot {
 
 // Appends one JSON line per decision to a .jsonl file — training data for a
-// learned eval calibration. Cheap by design: a single shared ofstream behind
-// a mutex, no per-line flush (results flush once per battle so a crash keeps
-// the labels).
+// learned eval calibration. A single shared ofstream behind a mutex, flushed
+// after EVERY line: a crash (or a kill after a stop.grind) must never leave a
+// torn trailing line for the audit tooling to choke on, and per-decision
+// writes are ~1 per 6s per battle -- the flush cost is irrelevant.
 class DecisionLog {
 public:
     // Opens (append) lazily on first write. Default path is the working
