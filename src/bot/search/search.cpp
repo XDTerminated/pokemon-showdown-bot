@@ -342,8 +342,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
         if (moveId == "rest" && target.c.hpPercent > 50) {
             if (target.setupThreat) return true;
             for (const auto& mid : target.moves) {
-                const data::MoveData* tm = dex.move(mid);
-                if (tm && tm->selfBoostSum > 0) return true;
+                if (isSetupMoveId(mid)) return true;
             }
         }
         return false;
@@ -833,15 +832,12 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         if (own.fainted() || enemy.fainted()) return 0.0;
         bool enemySetsUp = enemy.setupThreat;
         for (const auto& mid : enemy.moves) {
-            const data::MoveData* md = dex.move(mid);
-            if (md && md->selfBoostSum > 0) enemySetsUp = true;
+            if (isSetupMoveId(mid)) enemySetsUp = true;
         }
         if (!enemySetsUp) return 0.0;
         bool hasAnswer = false;
         for (const auto& mid : own.moves) {
-            if (mid == "taunt" || mid == "encore" || mid == "haze" ||
-                mid == "clearsmog" || mid == "whirlwind" || mid == "roar" ||
-                mid == "dragontail" || mid == "circlethrow") {
+            if (isDenialMoveId(mid)) {
                 hasAnswer = true;
                 break;
             }

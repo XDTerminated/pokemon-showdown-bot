@@ -22,7 +22,8 @@ namespace bot {
 //     hazOur / hazOpp = 2*SR + spikes + tspikes + web on each side
 //
 // Coefficients are the exact fitted values; do not round or re-derive them
-// here — refit via ml/calibrate.py and update both files together.
+// here — refit via tools/ml/calibrate_winprob.py --decisions <file> and
+// update both files together.
 
 namespace winprob {
 inline constexpr double kVClip = 400.0;

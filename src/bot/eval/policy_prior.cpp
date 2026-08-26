@@ -208,17 +208,20 @@ std::vector<double> opponentActionPriors(const SimState& s,
     // streak cannot compound into a near-deterministic prediction — the
     // uniform blend below still floors every action regardless.
     swMult = std::clamp(swMult * stayStreakMultiplier(s.themStayStreak), 0.2, 3.0);
-    const double setupMult =
-        tendencyMultiplier(prof.setupRate, kPopSetupRate, prof.decisions);
+    // Setup / status rates are rates over MOVE decisions: their evidence is
+    // the move count, not the switch-inclusive decision count (a profile
+    // built without it — older fixtures — falls back to the decision count).
+    const int moveEvidence = prof.moveDecisions > 0 ? prof.moveDecisions : prof.decisions;
+    const double setupMult = tendencyMultiplier(prof.setupRate, kPopSetupRate, moveEvidence);
     const double statusMult =
-        tendencyMultiplier(prof.statusRate, kPopStatusRate, prof.decisions);
+        tendencyMultiplier(prof.statusRate, kPopStatusRate, moveEvidence);
     double zr = 0.0;
     for (size_t i = 0; i < n; ++i) {
         const Action& a = theirActions[i];
         if (a.kind == Action::Switch) {
             p[i] *= swMult;
         } else if (const data::MoveData* md = dex.move(a.moveId)) {
-            if (md->selfBoostSum > 0) {  // setup only — never double-counted
+            if (search::isSetupMoveId(a.moveId)) {  // setup only — never double-counted
                 p[i] *= setupMult;
             } else if (md->category == data::MoveCategory::Status) {
                 p[i] *= statusMult;

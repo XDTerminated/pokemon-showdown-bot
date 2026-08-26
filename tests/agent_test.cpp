@@ -1517,15 +1517,15 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 5; ++i) {
             CHECK(agent.choose(req, makeState(base + fail1 + fail2)) == "move 2");
         }
-        // New target: the per-target key starts clean, the row is usable again.
+        // New target: the per-target key starts clean, the row is usable
+        // again — it stands in the root sim's move list (the two rows tie in
+        // value, so the pick itself is a coin flip; the claim is the row).
         const battle::BattleState fresh = makeState(
             base + fail1 + fail2 +
             "|switch|p2a: Other|Hydreigon, L79|100/100\n|turn|4\n");
-        bool pickedSucker = false;
-        for (int i = 0; i < 5; ++i) {
-            pickedSucker = pickedSucker || agent.choose(req, fresh) == "move 1";
-        }
-        CHECK(pickedSucker);
+        agent.choose(req, fresh);
+        const auto& active = agent.lastRootSim().us.mons[agent.lastRootSim().us.active];
+        CHECK(contains(active.moves, "suckerpunch"));
     }
 
     // --- Empty fail-target capture: their active fainted mid-turn before our
@@ -1887,6 +1887,318 @@ int main(int argc, char** argv) {
         // onlyMoves keeps the switch row out of the anti-churn best-move slot.
         CHECK(bot::SmartAgent::pickEndgameRow(tied, sim, dex, /*onlyMoves=*/true) == 0);
         CHECK(bot::SmartAgent::pickEndgameRow({}, sim, dex, /*onlyMoves=*/false) == -1);
+    }
+
+
+    // ======================================================================
+    // Audit 2026-08-26: decision-pipeline guards and the opponent model.
+    // ======================================================================
+
+    // --- Focus Sash is a defensive item candidate: a full-HP mon whose roles
+    // carry one is never a "guaranteed KO" (14 randbats sets do; the shortcut
+    // walked into a 1-HP survivor and gave the turn away). Dugtrio's tera is
+    // already spent (Ground, in both its roles) so the separate tera-blank
+    // veto cannot mask the sash one; +2 Atk makes the KO otherwise certain. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-sash" "\n"
+            "|player|p1|OurBot|169|" "\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100" "\n"
+            "|switch|p2a: Foe|Dugtrio, L84|100/100" "\n"
+            "|-terastallize|p2a: Foe|Ground" "\n"
+            "|-boost|p1a: Us|atk|2" "\n"
+            "|turn|1" "\n");
+        battle::Request req;
+        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.moves.push_back({"protect", "Protect", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake", "protect"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled"}, 100, false));
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, state);
+        CHECK(agent.lastDecision().find("guaranteed KO") == std::string::npos);
+        // Same target at 90%: no sash can save it, the shortcut fires.
+        const battle::BattleState chipped = makeState(
+            ">battle-gen9randombattle-sash2" "\n"
+            "|player|p1|OurBot|169|" "\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100" "\n"
+            "|switch|p2a: Foe|Dugtrio, L84|100/100" "\n"
+            "|-terastallize|p2a: Foe|Ground" "\n"
+            "|-boost|p1a: Us|atk|2" "\n"
+            "|-damage|p2a: Foe|90/100" "\n"
+            "|turn|1" "\n");
+        bot::SmartAgent agent2(dex, 2);
+        agent2.choose(req, chipped);
+        CHECK(agent2.lastDecision() == "guaranteed KO");
+    }
+
+    // --- Priority finisher: never while asleep (a 45% act chance is no
+    // finisher), never through a Substitute, and never when their lethal
+    // priority beats ours. Great Tusk: faster, Water-weak, no priority. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-fin" "\n"
+            "|player|p1|OurBot|169|" "\n"
+            "|switch|p1a: Us|Azumarill, L80|100/100" "\n"
+            "|switch|p2a: Foe|Great Tusk, L77|100/100" "\n"
+            "|-damage|p1a: Us|10/100" "\n"
+            "|-damage|p2a: Foe|10/100" "\n";
+        battle::Request req;
+        req.moves.push_back({"aquajet", "Aqua Jet", 32, false});
+        req.moves.push_back({"playrough", "Play Rough", 16, false});
+        req.team.push_back(makeSlot(dex, "Azumarill", 80, {"aquajet", "playrough"}, 10, true));
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled"}, 100, false));
+        bot::SmartAgent awake(dex, 2);
+        awake.choose(req, makeState(base + "|turn|1" "\n"));
+        CHECK(awake.lastDecision() == "priority finisher");
+        // Our own status rides on the request slot's condition, not the log.
+        battle::Request sleeping = req;
+        sleeping.team[0].condition += " slp";
+        bot::SmartAgent asleep(dex, 2);
+        asleep.choose(sleeping, makeState(base + "|turn|1" "\n"));
+        CHECK(asleep.lastDecision() != "priority finisher");
+        bot::SmartAgent subbed(dex, 2);
+        subbed.choose(req, makeState(base + "|-start|p2a: Foe|Substitute" "\n" "|turn|1" "\n"));
+        CHECK(subbed.lastDecision() != "priority finisher");
+        // Their revealed +2 Extreme Speed KOs us first: our +1 is no finisher
+        // (Arcanine is Water-weak too — without the priority rule it fires).
+        const battle::BattleState espeed = makeState(
+            ">battle-gen9randombattle-fin2" "\n"
+            "|player|p1|OurBot|169|" "\n"
+            "|switch|p1a: Us|Azumarill, L80|100/100" "\n"
+            "|switch|p2a: Foe|Arcanine, L84|100/100" "\n"
+            "|move|p2a: Foe|Extreme Speed|p1a: Us" "\n"
+            "|-damage|p1a: Us|10/100" "\n"
+            "|-damage|p2a: Foe|10/100" "\n"
+            "|turn|2" "\n");
+        bot::SmartAgent outsped(dex, 2);
+        outsped.choose(req, espeed);
+        CHECK(outsped.lastDecision() != "priority finisher");
+    }
+
+    // --- Trapped: switch rows never enter the tree (the root sim vetoes the
+    // bench), and a trapped mon with one usable move is forced outright. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-trap" "\n"
+            "|player|p1|OurBot|169|" "\n"
+            "|switch|p1a: Us|Blissey, L80|100/100" "\n"
+            "|switch|p2a: Foe|Dugtrio, L80|100/100" "\n"
+            "|turn|1" "\n");
+        battle::Request req;
+        req.trapped = true;
+        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
+        bot::SmartAgent agent(dex, 2);
+        const std::string choice = agent.choose(req, state);
+        CHECK(choice.rfind("move", 0) == 0);
+        const auto& us = agent.lastRootSim().us.mons;
+        CHECK(us.size() == 2 && us[1].rootSwitchVeto);
+        battle::Request one = req;
+        one.moves = {{"seismictoss", "Seismic Toss", 32, false}};
+        bot::SmartAgent forced(dex, 2);
+        CHECK(forced.choose(one, state) == "move 1");
+        CHECK(forced.lastDecision() == "forced: only move");
+    }
+
+    // --- Sucker Punch is no revenge coverage: it fails into the status click
+    // a setup mon makes with its free turn. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-rev" "\n"
+            "|player|p1|OurBot|169|" "\n"
+            "|switch|p1a: Us|Blissey, L80|100/100" "\n"
+            "|switch|p2a: Foe|Volcarona, L80|100/100" "\n"
+            "|-damage|p2a: Foe|20/100" "\n"
+            "|turn|1" "\n");
+        const battle::TeamSlot kingambit =
+            makeSlot(dex, "Kingambit", 76, {"suckerpunch"}, 100, false);
+        bot::SmartAgent agent(dex, 2);
+        // The priority tier (45) is closed to it; the bulk tier may still apply.
+        CHECK(agent.revengeBonus(kingambit, *state.opponentActive(), state) != 45);
+        const battle::TeamSlot jet = makeSlot(dex, "Azumarill", 80, {"aquajet"}, 100, false);
+        CHECK(agent.revengeBonus(jet, *state.opponentActive(), state) == 45);
+    }
+
+    // --- Root imports of the new simulator counters: Choice lock, turns on
+    // the field, Trick Room, a popped Booster Energy. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-imp" "\n"
+            "|player|p1|OurBot|169|" "\n"
+            "|switch|p1a: Us|Blissey, L80|100/100" "\n"
+            "|switch|p2a: Foe|Great Tusk, L77|100/100" "\n"
+            "|-enditem|p2a: Foe|Booster Energy" "\n"
+            "|-ability|p2a: Foe|Protosynthesis" "\n"
+            "|turn|1" "\n"
+            "|move|p2a: Foe|Headlong Rush|p1a: Us" "\n"
+            "|-damage|p1a: Us|60/100" "\n"
+            "|-fieldstart|move: Trick Room|[of] p1a: Us" "\n"
+            "|turn|2" "\n"
+            "|move|p2a: Foe|Headlong Rush|p1a: Us" "\n"
+            "|-damage|p1a: Us|30/100" "\n"
+            "|turn|3" "\n");
+        battle::Request req;
+        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 30, true));
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, state);
+        const bot::search::SimState& sim = agent.lastRootSim();
+        CHECK(sim.trickRoomTurns > 0);
+        CHECK(sim.them.mons.size() == 1);
+        if (!sim.them.mons.empty()) {
+            CHECK(sim.them.mons[0].c.boosterActivated);
+            CHECK(sim.them.mons[0].c.itemGone);
+            CHECK(sim.them.mons[0].turnsOnField == sim.themStayStreak);
+        }
+        CHECK(!sim.us.mons.empty() && sim.us.mons[0].turnsOnField >= 1);
+        // A revealed Choice item + a last move = a lock in every world.
+        const battle::BattleState locked = makeState(
+            ">battle-gen9randombattle-lock" "\n"
+            "|player|p1|OurBot|169|" "\n"
+            "|switch|p1a: Us|Blissey, L80|100/100" "\n"
+            "|switch|p2a: Foe|Gengar, L81|100/100" "\n"
+            "|-item|p2a: Foe|Choice Specs" "\n"
+            "|turn|1" "\n"
+            "|move|p2a: Foe|Shadow Ball|p1a: Us" "\n"
+            "|turn|2" "\n");
+        bot::SmartAgent agent2(dex, 2);
+        agent2.choose(req, locked);
+        const auto& them = agent2.lastRootSim().them.mons;
+        CHECK(!them.empty() && them[0].choiceLock == "shadowball");
+    }
+
+    // --- hazardEntryCost reads the CURRENT typing and the sim's numbers: a
+    // terastallized-Flying bench mon floats over Spikes. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-haz" "\n"
+            "|player|p1|OurBot|169|" "\n"
+            "|switch|p1a: Us|Blissey, L80|100/100" "\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100" "\n"
+            "|-sidestart|p1: OurBot|Spikes" "\n"
+            "|-sidestart|p1: OurBot|Spikes" "\n"
+            "|-sidestart|p1: OurBot|Spikes" "\n"
+            "|turn|1" "\n");
+        battle::Request req;
+        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
+        battle::TeamSlot chomp = makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false);
+        req.team.push_back(chomp);
+        battle::TeamSlot flying = chomp;
+        flying.terastallized = true;
+        flying.teraType = "Flying";
+        req.team.push_back(flying);
+        bot::SmartAgent agent(dex, 2);
+        // pickSwitch is private; the switch pick itself shows the cost: the
+        // tera-Flying copy is a strictly better arrival than the grounded one.
+        battle::Request forced = req;
+        forced.forceSwitch = true;
+        forced.team[0] = makeSlot(dex, "Blissey", 80, {"seismictoss"}, 0, true);
+        CHECK(agent.choose(forced, state) == "switch 3");
+    }
+
+    // --- The one setup definition: the generator's SETUP list, not "any
+    // positive self-boost" (Rapid Spin's +1 Spe now lives in selfBoostSum). ---
+    {
+        CHECK(!bot::search::isSetupMoveId("rapidspin"));
+        CHECK(dex.move("rapidspin")->selfBoostSum == 1);
+        CHECK(bot::search::isSetupMoveId("swordsdance") && bot::search::isSetupMoveId("bellydrum") &&
+              bot::search::isSetupMoveId("curse") && bot::search::isSetupMoveId("flamecharge"));
+        CHECK(!bot::search::isSetupMoveId("superpower"));
+        CHECK(bot::search::isGeneratorRecoveryId("roost") && !bot::search::isGeneratorRecoveryId("rest") &&
+              !bot::search::isGeneratorRecoveryId("gigadrain") && !bot::search::isGeneratorRecoveryId("wish"));
+    }
+
+    // --- Opponent model: item evidence for role filtering is the ORIGINAL
+    // item, not a Tricked-in one; a Bulky role no longer forces a drain move
+    // as "recovery"; the species prior is per family. ---
+    {
+        // Gengar (Wallbreaker: Choice Specs / Life Orb; Fast Attacker: Life
+        // Orb) Tricked us its Specs and now holds our Leftovers.
+        battle::ObservedPokemon gengar;
+        gengar.species = "Gengar";
+        gengar.details = "Gengar, L81";
+        gengar.moves = {"shadowball"};  // in both roles: only the item decides
+        gengar.item = "leftovers";
+        gengar.itemSwapped = true;
+        gengar.originalItem = "choicespecs";
+        const battle::PredictedSet p = battle::predictSet(gengar, dex);
+        CHECK(contains(p.possibleMoves, "shadowball"));  // the Wallbreaker role fits
+        CHECK(!contains(p.possibleMoves, "encore"));     // the Life Orb-only role does not
+        battle::ObservedPokemon noEvidence = gengar;
+        noEvidence.originalItem.clear();  // swapped, original never seen
+        const battle::PredictedSet q = battle::predictSet(noEvidence, dex);
+        CHECK(contains(q.possibleMoves, "shadowball"));  // roles are NOT collapsed
+
+        // Amoonguss Bulky Support: Giga Drain is in the pool but is not a
+        // generator recovery move, so a drawn set can omit it.
+        battle::ObservedPokemon amoonguss;
+        amoonguss.species = "Amoonguss";
+        amoonguss.details = "Amoonguss, L82";
+        std::mt19937 rng(11);
+        bool withoutDrain = false;
+        for (int i = 0; i < 60 && !withoutDrain; ++i) {
+            const auto ms = battle::sampleMoveset(amoonguss, dex, rng);
+            withoutDrain = !contains(ms, "gigadrain");
+        }
+        CHECK(withoutDrain);
+
+        // A joint role draw: the item and ability come from the same role as
+        // the moves. Gengar's Encore (Fast Attacker) never pairs with Specs.
+        battle::ObservedPokemon fresh;
+        fresh.species = "Gengar";
+        fresh.details = "Gengar, L81";
+        for (int i = 0; i < 40; ++i) {
+            const battle::SampledRevealed r = battle::sampleRevealedSet(fresh, dex, rng);
+            if (contains(r.moves, "encore")) CHECK(r.item != "choicespecs");
+        }
+
+        // Family prior: Arceus (18 formes) is one family among ~420, so it
+        // lands in far fewer hidden slots than its 18/509 forme share.
+        std::vector<battle::ObservedPokemon> none;
+        int arceus = 0, total = 0;
+        for (int i = 0; i < 300; ++i) {
+            for (const auto& hm : battle::sampleHiddenTeam(none, 5, dex, rng)) {
+                ++total;
+                if (hm.species.rfind("Arceus", 0) == 0) ++arceus;
+            }
+        }
+        CHECK(total > 1000);
+        CHECK(arceus < total * 0.012);  // was ~3.5%; expected ~0.24%
+    }
+
+    // --- Zoroark world only when a Zoroark set fits the active's reveals:
+    // an Earthquake user is provably not a Zoroark. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-zoro" "\n"
+            "|player|p1|OurBot|169|" "\n"
+            "|switch|p1a: Us|Blissey, L80|100/100" "\n";
+        battle::Request req;
+        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
+        bot::SmartAgent agent(dex, 2, true, 200, 2);
+        const battle::BattleState eq = makeState(
+            base + "|switch|p2a: Foe|Great Tusk, L77|100/100" "\n"
+                   "|turn|1" "\n" "|move|p2a: Foe|Earthquake|p1a: Us" "\n" "|turn|2" "\n");
+        agent.choose(req, eq);
+        const bot::search::SimState zw = agent.sampleWorld(agent.lastRootSim(), eq, 1);
+        CHECK(zw.them.mons[zw.them.active].c.species == "Great Tusk");
+        const battle::BattleState fb = makeState(
+            base + "|switch|p2a: Foe|Great Tusk, L77|100/100" "\n"
+                   "|turn|1" "\n" "|move|p2a: Foe|Focus Blast|p1a: Us" "\n" "|turn|2" "\n");
+        agent.choose(req, fb);
+        const bot::search::SimState zw2 = agent.sampleWorld(agent.lastRootSim(), fb, 1);
+        CHECK(zw2.them.mons[zw2.them.active].c.species.rfind("Zoroark", 0) == 0);
+        // ...and the phantom bench never adds a second Zoroark.
+        for (size_t i = 0; i < zw2.them.mons.size(); ++i) {
+            if (i == zw2.them.active) continue;
+            CHECK(zw2.them.mons[i].c.species.rfind("Zoroark", 0) != 0);
+        }
     }
 
     return finishSuite("agent");

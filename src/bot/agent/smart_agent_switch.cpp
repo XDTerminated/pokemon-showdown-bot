@@ -37,8 +37,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
     if (opp) {
         const battle::PredictedSet oppPred = battle::predictSet(*opp, dex_);
         for (const auto& mid : oppPred.possibleMoves) {
-            const data::MoveData* md = dex_.move(mid);
-            if (md && md->selfBoostSum > 0) oppSetsUp = true;
+            if (search::isSetupMoveId(mid)) oppSetsUp = true;
         }
         oppItemDependent = !opp->item.empty() || !oppPred.possibleItems.empty();
         if (oppSetsUp || oppItemDependent) {
@@ -47,10 +46,6 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
                                        0.0, 150.0);
         }
     }
-    const auto isDenialMove = [](const std::string& id) {
-        return id == "encore" || id == "taunt" || id == "haze" || id == "clearsmog" ||
-               id == "spore" || search::isPhazeMove(id);
-    };
     std::vector<Candidate> cands;
     for (size_t i = 0; i < req.team.size(); ++i) {
         const auto& slot = req.team[i];
@@ -92,9 +87,9 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
             applyStickyWebOnEntry(cand, state.ourConditions());  // it arrives at -1 Spe
             const Combatant oppC = opponentCombatant(*opp, state, predicted);
             if (battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind,
-                                             state.weather()) >
+                                             state.weather(), state.terrain()) >
                 battle::calc::effectiveSpeed(oppC, state.opponentConditions().tailwind,
-                                             state.weather())) {
+                                             state.weather(), state.terrain())) {
                 score += 30;
                 outspeeds = true;
             }
@@ -122,7 +117,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
             // vs an item-dependent one, priced as the averted census.
             bool denial = false, knock = false;
             for (const auto& mid : slot.moves) {
-                if (isDenialMove(mid)) denial = true;
+                if (search::isDenialMoveId(mid)) denial = true;
                 if (mid == "knockoff") knock = true;
             }
             if ((oppSetsUp && denial) || (oppItemDependent && knock)) {

@@ -47,6 +47,41 @@ inline bool isChoiceItem(const std::string& item) {
     return item == "choiceband" || item == "choicespecs" || item == "choicescarf";
 }
 
+// The generator's SETUP list (data/random-battles/gen9/sets): what a "Setup"
+// role is guaranteed to carry, and the one definition of "setup move" every
+// setup-threat flag, profile rate and prior class shares. NOT md->selfBoostSum
+// > 0: since the dex folds guaranteed self-boost secondaries into that sum,
+// Rapid Spin (+1 Spe) would otherwise read as setup.
+inline bool isSetupMoveId(const std::string& id) {
+    return id == "acidarmor" || id == "agility" || id == "autotomize" ||
+           id == "bellydrum" || id == "bulkup" || id == "calmmind" ||
+           id == "clangoroussoul" || id == "coil" || id == "cosmicpower" ||
+           id == "curse" || id == "dragondance" || id == "filletaway" ||
+           id == "flamecharge" || id == "growth" || id == "honeclaws" || id == "howl" ||
+           id == "irondefense" || id == "meteorbeam" || id == "nastyplot" ||
+           id == "noretreat" || id == "poweruppunch" || id == "quiverdance" ||
+           id == "rockpolish" || id == "shellsmash" || id == "shiftgear" ||
+           id == "swordsdance" || id == "tailglow" || id == "takeheart" ||
+           id == "tidyup" || id == "trailblaze" || id == "victorydance" ||
+           id == "workup" || id == "geomancy" || id == "shelter" || id == "amnesia";
+}
+
+// The generator's RECOVERY list: what a "Bulky" role is guaranteed to carry
+// (Rest, Wish and Pain Split are NOT in it).
+inline bool isGeneratorRecoveryId(const std::string& id) {
+    return id == "healorder" || id == "milkdrink" || id == "moonlight" ||
+           id == "morningsun" || id == "recover" || id == "roost" || id == "shoreup" ||
+           id == "slackoff" || id == "softboiled" || id == "strengthsap" ||
+           id == "synthesis";
+}
+
+// Setup-denial tools: what the evaluator's denial bonus and the agent's
+// utility switch-in pricing both count as an answer to a boosting threat.
+inline bool isDenialMoveId(const std::string& id) {
+    return id == "taunt" || id == "encore" || id == "haze" || id == "clearsmog" ||
+           id == "spore" || isPhazeMove(id);
+}
+
 // True self-recovery moves whose heal lands the SAME turn as the click, for
 // OPPONENT recovery modeling (the gKO heal-through guard's allowlist,
 // hoisted). NOTE: md->heals (flags.heal) also covers drain moves (Drain
@@ -185,9 +220,10 @@ struct SimSide {
 // opponentActionPriors' tendency reweight.
 struct OpponentProfile {
     double pivotRate = -1;   // voluntary switches / decisions
-    double setupRate = -1;   // selfBoostSum>0 moves / moves
-    double statusRate = -1;  // Status-category non-setup moves / moves
-    int decisions = 0;       // logged decisions backing the rates
+    double setupRate = -1;   // setup moves (isSetupMoveId) / move decisions
+    double statusRate = -1;  // Status-category non-setup moves / move decisions
+    int decisions = 0;       // logged decisions backing pivotRate
+    int moveDecisions = 0;   // move decisions backing setupRate / statusRate
     // CONDITIONAL pivot rate: voluntary switches among decisions made while
     // their active was type-threatened by ours (policy::speciesThreatens —
     // our pool holds a >=2x damaging move into their typing; HP ignored, the

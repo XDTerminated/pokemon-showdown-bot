@@ -12,6 +12,7 @@
 #include "battle/battle_state.h"
 #include "battle/calc.h"
 #include "battle/request.h"
+#include "bot/search/search_internal.h"
 #include "data/dex.h"
 
 namespace bot {
@@ -19,14 +20,9 @@ namespace bot {
 using battle::calc::Combatant;
 using battle::calc::DamageContext;
 using battle::calc::DamageEstimate;
-
-inline bool hasType(const std::vector<std::string>& types, const std::string& t) {
-    return std::find(types.begin(), types.end(), t) != types.end();
-}
-
-inline bool contains(const std::vector<std::string>& list, const std::string& v) {
-    return std::find(list.begin(), list.end(), v) != list.end();
-}
+// One definition of the list helpers, shared with the search TUs.
+using search::contains;
+using search::hasType;
 
 inline int countRemaining(const std::vector<battle::TeamSlot>& team) {
     int alive = 0;

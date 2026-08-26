@@ -112,9 +112,11 @@ DamageEstimate SmartAgent::ourDamage(const Combatant& attacker,
     if (baseDefender.ability.empty()) {
         for (const auto& a : predicted.possibleAbilities) abilityCandidates.push_back(a);
     }
+    // Focus Sash belongs here: a full-HP possible-Sash target is never a
+    // provable OHKO (14 randbats sets carry one; the shortcut walked into it).
     std::vector<std::string> itemCandidates{baseDefender.item};
     if (baseDefender.item.empty()) {
-        for (const char* defensive : {"assaultvest", "eviolite", "airballoon"}) {
+        for (const char* defensive : {"assaultvest", "eviolite", "airballoon", "focussash"}) {
             if (contains(predicted.possibleItems, defensive)) itemCandidates.push_back(defensive);
         }
     }
@@ -139,10 +141,20 @@ DamageEstimate SmartAgent::ourDamage(const Combatant& attacker,
 
 double SmartAgent::bestAttackFrom(const battle::TeamSlot& slot,
                                   const battle::ObservedPokemon& opp,
-                                  const battle::BattleState& state) const {
+                                  const battle::BattleState& state,
+                                  const battle::Request* req) const {
     const Combatant attacker = ourCombatant(slot, state, slot.active);
     double best = 0;
     for (const auto& moveId : slot.moves) {
+        // The ACTIVE's usable moves come from the request: a disabled /
+        // Encored-out / PP-less move cannot be the answer it credits.
+        if (slot.active && req) {
+            bool usable = false;
+            for (const auto& opt : req->moves) {
+                if (opt.id == moveId && !opt.disabled && opt.pp != 0) usable = true;
+            }
+            if (!usable) continue;
+        }
         const data::MoveData* move = dex_.move(moveId);
         if (!move) continue;
         const DamageEstimate est = ourDamage(attacker, opp, state, *move);
@@ -161,14 +173,18 @@ int SmartAgent::revengeBonus(const battle::TeamSlot& slot,
     if (!slot.active) applyStickyWebOnEntry(cand, state.ourConditions());
     const Combatant oppC = opponentCombatant(opp, state, predicted);
     const bool outspeeds =
-        battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind, state.weather()) >
+        battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind, state.weather(),
+                                     state.terrain()) >
         battle::calc::effectiveSpeed(oppC, state.opponentConditions().tailwind,
-                                     state.weather());
+                                     state.weather(), state.terrain());
     const double bestAttack = bestAttackFrom(slot, opp, state);
     if (outspeeds && bestAttack >= oppHp) return 60;
     for (const auto& moveId : slot.moves) {
         const data::MoveData* move = dex_.move(moveId);
-        if (!move || move->priority <= 0 ||
+        // Sucker Punch fails into a status click — exactly what a setup mon
+        // does with a free turn — so it never "covers" a revenge (the gKO and
+        // finisher paths exclude it for the same reason).
+        if (!move || move->priority <= 0 || moveId == "suckerpunch" ||
             move->category == data::MoveCategory::Status) {
             continue;
         }
@@ -329,22 +345,24 @@ bool SmartAgent::teraDiscipline(const data::MoveData& md,
 
 double SmartAgent::hazardEntryCost(const battle::TeamSlot& slot,
                                    const battle::BattleState& state) const {
-    if (slot.item == "heavydutyboots" || slot.ability == "magicguard") return 0;
+    if (slot.item == "heavydutyboots") return 0;
     const auto& sc = state.ourConditions();
-    const data::Species* s = dex_.species(slot.speciesName());
-    if (!s) return 0;
-
+    // The same typing / grounding / damage rules the simulator applies
+    // (search_internal.h): a terastallized bench mon is priced by its tera
+    // typing, Magic Guard skips the damage hazards only.
+    search::SimMon m;
+    m.c = ourCombatant(slot, state, slot.active);
+    if (m.c.types.empty()) return 0;
+    const std::vector<std::string> types = search::effectiveTypes(m.c);
+    const bool magicGuard = slot.ability == "magicguard";
     double cost = 0;
-    if (sc.stealthRock) cost += 12.5 * dex_.effectiveness("Rock", s->types);
-    const bool grounded =
-        !hasType(s->types, "Flying") && slot.ability != "levitate" && slot.item != "airballoon";
-    if (grounded && sc.spikes > 0) {
-        cost += sc.spikes == 1 ? 12.5 : sc.spikes == 2 ? 16.7 : 25.0;
-    }
+    if (sc.stealthRock && !magicGuard) cost += search::stealthRockDamage(m, dex_);
+    const bool grounded = search::isGrounded(m);
+    if (grounded && sc.spikes > 0 && !magicGuard) cost += search::spikesDamage(sc.spikes);
     // Toxic Spikes: poison on entry (Boots already returned 0 above; a grounded
-    // Poison-type absorbs them instead).
-    if (grounded && sc.toxicSpikes > 0 && !hasType(s->types, "Poison") &&
-        !hasType(s->types, "Steel")) {
+    // Poison-type absorbs them instead; an already-statused mon is immune).
+    if (grounded && sc.toxicSpikes > 0 && !hasType(types, "Poison") &&
+        !hasType(types, "Steel") && slot.statusToken().empty()) {
         cost += sc.toxicSpikes == 1 ? 20.0 : 45.0;
     }
     // Sticky Web: the -1 Spe on entry isn't HP, but losing the speed tier is

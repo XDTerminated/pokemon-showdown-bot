@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "bot/search/search.h"
 #include "util/ids.h"
 
 namespace battle {
@@ -32,7 +33,13 @@ bool roleCompatible(const data::RandbatsRole& role, const ObservedPokemon& mon) 
         if (!contains(role.moves, moveId)) return false;  // role.moves already ids
     }
     if (!mon.ability.empty() && !containsId(role.abilities, mon.ability)) return false;
-    const std::string& itemId = !mon.item.empty() ? mon.item : mon.lastItem;
+    // Item evidence is the item the SET was generated with: the first item
+    // revealed outside a Trick (originalItem). A Tricked-in item says nothing
+    // about the set; an item never seen before a Trick leaves no evidence.
+    const std::string& itemId = !mon.originalItem.empty() ? mon.originalItem
+                                : mon.itemSwapped          ? std::string()
+                                : !mon.item.empty()        ? mon.item
+                                                           : mon.lastItem;
     if (!itemId.empty() && !containsId(role.items, itemId)) return false;
     if (!mon.teraType.empty() && !contains(role.teraTypes, mon.teraType)) return false;
     return true;
@@ -62,10 +69,19 @@ std::vector<std::string> drawRoleMoves(const data::RandbatsRole& role,
     if (role.name == "Tera Blast user" && contains(role.moves, "terablast")) {
         add("terablast");
     }
+    // Setup roles carry ONE setup move (the generator adds a random one when
+    // the draw has none — never the whole pool's worth).
     if (role.name.find("Setup") != std::string::npos) {
-        for (const auto& m : role.moves) {
-            const data::MoveData* md = dex.move(m);
-            if (md && md->selfBoostSum > 0) add(m);
+        bool have = false;
+        for (const auto& m : moves) have = have || bot::search::isSetupMoveId(m);
+        if (!have) {
+            std::vector<std::string> setups;
+            for (const auto& m : role.moves) {
+                if (bot::search::isSetupMoveId(m)) setups.push_back(m);
+            }
+            if (!setups.empty()) {
+                add(setups[std::uniform_int_distribution<size_t>(0, setups.size() - 1)(rng)]);
+            }
         }
     }
     // Tera-matching attack before recovery: rule 1 holds for every role
@@ -88,10 +104,20 @@ std::vector<std::string> drawRoleMoves(const data::RandbatsRole& role,
             }
         }
     }
+    // Bulky roles carry one GENERATOR recovery move (Roost class — never a
+    // drain move, Rest, Wish or Healing Wish: md->heals covers all of those
+    // and forced Giga Drain / Healing Wish onto 43 roles).
     if (role.name.find("Bulky") != std::string::npos) {
-        for (const auto& m : role.moves) {
-            const data::MoveData* md = dex.move(m);
-            if (md && md->heals) add(m);
+        bool have = false;
+        for (const auto& m : moves) have = have || bot::search::isGeneratorRecoveryId(m);
+        if (!have) {
+            std::vector<std::string> heals;
+            for (const auto& m : role.moves) {
+                if (bot::search::isGeneratorRecoveryId(m)) heals.push_back(m);
+            }
+            if (!heals.empty()) {
+                add(heals[std::uniform_int_distribution<size_t>(0, heals.size() - 1)(rng)]);
+            }
         }
     }
     const size_t protectedCount = moves.size();  // seeds + forced: never swapped out
@@ -185,11 +211,9 @@ void dropExhaustedMoves(std::vector<std::string>& moves, const ObservedPokemon& 
 
 PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
     PredictedSet predicted;
-    predicted.level = mon.level();
 
     const data::RandbatsSet* set = dex.randbats(mon.species);
     if (set) {
-        if (set->level > 0) predicted.level = set->level;
         bool firstRole = true;
         bool anyNonFourPool = false;
         for (const auto& role : set->roles) {
@@ -272,40 +296,48 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
     return predicted;
 }
 
-std::vector<std::string> sampleMoveset(const ObservedPokemon& mon, const data::Dex& dex,
-                                       std::mt19937& rng) {
-    std::vector<std::string> moves = mon.moves;
-
-    // Choice-locked: only the locked move matters until they switch out, and
-    // everything revealed is what we know — no speculative fill.
-    const bool choiceLocked =
-        !mon.lastMove.empty() &&
-        (mon.item == "choiceband" || mon.item == "choicespecs" ||
-         mon.item == "choicescarf");
-    if (!choiceLocked) {
-        const data::RandbatsSet* set = dex.randbats(mon.species);
-        std::vector<const data::RandbatsRole*> compatible;
-        if (set) {
-            for (const auto& role : set->roles) {
-                if (roleCompatible(role, mon)) compatible.push_back(&role);
-            }
+SampledRevealed sampleRevealedSet(const ObservedPokemon& mon, const data::Dex& dex,
+                                  std::mt19937& rng) {
+    SampledRevealed out;
+    out.moves = mon.moves;
+    out.ability = mon.ability;
+    out.item = mon.item;
+    const data::RandbatsSet* set = dex.randbats(mon.species);
+    std::vector<const data::RandbatsRole*> compatible;
+    if (set) {
+        for (const auto& role : set->roles) {
+            if (roleCompatible(role, mon)) compatible.push_back(&role);
         }
-        // Species unknown or every role filtered out: revealed moves only.
-        if (!compatible.empty()) {
-            const data::RandbatsRole& role =
-                *compatible[std::uniform_int_distribution<size_t>(
-                    0, compatible.size() - 1)(rng)];
-            // Role-forced-move rules apply to the draw; the tera type only
-            // constrains it once revealed (unrevealed tera is sampled
-            // separately per world).
-            moves = drawRoleMoves(role, std::move(moves), mon.teraType, {}, dex, rng);
+    }
+    // Species unknown or every role filtered out: revealed info only.
+    if (!compatible.empty()) {
+        const data::RandbatsRole& role =
+            *compatible[std::uniform_int_distribution<size_t>(0, compatible.size() - 1)(rng)];
+        // Role-forced-move rules apply to the draw; the tera type only
+        // constrains it once revealed (unrevealed tera is sampled separately
+        // per world). The sim tracks a Choice lock itself, so the full set is
+        // drawn even while locked.
+        out.moves = drawRoleMoves(role, std::move(out.moves), mon.teraType, {}, dex, rng);
+        if (out.ability.empty() && !role.abilities.empty()) {
+            out.ability = util::toId(role.abilities[std::uniform_int_distribution<size_t>(
+                0, role.abilities.size() - 1)(rng)]);
+        }
+        // A knocked-off / consumed item is gone: never re-issue one.
+        if (out.item.empty() && mon.lastItem.empty() && !role.items.empty()) {
+            out.item = util::toId(role.items[std::uniform_int_distribution<size_t>(
+                0, role.items.size() - 1)(rng)]);
         }
     }
     // Same single-source exhaustion filter as predictSet (see
     // dropExhaustedMoves): a drawn set must not contain a move the ledger
     // proves they can no longer click.
-    dropExhaustedMoves(moves, mon, dex);
-    return moves;
+    dropExhaustedMoves(out.moves, mon, dex);
+    return out;
+}
+
+std::vector<std::string> sampleMoveset(const ObservedPokemon& mon, const data::Dex& dex,
+                                       std::mt19937& rng) {
+    return sampleRevealedSet(mon, dex, rng).moves;
 }
 
 std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>& revealed,
@@ -338,28 +370,33 @@ std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>
         noteMoves(mon.moves);
     }
 
-    // Uniform species prior over everything the format can generate.
-    std::vector<const std::pair<const std::string, data::RandbatsSet>*> all;
-    all.reserve(dex.allRandbats().size());
-    for (const auto& kv : dex.allRandbats()) all.push_back(&kv);
-    if (all.empty()) return out;
+    // Species prior: uniform over FAMILIES (the generator's base-species
+    // draw), then uniform over the family's formes. A flat draw over the 509
+    // forme keys handed Arceus (18 keys) 3.5% of every hidden slot.
+    using SetEntry = std::pair<const std::string, data::RandbatsSet>;
+    std::vector<std::string> familyNames;
+    std::unordered_map<std::string, std::vector<const SetEntry*>> byFamily;
+    for (const auto& kv : dex.allRandbats()) {
+        const data::Species* sp = dex.species(kv.first);
+        if (!sp || sp->types.empty() || kv.second.roles.empty()) continue;
+        const std::string family = familyKey(sp->name);
+        auto& bucket = byFamily[family];
+        if (bucket.empty()) familyNames.push_back(family);
+        bucket.push_back(&kv);
+    }
+    if (familyNames.empty()) return out;
 
     for (int slot = 0; slot < hiddenCount; ++slot) {
         for (int attempt = 0; attempt < 80; ++attempt) {
-            const auto& kv = *all[std::uniform_int_distribution<size_t>(
-                0, all.size() - 1)(rng)];
-            const data::RandbatsSet& set = kv.second;
-            if (set.roles.empty()) continue;
-            const data::Species* sp = dex.species(kv.first);
-            if (!sp || sp->types.empty()) continue;
-            const std::string family = familyKey(sp->name);
+            const std::string& family = familyNames[std::uniform_int_distribution<size_t>(
+                0, familyNames.size() - 1)(rng)];
             if (contains(families, family)) continue;  // species/sister clause
-            // Intrepid Sword / Dauntless Shield users never generate as the
-            // lead; only relevant when nothing has been revealed yet.
-            if (revealed.empty() && out.empty() &&
-                (family == "zacian" || family == "zamazenta")) {
-                continue;
-            }
+            const auto& formes = byFamily[family];
+            const auto& kv = *formes[std::uniform_int_distribution<size_t>(
+                0, formes.size() - 1)(rng)];
+            const data::RandbatsSet& set = kv.second;
+            const data::Species* sp = dex.species(kv.first);
+            if (!sp) continue;
             bool ok = true;
             for (const auto& t : sp->types) {  // <= 2 mons per type
                 if (typeCount[t] >= 2) ok = false;

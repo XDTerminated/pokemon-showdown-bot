@@ -20,7 +20,6 @@ struct PredictedSet {
     std::vector<std::string> possibleItems;      // item ids
     std::vector<std::string> possibleAbilities;  // ability ids
     std::vector<std::string> possibleTeraTypes;
-    int level = 100;
 };
 
 // Filters the species' randbats roles down to those consistent with the
@@ -28,15 +27,26 @@ struct PredictedSet {
 // "revealed info only" for species missing from the randbats data.
 PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex);
 
-// One concrete 4-move set for MCTS world sampling: picks a SINGLE compatible
-// role and fills from that role's pool only, seeded with the revealed moves
-// and honoring the role-forced-move rules (setup roles always carry their
-// setup move, bulky roles their recovery, a tera-matching attack when the
-// tera type is known, Tera Blast for its role, >= 2 attacks outside Bulky
-// Support — docs/randbats-generation-rules.md #1/#2). Cross-role unions
-// produce move combinations no real set runs, and pool-wide pins collapsed
-// every sampled world into the same one. Falls back to the revealed moves
-// alone when no role matches (or a Choice lock is known).
+// One concrete set for a REVEALED mon, drawn jointly from a SINGLE
+// compatible role (the generator's order: role -> moves -> ability -> item):
+// the 4-move set fills from that role's pool only, seeded with the revealed
+// moves and honoring the role-forced-move rules (setup roles carry ONE setup
+// move, bulky roles one generator recovery move, a tera-matching attack when
+// the tera type is known, Tera Blast for its role, >= 2 attacks outside
+// Bulky Support — docs/randbats-generation-rules.md #1/#2); the ability and
+// item come from the SAME role (a Wallbreaker's Choice Band never pairs with
+// a Bulky Setup's Sitrus Berry). Cross-role unions produce combinations no
+// real set runs, and pool-wide pins collapsed every sampled world into the
+// same one. Falls back to the revealed moves alone when no role matches. A
+// Choice lock does not narrow the draw: the sim tracks the lock itself.
+struct SampledRevealed {
+    std::vector<std::string> moves;
+    std::string ability;  // id, empty when unknown
+    std::string item;     // id, empty when unknown
+};
+SampledRevealed sampleRevealedSet(const ObservedPokemon& mon, const data::Dex& dex,
+                                  std::mt19937& rng);
+// The moves half of sampleRevealedSet.
 std::vector<std::string> sampleMoveset(const ObservedPokemon& mon, const data::Dex& dex,
                                        std::mt19937& rng);
 
@@ -54,11 +64,14 @@ struct SampledOpponent {
 
 // Samples concrete species+sets for the opponent's unrevealed team slots so
 // the search can treat their bench as real switch targets instead of a flat
-// hidden-count eval term. Respects the team-wide generation constraints from
+// hidden-count eval term. The species prior is uniform over FAMILIES (base
+// species), then uniform over the family's formes — the generator draws a
+// base species first, so Arceus's 18 formes are one 1/421 draw, not 18/509.
+// Respects the team-wide generation constraints from
 // docs/randbats-generation-rules.md: species clause incl. sister species
 // (Chansey/Blissey) and formes, <= 2 mons per type, <= 3 mons weak to any
 // shared attacking type, one Stealth Rock setter and one Sticky Web setter
-// per team, <= 1 Tera Blast user, and no Zacian/Zamazenta in the lead slot.
+// per team, and <= 1 Tera Blast user.
 std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>& revealed,
                                               int hiddenCount, const data::Dex& dex,
                                               std::mt19937& rng);

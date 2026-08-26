@@ -17,19 +17,27 @@
 
 namespace bot {
 
-// Heuristic agent built from the randbats strategy research (poke-env
-// SimpleHeuristicsPlayer gates, poke-engine evaluator weights, foul-play's
-// set inference, Smogon randbats guides). One ply, no search tree.
+// The decision agent: the per-turn pipeline CLAUDE.md documents (forced
+// situations -> guaranteed-KO shortcut -> priority finisher -> sack logic
+// -> stochastic endgame solver -> chance-free solver -> MCTS over sampled
+// opponent worlds -> emission discipline), built on the randbats strategy
+// research (poke-env SimpleHeuristicsPlayer gates, poke-engine evaluator
+// weights, foul-play's set inference, Smogon randbats guides).
 //
-// Switching is decided by the KO race: expected turns for us to KO them vs
-// them to KO us (worst case over their still-possible sets, items and
-// abilities included), with entry damage + hazard chip charged to switch-ins.
+// Forced switches (pickSwitch) score candidates by the KO race: incoming
+// threat over their still-possible sets, items and abilities, entry hazards,
+// chip, speed, revenge capability and denial utility.
 class SmartAgent {
 public:
-    // useMcts: decide via MCTS over sampled opponent worlds (round-1 engine);
-    // otherwise depth-limited maximin.
+    // useMcts: decide via MCTS over sampled opponent worlds (the production
+    // engine); otherwise depth-limited maximin (tests, "smart" agent).
     SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts = false,
                int searchTimeMs = 2500, int sampleWorlds = 4, bool leafNet = false);
+
+    // Reseed the agent's own RNG (world sampling, root ties): tests use it to
+    // make a decision reproducible. The search TUs keep thread-local
+    // generators of their own.
+    void seed(unsigned value) { rng_.seed(value); }
 
     // Same contract as the other agents: "/choose" payload, "" for wait.
     std::string choose(const battle::Request& req, const battle::BattleState& state);
@@ -57,6 +65,9 @@ public:
     // v = the search's best value, or 0 when a shortcut answered before the
     // search ran); -1 when no battle context was available (wait/preview).
     double lastPWin() const { return lastPWin_; }
+    // MCTS root: the regret-matching mix picked a non-visit-best row (the
+    // "search mix" decision tag; audited at 5-15% of decisions).
+    bool lastMixedPick() const { return lastMixedPick_; }
 
     // The finished search-root SimState the most recent decision was built
     // from (public for tests). The root import is where live observations turn
@@ -175,7 +186,6 @@ private:
         const battle::MoveOption* option = nullptr;
         const data::MoveData* data = nullptr;
         battle::calc::DamageEstimate damage;  // worst case over their possible abilities/items
-        double score = 0;
     };
 
     // Damage the opponent's active can do to `target` this turn.
@@ -210,9 +220,12 @@ private:
                                            const battle::ObservedPokemon& opp,
                                            const battle::BattleState& state,
                                            const data::MoveData& move) const;
-    // Expected % (of target max HP) of the best accuracy-weighted attack from `slot`.
+    // Expected % (of target max HP) of the best accuracy-weighted attack from
+    // `slot`. With `req`, the ACTIVE slot only counts moves the request lets
+    // it click (disabled / Encored-out / PP-less moves are no answer).
     double bestAttackFrom(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
-                          const battle::BattleState& state) const;
+                          const battle::BattleState& state,
+                          const battle::Request* req = nullptr) const;
     double hazardEntryCost(const battle::TeamSlot& slot,
                            const battle::BattleState& state) const;
     std::string pickSwitch(const battle::Request& req, const battle::BattleState& state);

@@ -27,20 +27,15 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         if (!obs.transformedInto.empty()) continue;
         const battle::PredictedSet p = battle::predictSet(obs, dex_);
         auto& mon = world.them.mons[i];
-        if (obs.item.empty() && !p.possibleItems.empty()) {
-            mon.c.item = p.possibleItems[std::uniform_int_distribution<size_t>(
-                0, p.possibleItems.size() - 1)(rng_)];
+        // One role draws the set, the ability AND the item together (the
+        // generator's order); a knocked-off / consumed item is never
+        // re-issued (mon.c.itemGone — the root builder's contract).
+        const battle::SampledRevealed drawn = battle::sampleRevealedSet(obs, dex_, rng_);
+        if (!drawn.moves.empty()) mon.moves = drawn.moves;  // PP-filtered at the source
+        if (mon.c.ability.empty() && !drawn.ability.empty()) mon.c.ability = drawn.ability;
+        if (mon.c.item.empty() && !mon.c.itemGone && !drawn.item.empty()) {
+            mon.c.item = drawn.item;
         }
-        if (obs.ability.empty() && !p.possibleAbilities.empty()) {
-            mon.c.ability = p.possibleAbilities[std::uniform_int_distribution<size_t>(
-                0, p.possibleAbilities.size() - 1)(rng_)];
-        }
-        // Concrete 4-move set drawn from ONE compatible role's pool,
-        // seeded with the revealed moves. Filling from the cross-role
-        // union built sets no real mon runs, and pinning the whole
-        // pool of >4-move roles made every sampled world identical.
-        const std::vector<std::string> moves = battle::sampleMoveset(obs, dex_, rng_);
-        if (!moves.empty()) mon.moves = moves;  // PP-filtered at the source
 
         // Opponent tera: model their un-spent tera in AT MOST one of
         // the K sampled worlds, on the active mon only, so their real
@@ -54,12 +49,19 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         }
     }
     // Zoroark Illusion (minimum viable): while their team still has
-    // unrevealed slots and no Zoroark form has been revealed, ONE
-    // sampled world models "the active" as that Zoroark — otherwise
-    // Illusion is a permanent blind spot and gKOs walk into the
-    // wrong typing.
+    // unrevealed slots and no Zoroark form has been revealed, ONE sampled
+    // world models "the active" as that Zoroark — otherwise Illusion is a
+    // permanent blind spot and gKOs walk into the wrong typing. The world is
+    // only built when a Zoroark set is COMPATIBLE with what the active has
+    // revealed (its moves, item, ability, tera): an active that has shown
+    // Earthquake is provably not a Zoroark, and that world was 1/8 of the
+    // budget spent on a falsehood. The Zoroark then counts as a revealed
+    // family for the phantom bench below (no second Zoroark).
+    std::vector<battle::ObservedPokemon> revealedForBench = state.opponentTeam();
     if (w == 1 && sim.them.hiddenCount > 0 && !world.them.mons.empty() &&
-        !world.them.mons[world.them.active].fainted()) {
+        !world.them.mons[world.them.active].fainted() &&
+        world.them.active < state.opponentTeam().size()) {
+        const battle::ObservedPokemon& activeObs = state.opponentTeam()[world.them.active];
         const char* zoroId = nullptr;
         for (const char* z : {"zoroarkhisui", "zoroark"}) {
             if (!dex_.randbats(z)) continue;
@@ -67,15 +69,27 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             for (const auto& obs : state.opponentTeam()) {
                 if (util::toId(obs.species) == z) revealed = true;
             }
-            if (!revealed) {
-                zoroId = z;
-                break;
-            }
+            if (revealed) continue;
+            // Compatibility: the active's reveals, re-attributed to Zoroark.
+            battle::ObservedPokemon asZoro = activeObs;
+            asZoro.species = dex_.species(z)->name;
+            if (asZoro.ability == "illusion") asZoro.ability.clear();
+            const battle::PredictedSet zp = battle::predictSet(asZoro, dex_);
+            // predictSet falls back to the revealed moves alone when no role
+            // fits; a compatible role always carries every revealed move plus
+            // a full pool, so a fit is a strict superset with tera options.
+            if (zp.possibleTeraTypes.empty() && !activeObs.moves.empty()) continue;
+            zoroId = z;
+            break;
         }
         const data::Species* zs = zoroId ? dex_.species(zoroId) : nullptr;
         const data::RandbatsSet* zset = zoroId ? dex_.randbats(zoroId) : nullptr;
         if (zs && zset) {
             auto& active = world.them.mons[world.them.active];
+            battle::ObservedPokemon asZoro = activeObs;
+            asZoro.species = zs->name;
+            if (asZoro.ability == "illusion") asZoro.ability.clear();
+            const battle::SampledRevealed drawn = battle::sampleRevealedSet(asZoro, dex_, rng_);
             search::SimMon zoro;
             zoro.c.level = zset->level;
             zoro.c.species = zs->name;
@@ -87,19 +101,9 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             zoro.c.hpPercent = active.c.hpPercent;  // what the fake shows
             zoro.c.boosts = active.c.boosts;
             zoro.c.status = active.c.status;
-            zoro.moves = zset->allMoves();
-            // Same population as the phantom-bench path below: a sampled role
-            // item, and the union threat flags the evaluator reads — an
-            // itemless, flagless Zoroark was invisible to the setup/heal/
-            // phaze terms and weightless for weight-based damage.
-            if (!zset->roles.empty()) {
-                const auto& role = zset->roles[std::uniform_int_distribution<size_t>(
-                    0, zset->roles.size() - 1)(rng_)];
-                if (!role.items.empty()) {
-                    zoro.c.item = util::toId(role.items[std::uniform_int_distribution<size_t>(
-                        0, role.items.size() - 1)(rng_)]);
-                }
-            }
+            zoro.c.item = active.c.itemGone ? std::string() : drawn.item;
+            zoro.c.itemGone = active.c.itemGone;
+            zoro.moves = drawn.moves.empty() ? zset->allMoves() : drawn.moves;
             for (const auto& mid : zoro.moves) {
                 if (mid == "bodypress") zoro.bodyPressThreat = true;
                 if (search::isPhazeMove(mid)) zoro.phazeThreat = true;
@@ -107,10 +111,12 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
                 if (search::isSustainedRecoveryId(mid) && mid != "painsplit") {
                     zoro.healThreat = true;
                 }
-                const data::MoveData* md = dex_.move(mid);
-                if (md && md->selfBoostSum > 0) zoro.setupThreat = true;
+                if (search::isSetupMoveId(mid)) zoro.setupThreat = true;
             }
             world.them.mons[world.them.active] = std::move(zoro);
+            battle::ObservedPokemon stub;
+            stub.species = zs->name;
+            revealedForBench.push_back(stub);
         }
     }
     // Phantom bench (round 2): give each world a CONCRETE sampled bench
@@ -122,7 +128,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
     // placeholder is never consulted in a sampled world.
     if (world.them.hiddenCount > 0) {
         const std::vector<battle::SampledOpponent> hidden = battle::sampleHiddenTeam(
-            state.opponentTeam(), world.them.hiddenCount, dex_, rng_);
+            revealedForBench, world.them.hiddenCount, dex_, rng_);
         for (const auto& hm : hidden) {
             search::SimMon m;
             m.c.level = hm.level;
@@ -146,9 +152,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
                 if (search::isSustainedRecoveryId(mid) && mid != "painsplit") {
                     m.healThreat = true;
                 }
-                const data::MoveData* md = dex_.move(mid);
-                if (!md) continue;
-                if (md->selfBoostSum > 0) m.setupThreat = true;
+                if (search::isSetupMoveId(mid)) m.setupThreat = true;
             }
             world.them.mons.push_back(std::move(m));
         }

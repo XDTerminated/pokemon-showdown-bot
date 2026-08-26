@@ -5,15 +5,7 @@
 
 #include "battle/request.h"
 
-static int failures = 0;
-
-#define CHECK(cond)                                                       \
-    do {                                                                  \
-        if (!(cond)) {                                                    \
-            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);   \
-            ++failures;                                                   \
-        }                                                                 \
-    } while (0)
+#include "check.h"
 
 namespace {
 
@@ -155,10 +147,5 @@ int main() {
         CHECK(req.has_value() && !req->reviving && !req->team[0].reviving);
     }
 
-    if (failures == 0) {
-        std::printf("OK: all request checks passed\n");
-        return 0;
-    }
-    std::printf("%d check(s) failed\n", failures);
-    return 1;
+    return finishSuite("request");
 }
