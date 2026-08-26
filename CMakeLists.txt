@@ -14,6 +14,9 @@ if(MINGW)
     # END of the single-pass link line.
     set(CMAKE_CXX_STANDARD_LIBRARIES
         "${CMAKE_CXX_STANDARD_LIBRARIES} -lws2_32 -lcrypt32 -lbcrypt")
+    # Statically link the GCC runtime into every target so the exes run
+    # without MSYS2 DLLs (ab/bin/ copies, plain cmd, the local A/B server).
+    add_link_options(-static)
 endif()
 
 # Everything the bot is, minus main() and the network layer: what the tests
@@ -52,22 +55,15 @@ add_executable(showdown-bot
     src/net/showdown_client.cpp
 )
 target_link_libraries(showdown-bot PRIVATE bot_core ixwebsocket::ixwebsocket)
-if(MINGW)
-    # Statically link the GCC runtime so the exe runs without MSYS2 DLLs.
-    target_link_options(showdown-bot PRIVATE -static)
-endif()
 
 enable_testing()
 
-# One test target per suite, all linking bot_core. WORKING_DIRECTORY is the
-# repo root so suites that load data/ find it.
-function(bot_test name)
-    add_executable(${name} tests/${ARGV1})
+# One test target per suite, all linking bot_core. The data directory is
+# passed explicitly (argv[1]) so the suites do not depend on the cwd.
+function(bot_test name source)
+    add_executable(${name} tests/${source})
     target_link_libraries(${name} PRIVATE bot_core)
-    if(MINGW)
-        target_link_options(${name} PRIVATE -static)
-    endif()
-    add_test(NAME ${name} COMMAND ${name} WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    add_test(NAME ${name} COMMAND ${name} ${CMAKE_SOURCE_DIR}/data)
 endfunction()
 
 bot_test(dex-test dex_test.cpp)
@@ -80,25 +76,13 @@ bot_test(policy-prior-test policy_prior_test.cpp)
 
 add_executable(send-queue-test tests/send_queue_test.cpp src/net/send_queue.cpp)
 target_include_directories(send-queue-test PRIVATE src)
-if(MINGW)
-    target_link_options(send-queue-test PRIVATE -static)
-endif()
 add_test(NAME send-queue-test COMMAND send-queue-test)
 
 add_executable(replay-extract tools/replay_extract.cpp)
 target_link_libraries(replay-extract PRIVATE bot_core)
-if(MINGW)
-    target_link_options(replay-extract PRIVATE -static)
-endif()
 
 add_executable(policy-featurize tools/policy_featurize.cpp)
 target_link_libraries(policy-featurize PRIVATE bot_core)
-if(MINGW)
-    target_link_options(policy-featurize PRIVATE -static)
-endif()
 
 add_executable(sim-fidelity tools/sim_fidelity.cpp)
 target_link_libraries(sim-fidelity PRIVATE bot_core)
-if(MINGW)
-    target_link_options(sim-fidelity PRIVATE -static)
-endif()
