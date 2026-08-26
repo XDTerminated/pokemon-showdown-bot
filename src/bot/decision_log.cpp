@@ -95,12 +95,12 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
     j["threatMax"] = threatMax;
     // Calibrated win probability at the decision (win_prob.h); -1 = no context.
     j["pwin"] = pwin;
-    write(j.dump(), /*flush=*/false);
+    write(j.dump(), /*flush=*/true);  // never leave a torn line behind a crash
 }
 
 void DecisionLog::logResult(const std::string& battleId, const std::string& result) {
     const nlohmann::json j{{"type", "result"}, {"battle", battleId}, {"result", result}};
-    write(j.dump(), /*flush=*/true);  // once per battle: labels must survive a crash
+    write(j.dump(), /*flush=*/true);
 }
 
 }  // namespace bot
