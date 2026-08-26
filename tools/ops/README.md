@@ -13,7 +13,7 @@ names (outN.txt) at the top of each file: EDIT THOSE FIRST for a new run.
 - endgame_conditional_pool.py / lead_conditional_pool.py — pool-run (A/B
   harness layout) conditionals: <=3-mon endgame WR, 2v1-ahead, held-lead,
   +1-mon@t25. Args: run dirs.
-- endgame_conditional_acct.py / onev1_acct.py — the same buckets for
+- endgame_conditional_acct.py — the same buckets (incl. true-1v1) for
   paired-run (acct dir layout) logs; edit the hardcoded paths/log names.
 
 Ops runbook bits that live in CLAUDE.md: resume recipes, machine-sleep
