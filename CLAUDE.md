@@ -203,9 +203,9 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
 - fix21: + opponent PP tracking, [from]-source discrimination, Ditto
   sampleWorld fix, decision-log `called`, review fixes.
 - fix22: + search-retry (rate-limited /search recovery) + gated leaf net.
-- fix23: + stochastic 1v1 endgame solver. **CHAMPION as of 2026-08-16**
-  (paired v3 vs fix22: overall null at p=0.816, 1v1 conversion 33% vs 17%
-  at p≈0.07 — promoted as the no-downside superset).
+- fix23: + stochastic 1v1 endgame solver. Champion 2026-08-16 to
+  2026-08-18 (paired v3 vs fix22: overall null at p=0.816, 1v1 conversion
+  33% vs 17% at p≈0.07 — promoted as the no-downside superset).
 - fix24: + the 28 deep-review bug fixes (sim rules, calc, manager, agent;
   docs/review-2026-08-11.md). Gauntlet PASSED 2026-08-16: 28-32 vs fix23
   (p=0.70), 30-30 vs fix21 (p=1.0) — both even, cleared as the base for
@@ -253,7 +253,7 @@ and consistency are the same variable.
 - **`ab\logs\run-<stamp>\`** — every pool A/B: `botA/B-out.log`, per-side
   `A\`/`B\` working dirs (configs + decisions), server logs.
 - **`ab\bin\`** — frozen binaries (lineage above) + `champion.exe`.
-  **champion.exe is fix23** (promoted 2026-08-16 after the paired v3 verdict).
+  **champion.exe is fix28** (promoted 2026-08-25 after the paired v6 verdict).
 - **Auto-memory** (`C:\Users\sgupt\.claude\projects\c--ProgramFolder-pokemon-showdown-bot\memory\`)
   — the closed-lane verdicts (compute, static eval, leaf distillation,
   environment drift). Read before proposing eval/compute work.
