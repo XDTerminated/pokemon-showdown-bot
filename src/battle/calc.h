@@ -65,10 +65,20 @@ struct DamageEstimate {
 };
 
 // Estimated damage of `move` from attacker into defender, as % of the
-// defender's max HP. Accounts for stats+boosts, STAB (incl. tera), type
-// effectiveness, weather, burn, and screens. Ignores abilities and items.
+// defender's max HP. Accounts for stats+boosts, STAB (incl. tera and
+// Adaptability), type effectiveness (Freeze-Dry, Scrappy, tera Stellar),
+// weather, burn, screens (Infiltrator), always-crit moves, multi-hit counts
+// (Loaded Dice / Skill Link / per-hit accuracy), form/weather/plate-typed
+// moves, the common power callbacks (weight, speed, HP, boost and status
+// based), and the abilities/items listed in calc.cpp's modifier chains
+// (Choice items, Life Orb, Expert Belt, type items, Guts, Huge Power,
+// Technician, Sheer Force, Tinted Lens, Mold Breaker, Unaware, Multiscale,
+// Filter, Thick Fat, Fluffy, Ice Scales, Sturdy / Focus Sash, Disguise,
+// Protosynthesis / Quark Drive, the Ruin auras, ...). Not modeled: random
+// crits, Analytic, Supreme Overlord, turn-order-conditional powers (Payback,
+// Avalanche, Lash Out).
 // Air Lock / Cloud Nine on either combatant suppresses every weather effect
-// (damage mods, sand SpD / snow Def, Weather Ball's type).
+// (damage mods, sand SpD / snow Def, Weather Ball's type and power).
 DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defender,
                               const data::MoveData& move, const data::Dex& dex,
                               const DamageContext& ctx = {});
@@ -88,17 +98,19 @@ void clearDamageMemo();
 bool weatherNegated(const Combatant& a, const Combatant& b);
 
 // Accuracy fraction after weather: Thunder/Hurricane can't miss in rain and
-// drop to 50% in sun; Blizzard can't miss in snow/hail. Pass the effective
+// drop to 50% in sun; Blizzard can't miss in snow. Pass the effective
 // weather ("" when an Air Lock / Cloud Nine active is suppressing it).
 double moveAccuracy(const data::MoveData& move, const std::string& weather);
+// ... plus the attacker's own modifiers: No Guard, Compound Eyes 1.3x,
+// Victory Star 1.1x, Hustle 0.8x on physical moves, Wide Lens 1.1x.
+double moveAccuracy(const data::MoveData& move, const std::string& weather,
+                    const Combatant& attacker);
 
 // Effective speed after boosts, item (Choice Scarf), weather abilities
-// (Swift Swim etc.), tailwind, and paralysis.
-double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& weather = "");
-
-// Type effectiveness helper that respects terastallization.
-double effectivenessVs(const std::string& moveType, const Combatant& defender,
-                       const data::Dex& dex);
+// (Swift Swim etc.), Protosynthesis / Quark Drive when Speed is their pick
+// (sun / Electric Terrain / Booster Energy), tailwind, and paralysis.
+double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& weather = "",
+                      const std::string& terrain = "");
 
 // Defender ability/item grants full immunity to this move: type absorbers
 // (Levitate/Earth Eater/Volt Absorb...), Bulletproof (ballistic flag),

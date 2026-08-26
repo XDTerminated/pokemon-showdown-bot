@@ -62,6 +62,15 @@ struct MoveData {
     // Thunder Wave is Electric and can't touch Ground types). Status moves
     // otherwise ignore the type chart (Glare paralyzes Ghosts).
     bool respectsTypeImmunity = false;
+    // Any "secondary"/"secondaries" entry at all (confusion, self-boosts,
+    // ... included): what Sheer Force deletes for its 1.3x. The three chance
+    // fields above only cover the effects the sim models.
+    bool hasSecondaries = false;
+    bool willCrit = false;         // Wicked Blow / Surging Strikes / Flower Trick: always crits
+    bool multiaccuracy = false;    // each hit rolls accuracy; the move stops on a miss
+    bool userFaints = false;       // Explosion class ("selfdestruct": always / ifHit)
+    bool needsRecharge = false;    // Hyper Beam class (flags.recharge)
+    bool isWind = false;           // flags.wind: Wind Rider immunity
     bool hasSecondaryEffect() const {
         return secondaryChance > 0 || flinchChance > 0 || targetDropChance > 0;
     }

@@ -98,7 +98,17 @@ Dex Dex::load(const std::string& dataDir) {
             m.isPowder = f.contains("powder");
             m.isBullet = f.contains("bullet");
             m.isSound = f.contains("sound");
+            m.isWind = f.contains("wind");
+            m.needsRecharge = f.contains("recharge");
         }
+        m.willCrit = entry.value("willCrit", false);
+        m.multiaccuracy = entry.value("multiaccuracy", false);
+        // "selfdestruct": "always" (Explosion) or "ifHit" (Memento, Healing
+        // Wish, Final Gambit) — either way the user faints when the move runs.
+        m.userFaints = entry.contains("selfdestruct") && entry["selfdestruct"].is_string();
+        m.hasSecondaries = (entry.contains("secondary") && entry["secondary"].is_object()) ||
+                           (entry.contains("secondaries") && entry["secondaries"].is_array() &&
+                            !entry["secondaries"].empty());
         // Foe-targeting: single-target and spread moves aimed at the other
         // side (Good as Gold / Prankster-vs-Dark checks); "self"/"allySide"/
         // "foeSide" (hazards) and field moves are not blocked by those.

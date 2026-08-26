@@ -11,10 +11,12 @@
 // modes exist and must not be mixed up:
 //   - plain floor: base damage steps, stat boosts, crit, the random roll,
 //     type effectiveness (repeated floor-halving)
-//   - pokeRound (round half DOWN): "modifier"-class multipliers — weather,
-//     STAB, burn, screens
-// Every multiplier we use is a multiple of 0.5, which doubles represent
-// exactly, so double math with these two roundings matches the integer sim.
+//   - pokeRound (round half DOWN): "modifier"-class multipliers that are
+//     exact in binary — weather 1.5/0.5, STAB 1.5/2.0/2.25
+//   - 4096 fixed point (chainMod + modify4096): everything the sim runs
+//     through chainModify — base-power, stat and final-damage modifiers,
+//     where 1.3x is really 5324/4096 or 5325/4096 and the chain rounds once
+//     at the end. Double math with 1.3 differs from the sim at exact ties.
 
 namespace battle::calc {
 
@@ -26,6 +28,16 @@ double tr(double x) {
 
 double pokeRound(double x) {
     return std::ceil(x - 0.5);  // 91.5 -> 91, 91.6 -> 92
+}
+
+// sim/battle.ts chainModify: accumulate a modifier in 4096 units (half up).
+int chainMod(int previous, int next) {
+    return static_cast<int>((static_cast<long long>(previous) * next + 2048) >> 12);
+}
+
+// sim/battle.ts modify: apply an accumulated 4096-unit modifier (half DOWN).
+int modify4096(int value, int modifier) {
+    return static_cast<int>((static_cast<long long>(value) * modifier + 2047) >> 12);
 }
 
 // floor(stat * num/den) with the exact stage fractions from the boost table.
@@ -168,22 +180,58 @@ uint64_t damageKey(const Combatant& attacker, const Combatant& defender,
 }
 
 // Type effectiveness as doubling steps: +1 per 2x, -1 per 0.5x, immune sentinel.
-int typeModSteps(const std::string& moveType, const Combatant& defender,
-                 const data::Dex& dex) {
-    // Terastallization replaces the defensive typing with the tera type alone.
+// Struggle is typeless (neutral into everything, Ghost included); Freeze-Dry
+// is super effective on Water; Scrappy / Mind's Eye let Normal and Fighting
+// hit Ghosts; tera Stellar keeps the original defensive typing.
+int typeModSteps(const std::string& moveType, const data::MoveData& move,
+                 const Combatant& attacker, const Combatant& defender, const data::Dex& dex) {
+    if (moveType.empty()) return 0;  // typeless (Struggle)
+    const bool useTera = !defender.teraType.empty() && defender.teraType != "Stellar";
     const std::vector<std::string> teraTypes =
-        defender.teraType.empty() ? std::vector<std::string>{}
-                                  : std::vector<std::string>{defender.teraType};
-    const std::vector<std::string>& defTypes =
-        defender.teraType.empty() ? defender.types : teraTypes;
+        useTera ? std::vector<std::string>{defender.teraType} : std::vector<std::string>{};
+    const std::vector<std::string>& defTypes = useTera ? teraTypes : defender.types;
+    const bool ghostHitter = attacker.ability == "scrappy" || attacker.ability == "mindseye";
     int steps = 0;
     for (const auto& t : defTypes) {
-        const double eff = dex.effectiveness(moveType, {t});
+        if (move.name == "Freeze-Dry" && t == "Water") {
+            ++steps;
+            continue;
+        }
+        double eff = dex.effectiveness(moveType, {t});
+        if (eff == 0.0 && ghostHitter && t == "Ghost" &&
+            (moveType == "Normal" || moveType == "Fighting")) {
+            eff = 1.0;
+        }
         if (eff == 0.0) return kImmune;
         if (eff == 2.0) ++steps;
         if (eff == 0.5) --steps;
     }
     return steps;
+}
+
+// Which non-HP stat Protosynthesis / Quark Drive boosts, or "" when the
+// ability is dormant. Active under sun (Proto) / Electric Terrain (Quark) or
+// while holding Booster Energy (consumed on entry; the boost persists until
+// the mon switches out, so an unconsumed Booster Energy reads as active —
+// only Paradox mons hold it, so an unknown ability with the item counts).
+// The boosted stat is the highest raw stat, first in atk/def/spa/spd/spe
+// order on ties (the sim's getBestStat, strict >).
+std::string paradoxBoostedStat(const Combatant& mon, const std::string& weather,
+                               const std::string& terrain) {
+    const bool booster = mon.item == "boosterenergy" &&
+                         (mon.ability.empty() || mon.ability == "protosynthesis" ||
+                          mon.ability == "quarkdrive");
+    const bool proto = mon.ability == "protosynthesis" && weather == "SunnyDay";
+    const bool quark = mon.ability == "quarkdrive" && terrain == "electricterrain";
+    if (!booster && !proto && !quark) return "";
+    const int vals[5] = {mon.stats.atk, mon.stats.def, mon.stats.spa, mon.stats.spd,
+                         mon.stats.spe};
+    static const char* const kNames[5] = {"atk", "def", "spa", "spd", "spe"};
+    int best = 0;
+    for (int i = 1; i < 5; ++i) {
+        if (vals[i] > vals[best]) best = i;
+    }
+    return kNames[best];
 }
 
 }  // namespace
@@ -222,24 +270,28 @@ bool isGroundedMon(const Combatant& mon) {
     return mon.ability != "levitate" && mon.item != "airballoon";
 }
 
-double effectivenessVs(const std::string& moveType, const Combatant& defender,
-                       const data::Dex& dex) {
-    if (!defender.teraType.empty()) return dex.effectiveness(moveType, {defender.teraType});
-    return dex.effectiveness(moveType, defender.types);
-}
+namespace {
 
 // STAB: 1.5 for original types; tera doubles it to 2.0 only when the tera type
 // matches an original type; tera into a new type gives that type 1.5 while
-// original types keep their 1.5. (Adaptability etc. ignored.)
-static double stabMultiplier(const Combatant& attacker, const std::string& moveType) {
+// original types keep their 1.5. Adaptability raises 1.5 -> 2.0 and 2.0 ->
+// 2.25, judged on the CURRENT typing (a tera-Water Crawdaunt's Knock Off is
+// plain 1.5). Struggle is typeless: never STAB. Tera Stellar: original STAB.
+double stabMultiplier(const Combatant& attacker, const data::MoveData& move,
+                      const std::string& moveType) {
+    if (moveType.empty() || move.name == "Struggle") return 1.0;
     const bool originalType = hasType(attacker.types, moveType);
-    if (!attacker.teraType.empty() && attacker.teraType == moveType) {
-        return originalType ? 2.0 : 1.5;
+    const bool teraMatch = !attacker.teraType.empty() && attacker.teraType == moveType;
+    const bool teraElsewhere =
+        !attacker.teraType.empty() && attacker.teraType != "Stellar" && !teraMatch;
+    double stab = teraMatch ? (originalType ? 2.0 : 1.5) : originalType ? 1.5 : 1.0;
+    if (attacker.ability == "adaptability" && stab >= 1.5) {
+        // Current typing: after an off-type tera the original types are gone.
+        const bool currentType = teraMatch || (!teraElsewhere && originalType);
+        if (currentType) stab = stab == 2.0 ? 2.25 : 2.0;
     }
-    return originalType ? 1.5 : 1.0;
+    return stab;
 }
-
-namespace {
 
 // data/moves.json stores one fixed type per move, but a few moves change type
 // with the user's form or the weather. Resolved here so every caller (search,
@@ -264,15 +316,38 @@ std::string resolveMoveType(const data::MoveData& move, const Combatant& attacke
     if (move.name == "Weather Ball") {
         if (weather == "SunnyDay") return "Fire";
         if (weather == "RainDance") return "Water";
-        if (weather == "Snow" || weather == "Hail") return "Ice";
+        if (weather == "Snow") return "Ice";
         if (weather == "Sandstorm") return "Rock";
         return move.type;
     }
     if (move.name == "Tera Blast") {
         // Becomes the user's tera type once terastallized (regression: a +2
-        // tera-Fighting Tera Blast priced as neutral Normal OHKO'd us).
-        if (!attacker.teraType.empty()) return attacker.teraType;
+        // tera-Fighting Tera Blast priced as neutral Normal OHKO'd us). Tera
+        // Stellar's typeless variant is priced as plain Normal.
+        if (!attacker.teraType.empty() && attacker.teraType != "Stellar") {
+            return attacker.teraType;
+        }
         return move.type;
+    }
+    if (move.name == "Judgment") {
+        // Arceus's plate type == the forme's sole type (Arceus-Fire is Fire).
+        return attacker.types.empty() ? move.type : attacker.types[0];
+    }
+    if (move.name == "Revelation Dance") {
+        // The user's current primary type (tera type once terastallized).
+        if (!attacker.teraType.empty() && attacker.teraType != "Stellar") {
+            return attacker.teraType;
+        }
+        return attacker.types.empty() ? move.type : attacker.types[0];
+    }
+    if (move.name == "Struggle") return "";  // typeless
+    if (move.type == "Normal") {
+        // -ate abilities retype Normal moves (and add 1.2x power, see the
+        // BasePower chain).
+        if (attacker.ability == "pixilate") return "Fairy";
+        if (attacker.ability == "galvanize") return "Electric";
+        if (attacker.ability == "aerilate") return "Flying";
+        if (attacker.ability == "refrigerate") return "Ice";
     }
     return move.type;
 }
@@ -303,6 +378,12 @@ bool defenderImmuneToMove(const Combatant& defender, const data::MoveData& move,
     if (moveType == "Grass" && a == "sapsipper") return true;
     if (a == "bulletproof" && move.isBullet) return true;
     if (a == "soundproof" && move.isSound) return true;
+    if (a == "windrider" && move.isWind) return true;
+    // Queenly Majesty / Dazzling / Armor Tail block opposing priority moves.
+    if ((a == "queenlymajesty" || a == "dazzling" || a == "armortail") && move.priority > 0 &&
+        move.targetsFoe) {
+        return true;
+    }
     if (a == "goodasgold" && move.category == data::MoveCategory::Status &&
         move.targetsFoe) {
         return true;
@@ -322,8 +403,22 @@ double moveAccuracy(const data::MoveData& move, const std::string& weather) {
         if (weather == "RainDance") return 1.0;
         if (weather == "SunnyDay") return 0.5;
     }
-    if (move.name == "Blizzard" && (weather == "Snow" || weather == "Hail")) return 1.0;
+    if (move.name == "Blizzard" && weather == "Snow") return 1.0;
     return move.accuracyFraction();
+}
+
+double moveAccuracy(const data::MoveData& move, const std::string& weather,
+                    const Combatant& attacker) {
+    if (attacker.ability == "noguard") return 1.0;
+    double acc = moveAccuracy(move, weather);
+    if (acc >= 1.0 && move.accuracy < 0) return 1.0;  // "can't miss" stays exempt
+    if (attacker.ability == "compoundeyes") acc *= 1.3;
+    if (attacker.ability == "victorystar") acc *= 1.1;
+    if (attacker.ability == "hustle" && move.category == data::MoveCategory::Physical) {
+        acc *= 0.8;
+    }
+    if (attacker.item == "widelens") acc *= 1.1;
+    return std::min(1.0, acc);
 }
 
 uint64_t estimateDamageCalls() {
@@ -340,20 +435,87 @@ void clearDamageMemo() {
 
 namespace {
 
+// Attacker abilities that make the defender's ability not exist for the move
+// (Mold Breaker class): every immunity, halver, Sturdy, Disguise, Unaware,
+// Wonder Guard ... Items (Air Balloon) still apply.
+bool breaksMold(const std::string& ability) {
+    return ability == "moldbreaker" || ability == "teravolt" || ability == "turboblaze";
+}
+
+// Type-boosting held items: 1.2x base power on moves of the listed type.
+// Species-locked items (plates, masks, the Origin-forme orbs, Soul Dew) only
+// appear on their species in randbats, so no species check is needed here.
+std::string itemBoostedType(const std::string& item) {
+    static const std::unordered_map<std::string, std::string> kTable = {
+        {"dracoplate", "Dragon"},  {"flameplate", "Fire"},     {"earthplate", "Ground"},
+        {"fistplate", "Fighting"}, {"meadowplate", "Grass"},   {"toxicplate", "Poison"},
+        {"stoneplate", "Rock"},    {"ironplate", "Steel"},     {"insectplate", "Bug"},
+        {"dreadplate", "Dark"},    {"zapplate", "Electric"},   {"pixieplate", "Fairy"},
+        {"skyplate", "Flying"},    {"spookyplate", "Ghost"},   {"icicleplate", "Ice"},
+        {"mindplate", "Psychic"},  {"splashplate", "Water"},   {"silkscarf", "Normal"},
+        {"magnet", "Electric"},    {"silverpowder", "Bug"},    {"charcoal", "Fire"},
+        {"mysticwater", "Water"},  {"miracleseed", "Grass"},   {"blackbelt", "Fighting"},
+        {"poisonbarb", "Poison"},  {"softsand", "Ground"},     {"sharpbeak", "Flying"},
+        {"twistedspoon", "Psychic"}, {"hardstone", "Rock"},    {"spelltag", "Ghost"},
+        {"dragonfang", "Dragon"},  {"blackglasses", "Dark"},   {"metalcoat", "Steel"},
+        {"nevermeltice", "Ice"},   {"fairyfeather", "Fairy"},
+    };
+    const auto it = kTable.find(item);
+    return it == kTable.end() ? "" : it->second;
+}
+
+// Items the sim refuses to remove (Knock Off deals no bonus damage and the
+// item stays): Arceus plates, Ogerpon masks, the Origin-forme orbs, the
+// Rusted weapons, Booster Energy on a Paradox mon. Sticky Hold likewise.
+bool itemUnremovable(const Combatant& d) {
+    if (d.ability == "stickyhold") return true;
+    const std::string& it = d.item;
+    if (it.empty()) return false;
+    const auto endsWith = [&](const char* suffix) {
+        const size_t n = std::strlen(suffix);
+        return it.size() >= n && it.compare(it.size() - n, n, suffix) == 0;
+    };
+    if (endsWith("plate") && d.species.rfind("Arceus", 0) == 0) return true;
+    if (endsWith("mask") && d.species.rfind("Ogerpon", 0) == 0) return true;
+    if (it == "rustedsword" || it == "rustedshield") return true;
+    if (it == "adamantcrystal" || it == "lustrousglobe" || it == "griseouscore") return true;
+    if (it == "boosterenergy") return true;  // only Paradox mons hold it
+    return false;
+}
+
 // The full damage pipeline (uncached). Public estimateDamage wraps it with
 // the thread-local memo above.
-DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defender,
+//
+// Modifier placement mirrors the sim's three chains, each accumulated in
+// 4096-fixed-point (chainMod) and applied once (modify4096):
+//   - BasePower chain (Technician, type items, terrain, Sheer Force, ...)
+//   - stat chains: boosts first (floor table), then Choice Band / Guts /
+//     Assault Vest / Ruin auras / Thick Fat class as ModifyAtk/Def modifiers
+//   - ModifyDamage chain (screens, Life Orb, Expert Belt, Multiscale, ...)
+// Within a chain the sim orders handlers by effect priority and speed; we use
+// a fixed order, which can differ from the sim by one HP on exact ties.
+DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defenderIn,
                              const data::MoveData& move, const data::Dex& dex,
                              const DamageContext& ctx) {
     DamageEstimate out;
     if (move.category == data::MoveCategory::Status) return out;
+
+    // Mold Breaker: the defender's ability is blanked for this move.
+    Combatant moldBroken;
+    const Combatant* defPtr = &defenderIn;
+    if (breaksMold(attacker.ability) && !defenderIn.ability.empty()) {
+        moldBroken = defenderIn;
+        moldBroken.ability.clear();
+        defPtr = &moldBroken;
+    }
+    const Combatant& defender = *defPtr;
 
     // Air Lock / Cloud Nine on either active nullifies every weather effect
     // (a Rain-boosted Water gKO into a Golduck's Cloud Nine was 33% short).
     const std::string weather = weatherNegated(attacker, defender) ? "" : ctx.weather;
 
     const std::string moveType = resolveMoveType(move, attacker, weather);
-    const int steps = typeModSteps(moveType, defender, dex);
+    int steps = typeModSteps(moveType, move, attacker, defender, dex);
     if (steps == kImmune) return out;
     if (defenderImmuneToMove(defender, move, moveType)) return out;
     if (defender.ability == "wonderguard" && steps <= 0) return out;
@@ -361,6 +523,11 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     if (move.priority > 0 && ctx.terrain == "psychicterrain" && isGroundedMon(defender)) {
         return out;
     }
+    // Poltergeist fails against a target that holds nothing.
+    if (move.name == "Poltergeist" && defender.itemGone) return out;
+    // Tera Shell (Terapagos-Terastal at full HP): nothing is better than
+    // not-very-effective.
+    if (defender.ability == "terashell" && defender.hpPercent >= 100 && steps >= 0) steps = -1;
 
     // Fixed-damage moves (Seismic Toss / Night Shade: the user's level; Dragon
     // Rage / Sonic Boom: a flat number) bypass every modifier — boosts, STAB,
@@ -388,9 +555,9 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
         return out;
     }
 
-    // Variable-power moves ship basePower 0 in the data; resolve the real
-    // power here so they price like the moves they are (regression: a Grass
-    // Knot Minun read as harmless and killed two mons).
+    // Variable-power moves ship basePower 0 (or a placeholder) in the data;
+    // resolve the real power here so they price like the moves they are
+    // (regression: a Grass Knot Minun read as harmless and killed two mons).
     int variablePower = 0;
     if (move.name == "Grass Knot" || move.name == "Low Kick") {
         // Defender WEIGHT based.
@@ -436,45 +603,116 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
         const int atkSpe = std::max(1, boostedStat(attacker.stats.spe, attacker.boosts.spe));
         const int defSpe = boostedStat(defender.stats.spe, defender.boosts.spe);
         variablePower = std::min(150, 25 * defSpe / atkSpe + 1);
+    } else if (move.name == "Weather Ball") {
+        // Doubles to 100 in any weather, on top of the type change.
+        variablePower = weather.empty() ? move.basePower : move.basePower * 2;
+    } else if (move.name == "Hex") {
+        variablePower = defender.status.empty() ? move.basePower : move.basePower * 2;
+    } else if (move.name == "Eruption" || move.name == "Water Spout" ||
+               move.name == "Dragon Energy") {
+        // 150 * currentHP / maxHP, floored, minimum 1.
+        variablePower = std::max(1, move.basePower * attacker.hpPercent / 100);
     }
     if (move.basePower <= 0 && variablePower <= 0) return out;
 
-    const bool physical = move.category == data::MoveCategory::Physical;
+    bool physical = move.category == data::MoveCategory::Physical;
+    // Tera Blast turns physical when the terastallized user's Attack beats
+    // its Special Attack (boosts included, modifiers excluded — the sim's
+    // getStat(stat, false, true)).
+    if (move.name == "Tera Blast" && !attacker.teraType.empty() &&
+        boostedStat(attacker.stats.atk, attacker.boosts.atk) >
+            boostedStat(attacker.stats.spa, attacker.boosts.spa)) {
+        physical = true;
+    }
+    // Always-crit moves: 1.5x, the attacker's negative offensive stages and
+    // the defender's positive defensive stages are ignored, screens are
+    // bypassed. (Random crits — 1/24 — are not modeled.)
+    const bool crit = move.willCrit;
 
-    // Stat-override moves: Body Press attacks with the user's Defense;
-    // Foul Play attacks with the TARGET's Attack (and its boosts).
+    // Stat-override moves: Body Press attacks with the user's Defense (and
+    // the user's DEFENSIVE modifiers — Eviolite, an opposing Sword of Ruin —
+    // not Choice Band / Guts / Huge Power); Foul Play attacks with the
+    // TARGET's Attack, its boosts and its own offensive modifiers.
     const bool bodyPress = move.name == "Body Press";
     const bool foulPlay = move.name == "Foul Play";
+    const Combatant& atkSource = foulPlay ? defender : attacker;
 
     int rawAtk = bodyPress   ? attacker.stats.def
                  : foulPlay  ? defender.stats.atk
                  : physical  ? attacker.stats.atk
                              : attacker.stats.spa;
-    // Attacker ability/item stat modifiers (approximated as flat stat mods).
-    if (physical && (attacker.ability == "hugepower" || attacker.ability == "purepower")) {
-        rawAtk *= 2;
-    }
-    if (physical && attacker.ability == "guts" && !attacker.status.empty()) {
-        rawAtk = rawAtk * 3 / 2;
-    }
-    if (attacker.ability == "waterbubble" && moveType == "Water") rawAtk *= 2;
-    if (attacker.ability == "transistor" && moveType == "Electric") {
-        rawAtk = rawAtk * 13 / 10;
-    }
-    if (physical && attacker.item == "choiceband") rawAtk = rawAtk * 3 / 2;
-    if (!physical && attacker.item == "choicespecs") rawAtk = rawAtk * 3 / 2;
-    if (attacker.item == "lightball") rawAtk *= 2;  // only appears on Pikachu
-    // Ruin abilities: the opposing field aura (0.75 to the relevant stat).
-    if (physical && defender.ability == "tabletsofruin") rawAtk = rawAtk * 3 / 4;
-    if (!physical && defender.ability == "vesselofruin") rawAtk = rawAtk * 3 / 4;
+    int atkStages = bodyPress ? attacker.boosts.def
+                    : foulPlay ? defender.boosts.atk
+                    : physical ? attacker.boosts.atk
+                               : attacker.boosts.spa;
+    // Unaware defenders ignore the attacker's offensive stages; a crit ignores
+    // the attacker's NEGATIVE stages.
+    if (defender.ability == "unaware") atkStages = 0;
+    if (crit) atkStages = std::max(0, atkStages);
 
-    // Unaware defenders ignore the attacker's offensive stages.
-    const int atkStages = defender.ability == "unaware" ? 0
-                          : bodyPress                   ? attacker.boosts.def
-                          : foulPlay                    ? defender.boosts.atk
-                          : physical                    ? attacker.boosts.atk
-                                                        : attacker.boosts.spa;
-    const int atkStat = boostedStat(rawAtk, atkStages);
+    // Attack-side modifier chain (ModifyAtk / ModifySpA), applied after boosts.
+    int atkMod = 4096;
+    if (bodyPress) {
+        // Body Press reads the user's Def through the ModifyDef chain.
+        if (attacker.ability == "furcoat") atkMod = chainMod(atkMod, 8192);
+        if (attacker.item == "eviolite" && attacker.nfe) atkMod = chainMod(atkMod, 6144);
+        if (defender.ability == "swordofruin") atkMod = chainMod(atkMod, 3072);
+    } else {
+        const std::string& srcAbility = atkSource.ability;
+        const std::string& srcItem = atkSource.item;
+        if (physical && (srcAbility == "hugepower" || srcAbility == "purepower")) {
+            atkMod = chainMod(atkMod, 8192);
+        }
+        if (physical && srcAbility == "guts" && !atkSource.status.empty()) {
+            atkMod = chainMod(atkMod, 6144);
+        }
+        if (physical && srcAbility == "hustle") atkMod = chainMod(atkMod, 6144);
+        if (physical && srcAbility == "toxicboost" &&
+            (atkSource.status == "psn" || atkSource.status == "tox")) {
+            atkMod = chainMod(atkMod, 6144);
+        }
+        if (!physical && srcAbility == "flareboost" && atkSource.status == "brn") {
+            atkMod = chainMod(atkMod, 6144);
+        }
+        if (physical && srcAbility == "slowstart") atkMod = chainMod(atkMod, 2048);
+        if (srcAbility == "waterbubble" && moveType == "Water") atkMod = chainMod(atkMod, 8192);
+        if (srcAbility == "transistor" && moveType == "Electric") {
+            atkMod = chainMod(atkMod, 5325);
+        }
+        if (srcAbility == "dragonsmaw" && moveType == "Dragon") atkMod = chainMod(atkMod, 6144);
+        if (srcAbility == "rockypayload" && moveType == "Rock") atkMod = chainMod(atkMod, 6144);
+        if (physical && srcAbility == "orichalcumpulse" && weather == "SunnyDay") {
+            atkMod = chainMod(atkMod, 5461);
+        }
+        if (!physical && srcAbility == "hadronengine" && ctx.terrain == "electricterrain") {
+            atkMod = chainMod(atkMod, 5461);
+        }
+        // Protosynthesis / Quark Drive: 1.3x to the highest stat when active.
+        const std::string paradox = paradoxBoostedStat(atkSource, weather, ctx.terrain);
+        if ((physical && paradox == "atk") || (!physical && paradox == "spa")) {
+            atkMod = chainMod(atkMod, 5325);
+        }
+        if (physical && srcItem == "choiceband") atkMod = chainMod(atkMod, 6144);
+        if (!physical && srcItem == "choicespecs") atkMod = chainMod(atkMod, 6144);
+        if (srcItem == "lightball") atkMod = chainMod(atkMod, 8192);  // only on Pikachu
+        // Ruin abilities: the opposing field aura (0.75 to the relevant stat).
+        if (physical && defender.ability == "tabletsofruin") atkMod = chainMod(atkMod, 3072);
+        if (!physical && defender.ability == "vesselofruin") atkMod = chainMod(atkMod, 3072);
+        // Stakeout doubles the attacking stat into a target that switched in.
+        if (attacker.ability == "stakeout" && ctx.defenderSwitchedIn) {
+            atkMod = chainMod(atkMod, 8192);
+        }
+        // Defender abilities the sim implements as attacker-stat halvers.
+        if (defender.ability == "thickfat" && (moveType == "Fire" || moveType == "Ice")) {
+            atkMod = chainMod(atkMod, 2048);
+        }
+        if (defender.ability == "heatproof" && moveType == "Fire") atkMod = chainMod(atkMod, 2048);
+        if (defender.ability == "waterbubble" && moveType == "Fire") atkMod = chainMod(atkMod, 2048);
+        if (defender.ability == "purifyingsalt" && moveType == "Ghost") {
+            atkMod = chainMod(atkMod, 2048);
+        }
+    }
+    const int atkStat = std::max(1, modify4096(boostedStat(rawAtk, atkStages), atkMod));
 
     // Psyshock / Psystrike / Secret Sword are special attacks that hit the
     // target's DEFENSE: everything Def-sided (stat, stages, Fur Coat, snow)
@@ -484,37 +722,48 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
                             move.name == "Secret Sword";
     const bool defendsWithDef = physical || targetsDef;
 
-    int rawDef = defendsWithDef ? defender.stats.def : defender.stats.spd;
-    if (defendsWithDef && defender.ability == "furcoat") rawDef *= 2;
-    if (!defendsWithDef && defender.item == "assaultvest") rawDef = rawDef * 3 / 2;
-    if (defender.item == "eviolite" && defender.nfe) rawDef = rawDef * 3 / 2;
-    if (defendsWithDef && attacker.ability == "swordofruin") rawDef = rawDef * 3 / 4;
-    if (!defendsWithDef && attacker.ability == "beadsofruin") rawDef = rawDef * 3 / 4;
+    const int rawDef = defendsWithDef ? defender.stats.def : defender.stats.spd;
+    int defStages = defendsWithDef ? defender.boosts.def : defender.boosts.spd;
+    // Unaware attackers ignore the defender's defensive stages; a crit ignores
+    // the defender's POSITIVE stages.
+    if (attacker.ability == "unaware") defStages = 0;
+    if (crit) defStages = std::min(0, defStages);
 
-    // Unaware attackers ignore the defender's defensive stages.
-    const int defStages =
-        attacker.ability == "unaware"
-            ? 0
-            : (defendsWithDef ? defender.boosts.def : defender.boosts.spd);
-    int defStat = boostedStat(rawDef, defStages);
+    // Defense-side modifier chain (ModifyDef / ModifySpD).
+    int defMod = 4096;
+    if (defendsWithDef && defender.ability == "furcoat") defMod = chainMod(defMod, 8192);
+    if (!defendsWithDef && defender.item == "assaultvest") defMod = chainMod(defMod, 6144);
+    if (defender.item == "eviolite" && defender.nfe) defMod = chainMod(defMod, 6144);
+    if (defendsWithDef && attacker.ability == "swordofruin") defMod = chainMod(defMod, 3072);
+    if (!defendsWithDef && attacker.ability == "beadsofruin") defMod = chainMod(defMod, 3072);
     // Sand grants Rock-types 1.5x SpD; snow grants Ice-types 1.5x Def (gen 9).
     // Keyed on CURRENT typing: tera replaces the defensive types wholesale.
     const auto defenderHasType = [&](const char* t) {
-        return defender.teraType.empty() ? hasType(defender.types, t)
-                                         : defender.teraType == t;
+        return defender.teraType.empty() || defender.teraType == "Stellar"
+                   ? hasType(defender.types, t)
+                   : defender.teraType == t;
     };
     if (!defendsWithDef && weather == "Sandstorm" && defenderHasType("Rock")) {
-        defStat = defStat * 3 / 2;
+        defMod = chainMod(defMod, 6144);
     }
     if (defendsWithDef && weather == "Snow" && defenderHasType("Ice")) {
-        defStat = defStat * 3 / 2;
+        defMod = chainMod(defMod, 6144);
     }
-    if (defStat < 1) defStat = 1;
+    const std::string defParadox = paradoxBoostedStat(defender, weather, ctx.terrain);
+    if ((defendsWithDef && defParadox == "def") || (!defendsWithDef && defParadox == "spd")) {
+        defMod = chainMod(defMod, 5325);
+    }
+    const int defStat = std::max(1, modify4096(boostedStat(rawDef, defStages), defMod));
 
-    // Terastallized attackers get a minimum 60 BP on weak tera-type moves.
+    // --- Base power: callbacks first, then the BasePower modifier chain. ---
     int basePower = variablePower > 0 ? variablePower : move.basePower;
+    // Terastallized attackers get a minimum 60 BP on weak tera-type moves —
+    // except multi-hit moves and power callbacks (the sim's exemption), so
+    // Population Bomb / Dragon Darts / Triple Axel keep their per-hit power.
+    const bool powerCallback = variablePower > 0;
     if (!attacker.teraType.empty() && attacker.teraType == moveType && basePower < 60 &&
-        move.priority <= 0) {
+        move.priority <= 0 && move.expectedHits <= 1 && !move.variableMultihit &&
+        !powerCallback) {
         basePower = 60;
     }
     // Facade doubles against burn/poison/paralysis (and, below, is exempt from
@@ -525,60 +774,69 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
                    attacker.status == "tox" || attacker.status == "par")) {
         basePower *= 2;
     }
+    // Solar Beam is halved in any non-sun weather.
+    if (move.name == "Solar Beam" && !weather.empty() && weather != "SunnyDay") {
+        basePower = basePower / 2;
+    }
+
+    int bpMod = 4096;
+    // -ate abilities: Normal moves become the ability's type and get 1.2x.
+    const bool ateBoost = move.type == "Normal" && moveType != move.type && move.name != "Struggle" &&
+                          (attacker.ability == "pixilate" || attacker.ability == "galvanize" ||
+                           attacker.ability == "aerilate" || attacker.ability == "refrigerate");
+    if (ateBoost) bpMod = chainMod(bpMod, 4915);
+    if (attacker.ability == "technician" && basePower <= 60) bpMod = chainMod(bpMod, 6144);
     // Knock Off is 1.5x into a target actually holding something it can lose.
     // Keyed on itemGone, NOT item.empty(): the opponent's item is usually just
-    // unknown, and in randbats every set carries one. Sticky Hold makes the
-    // item unremovable, so the boost does not apply. Measured over 2000 human
-    // replays before this existed: 3146 real Knock Offs, 82.6% landed outside
-    // the predicted roll range, under-predicted by 7.1pp on average - the
-    // single most-used move in the format.
-    if (move.name == "Knock Off" && !defender.itemGone &&
-        defender.ability != "stickyhold") {
-        basePower = basePower * 3 / 2;
+    // unknown, and in randbats every set carries one. Unremovable items
+    // (Sticky Hold, plates, masks, ...) grant nothing. Measured over 2000
+    // human replays before this existed: 3146 real Knock Offs, 82.6% landed
+    // outside the predicted roll range, under-predicted by 7.1pp on average -
+    // the single most-used move in the format.
+    if (move.name == "Knock Off" && !defender.itemGone && !itemUnremovable(defender)) {
+        bpMod = chainMod(bpMod, 6144);
     }
-    if (attacker.ability == "technician" && basePower <= 60) basePower = basePower * 3 / 2;
-    if (attacker.ability == "strongjaw" && move.isBite) basePower = basePower * 3 / 2;
-    if (attacker.ability == "sharpness" && move.isSlicing) basePower = basePower * 3 / 2;
-    if (attacker.ability == "megalauncher" && move.isPulse) basePower = basePower * 3 / 2;
-    if (attacker.ability == "ironfist" && move.isPunch) basePower = basePower * 6 / 5;
-    if (attacker.ability == "toughclaws" && move.makesContact) basePower = basePower * 13 / 10;
+    if (attacker.ability == "strongjaw" && move.isBite) bpMod = chainMod(bpMod, 6144);
+    if (attacker.ability == "sharpness" && move.isSlicing) bpMod = chainMod(bpMod, 6144);
+    if (attacker.ability == "megalauncher" && move.isPulse) bpMod = chainMod(bpMod, 6144);
+    if (attacker.ability == "ironfist" && move.isPunch) bpMod = chainMod(bpMod, 4915);
+    if (attacker.ability == "toughclaws" && move.makesContact) bpMod = chainMod(bpMod, 5325);
+    if (attacker.ability == "reckless" && (move.recoilFraction > 0 || move.hasCrashDamage)) {
+        bpMod = chainMod(bpMod, 4915);
+    }
+    if (attacker.ability == "sandforce" && weather == "Sandstorm" &&
+        (moveType == "Rock" || moveType == "Ground" || moveType == "Steel")) {
+        bpMod = chainMod(bpMod, 5325);
+    }
+    if (attacker.ability == "sheerforce" && move.hasSecondaries) bpMod = chainMod(bpMod, 5325);
     // Pinch abilities: 1.5x power on the matching type below 1/3 HP.
     if (attacker.hpPercent <= 33 &&
         ((attacker.ability == "blaze" && moveType == "Fire") ||
          (attacker.ability == "torrent" && moveType == "Water") ||
          (attacker.ability == "overgrow" && moveType == "Grass") ||
          (attacker.ability == "swarm" && moveType == "Bug"))) {
-        basePower = basePower * 3 / 2;
+        bpMod = chainMod(bpMod, 6144);
     }
-
-    // base = tr(tr(tr(tr(2L/5 + 2) * BP * Atk) / Def) / 50) + 2
-    double base = tr(2.0 * attacker.level / 5.0 + 2.0);
-    base = tr(base * basePower * atkStat);
-    base = tr(base / defStat);
-    base = tr(base / 50.0);
-    base += 2.0;
-
-    // Weather is a modifier applied BEFORE the random roll.
-    double weatherMod = 1.0;
-    if (weather == "RainDance") {
-        weatherMod = moveType == "Water" ? 1.5 : moveType == "Fire" ? 0.5 : 1.0;
-    } else if (weather == "SunnyDay") {
-        weatherMod = moveType == "Fire" ? 1.5 : moveType == "Water" ? 0.5 : 1.0;
+    // Type-boosting items (plates, Silk Scarf, ...), Ogerpon's masks (every
+    // move), Soul Dew (Latias/Latios Psychic + Dragon), the Origin-forme orbs.
+    {
+        const std::string boosted = itemBoostedType(attacker.item);
+        const bool mask = attacker.item.size() > 4 &&
+                          attacker.item.compare(attacker.item.size() - 4, 4, "mask") == 0 &&
+                          attacker.species.rfind("Ogerpon", 0) == 0;
+        const bool soulDew = attacker.item == "souldew" &&
+                             (moveType == "Psychic" || moveType == "Dragon");
+        const bool originOrb =
+            (attacker.item == "adamantcrystal" || attacker.item == "adamantorb") &&
+                (moveType == "Steel" || moveType == "Dragon") ||
+            (attacker.item == "lustrousglobe" || attacker.item == "lustrousorb") &&
+                (moveType == "Water" || moveType == "Dragon") ||
+            (attacker.item == "griseouscore" || attacker.item == "griseousorb") &&
+                (moveType == "Ghost" || moveType == "Dragon");
+        if ((!boosted.empty() && boosted == moveType) || mask || soulDew || originOrb) {
+            bpMod = chainMod(bpMod, 4915);
+        }
     }
-    if (weatherMod != 1.0) base = pokeRound(base * weatherMod);
-
-    double stab = stabMultiplier(attacker, moveType);
-    if (attacker.ability == "adaptability" && stab >= 1.5) stab = stab == 2.0 ? 2.25 : 2.0;
-    const bool burned = physical && attacker.status == "brn" &&
-                        attacker.ability != "guts" && !facade;
-    bool screened = false;
-    if (ctx.defenderSide) {
-        const auto& sc = *ctx.defenderSide;
-        screened = sc.auroraVeil || (physical && sc.reflect) || (!physical && sc.lightScreen);
-    }
-
-    // Final-modifier chain from abilities/items (approximate placement).
-    double finalMod = 1.0;
     // Terrain: 1.3x for grounded attackers' matching moves; Grassy halves
     // Earthquake-class moves; Misty halves Dragon damage into grounded targets.
     if (!ctx.terrain.empty()) {
@@ -587,62 +845,133 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
             ((ctx.terrain == "electricterrain" && moveType == "Electric") ||
              (ctx.terrain == "psychicterrain" && moveType == "Psychic") ||
              (ctx.terrain == "grassyterrain" && moveType == "Grass"))) {
-            finalMod *= 1.3;
+            bpMod = chainMod(bpMod, 5325);
         }
         if (ctx.terrain == "grassyterrain" &&
             (move.name == "Earthquake" || move.name == "Bulldoze")) {
-            finalMod *= 0.5;
+            bpMod = chainMod(bpMod, 2048);
         }
-        if (ctx.terrain == "mistyterrain" && moveType == "Dragon" &&
-            isGroundedMon(defender)) {
-            finalMod *= 0.5;
+        if (ctx.terrain == "mistyterrain" && moveType == "Dragon" && isGroundedMon(defender)) {
+            bpMod = chainMod(bpMod, 2048);
+        }
+        if (atkGrounded && ((move.name == "Psyblade" && ctx.terrain == "electricterrain") ||
+                            (move.name == "Expanding Force" && ctx.terrain == "psychicterrain"))) {
+            bpMod = chainMod(bpMod, 6144);
         }
     }
-    if (attacker.item == "lifeorb") finalMod *= 1.3;
-    if (attacker.item == "expertbelt" && steps > 0) finalMod *= 1.2;
-    if (attacker.ability == "sheerforce" && move.hasSecondaryEffect()) finalMod *= 1.3;
-    if (attacker.ability == "tintedlens" && steps < 0) finalMod *= 2.0;
-    if (attacker.ability == "stakeout" && ctx.defenderSwitchedIn) finalMod *= 2.0;
-    if (defender.ability == "purifyingsalt" && moveType == "Ghost") finalMod *= 0.5;
-    if ((defender.ability == "multiscale" || defender.ability == "shadowshield") &&
-        defender.hpPercent >= 100) {
-        finalMod *= 0.5;
+    if (move.name == "Hydro Steam" && weather == "SunnyDay") bpMod = chainMod(bpMod, 6144);
+    if ((move.name == "Collision Course" || move.name == "Electro Drift") && steps > 0) {
+        bpMod = chainMod(bpMod, 5461);
     }
-    if (defender.ability == "icescales" && !physical) finalMod *= 0.5;
-    if (defender.ability == "thickfat" && (moveType == "Fire" || moveType == "Ice")) {
-        finalMod *= 0.5;
+    if (defender.ability == "dryskin" && moveType == "Fire") bpMod = chainMod(bpMod, 5120);
+    basePower = std::max(1, modify4096(basePower, bpMod));
+
+    // base = tr(tr(tr(tr(2L/5 + 2) * BP * Atk) / Def) / 50) + 2
+    double base = tr(2.0 * attacker.level / 5.0 + 2.0);
+    base = tr(base * basePower * atkStat);
+    base = tr(base / defStat);
+    base = tr(base / 50.0);
+    base += 2.0;
+
+    // Weather is a modifier applied BEFORE the random roll. Hydro Steam is
+    // exempt from sun's Water penalty (it is boosted above instead).
+    double weatherMod = 1.0;
+    if (weather == "RainDance") {
+        weatherMod = moveType == "Water" ? 1.5 : moveType == "Fire" ? 0.5 : 1.0;
+    } else if (weather == "SunnyDay") {
+        weatherMod = moveType == "Fire" ? 1.5
+                     : (moveType == "Water" && move.name != "Hydro Steam") ? 0.5
+                                                                          : 1.0;
     }
+    if (weatherMod != 1.0) base = pokeRound(base * weatherMod);
+    // Crit: 1.5x, floored, after weather and before the roll.
+    if (crit) base = tr(base * 1.5);
+
+    const double stab = stabMultiplier(attacker, move, moveType);
+    const bool burned = physical && attacker.status == "brn" &&
+                        attacker.ability != "guts" && !facade;
+
+    // ModifyDamage chain: screens (bypassed by crits and Infiltrator), then
+    // the attacker's, then the defender's damage modifiers.
+    int dmgMod = 4096;
+    if (ctx.defenderSide && !crit && attacker.ability != "infiltrator") {
+        const auto& sc = *ctx.defenderSide;
+        if (sc.auroraVeil || (physical && sc.reflect) || (!physical && sc.lightScreen)) {
+            dmgMod = chainMod(dmgMod, 2048);
+        }
+    }
+    if (attacker.item == "lifeorb") dmgMod = chainMod(dmgMod, 5324);
+    if (attacker.item == "expertbelt" && steps > 0) dmgMod = chainMod(dmgMod, 4915);
+    if (attacker.ability == "tintedlens" && steps < 0) dmgMod = chainMod(dmgMod, 8192);
+    if (attacker.ability == "sniper" && crit) dmgMod = chainMod(dmgMod, 6144);
+    if (defender.ability == "icescales" && !physical) dmgMod = chainMod(dmgMod, 2048);
+    if (defender.ability == "fluffy") {
+        if (move.makesContact) dmgMod = chainMod(dmgMod, 2048);
+        if (moveType == "Fire") dmgMod = chainMod(dmgMod, 8192);
+    }
+    if (defender.ability == "punkrock" && move.isSound) dmgMod = chainMod(dmgMod, 2048);
     if ((defender.ability == "filter" || defender.ability == "solidrock" ||
          defender.ability == "prismarmor") &&
         steps > 0) {
-        finalMod *= 0.75;
+        dmgMod = chainMod(dmgMod, 3072);
     }
+    // Multiscale / Shadow Shield halve only the FIRST hit from full HP.
+    const bool multiscale =
+        (defender.ability == "multiscale" || defender.ability == "shadowshield") &&
+        defender.hpPercent >= 100;
 
-    // Multi-hit count: 2-5-hit moves average 3.1667 hits, but Loaded Dice
+    // Multi-hit count: 2-5-hit moves average 3.1 hits, but Loaded Dice
     // guarantees 4-5 (4.5 avg) and Skill Link pins 5. Fixed-count moves
-    // (Triple Axel's 3) are unaffected.
+    // (Triple Axel's 3) are unaffected. Per-hit accuracy (Population Bomb /
+    // Triple Axel: the move stops on the first miss) shrinks the expected
+    // count given that the first hit landed; Loaded Dice skips those rolls
+    // and makes Population Bomb 4-10 hits.
     double expectedHits = move.expectedHits;
     if (move.variableMultihit) {
         if (attacker.ability == "skilllink") expectedHits = 5.0;
         else if (attacker.item == "loadeddice") expectedHits = 4.5;
+    } else if (move.multiaccuracy) {
+        if (attacker.item == "loadeddice") {
+            if (move.name == "Population Bomb") expectedHits = 7.0;
+        } else if (attacker.ability != "skilllink") {
+            const double p = std::min(1.0, moveAccuracy(move, weather, attacker));
+            if (move.name == "Triple Axel" || move.name == "Triple Kick") {
+                // Hits are 1x/2x/3x the base: total = bp * (1 + 2p + 3p^2),
+                // expressed in units of the 2x per-hit average fed above.
+                expectedHits = (1.0 + 2.0 * p + 3.0 * p * p) / 2.0;
+            } else {
+                double sum = 0, pk = 1;
+                for (int i = 0; i < static_cast<int>(move.expectedHits); ++i) {
+                    sum += pk;
+                    pk *= p;
+                }
+                expectedHits = sum;
+            }
+        }
     }
 
-    // Roll -> STAB -> type (repeated doubling/halving) -> burn -> screens ->
-    // final mods -> multihit -> min 1.
-    auto finish = [&](int roll) {
+    // Roll -> STAB -> type (repeated doubling/halving) -> burn -> the
+    // ModifyDamage chain -> min 1, per hit.
+    auto perHit = [&](int roll, bool firstHit) {
         double d = tr(base * roll / 100.0);
         if (stab != 1.0) d = pokeRound(d * stab);
         for (int i = 0; i < steps; ++i) d *= 2.0;
         for (int i = 0; i > steps; --i) d = tr(d / 2.0);
         if (burned) d = tr(d / 2.0);
-        if (screened) d = tr(d / 2.0);  // modify(d, 0.5) == floor for integers
-        if (finalMod != 1.0) d = pokeRound(d * finalMod);
-        if (expectedHits > 1) d = tr(d * expectedHits);
+        int mod = dmgMod;
+        if (multiscale && firstHit) mod = chainMod(mod, 2048);
+        if (mod != 4096) d = modify4096(static_cast<int>(d), mod);
         return d > 0.0 ? d : 1.0;
     };
+    const double hits = std::max(1.0, expectedHits);
+    auto total = [&](int roll) {
+        const double first = perHit(roll, true);
+        if (hits <= 1.0) return first;
+        return first + tr(perHit(roll, false) * (hits - 1.0));
+    };
 
-    out.minDamage = static_cast<int>(finish(85));
-    out.maxDamage = static_cast<int>(finish(100));
+    out.minDamage = static_cast<int>(total(85));
+    out.maxDamage = static_cast<int>(total(100));
     // Sturdy / Focus Sash: cannot be taken from full HP to zero in one HIT.
     // Multi-hit moves break through: only the first hit is held at 1 HP (and
     // only when that hit alone would overkill from full); the remaining hits
@@ -650,27 +979,29 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     if (defender.hpPercent >= 100 &&
         (defender.ability == "sturdy" || defender.item == "focussash")) {
         const int cap = std::max(1, defender.stats.hp - 1);
-        if (expectedHits > 1) {
-            const auto capMulti = [&](int total) {
-                const double perHit = total / expectedHits;
-                if (perHit < defender.stats.hp) return total;
-                return static_cast<int>(cap + perHit * (expectedHits - 1));
-            };
-            out.minDamage = capMulti(out.minDamage);
-            out.maxDamage = capMulti(out.maxDamage);
-        } else {
-            out.minDamage = std::min(out.minDamage, cap);
-            out.maxDamage = std::min(out.maxDamage, cap);
-        }
+        const auto capped = [&](int roll, int totalDmg) {
+            if (hits <= 1.0) return std::min(totalDmg, cap);
+            const double first = perHit(roll, true);
+            if (first < defender.stats.hp) return totalDmg;
+            return static_cast<int>(cap + tr(perHit(roll, false) * (hits - 1.0)));
+        };
+        out.minDamage = capped(85, out.minDamage);
+        out.maxDamage = capped(100, out.maxDamage);
     }
     // Disguise: an intact Mimikyu blocks the first hit outright — it only
     // loses 1/8 max HP busting the disguise (a "guaranteed KO" into fresh
-    // Mimikyu is anything but).
+    // Mimikyu is anything but). Later hits of a multi-hit move land in full.
     if (!defender.disguiseBusted && defender.species.rfind("Mimikyu", 0) == 0 &&
-        (defender.ability.empty() || defender.ability == "disguise")) {
+        (defender.ability.empty() || defender.ability == "disguise") &&
+        !breaksMold(attacker.ability)) {
         const int bust = std::max(1, defender.stats.hp / 8);
-        out.minDamage = std::min(out.minDamage, bust);
-        out.maxDamage = std::min(out.maxDamage, bust);
+        if (hits <= 1.0) {
+            out.minDamage = std::min(out.minDamage, bust);
+            out.maxDamage = std::min(out.maxDamage, bust);
+        } else {
+            out.minDamage = bust + static_cast<int>(tr(perHit(85, false) * (hits - 1.0)));
+            out.maxDamage = bust + static_cast<int>(tr(perHit(100, false) * (hits - 1.0)));
+        }
     }
     const double maxHp = std::max(1, defender.stats.hp);
     out.minPercent = out.minDamage * 100.0 / maxHp;
@@ -702,13 +1033,15 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     return est;
 }
 
-double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& weather) {
+double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& weather,
+                      const std::string& terrain) {
     double spe = boostedStat(mon.stats.spe, mon.boosts.spe);
     double mods = 1.0;
     if (tailwind) mods *= 2.0;
     if (mon.item == "choicescarf") mods *= 1.5;
-    // Booster Energy usually boosts Speed on the mons that run it (approximation).
-    if (mon.item == "boosterenergy") mods *= 1.5;
+    // Protosynthesis / Quark Drive: 1.5x Speed when Speed is the stat they
+    // pick (otherwise the boost lands on an attacking/defending stat instead).
+    if (paradoxBoostedStat(mon, weather, terrain) == "spe") mods *= 1.5;
     if ((mon.ability == "swiftswim" && weather == "RainDance") ||
         (mon.ability == "chlorophyll" && weather == "SunnyDay") ||
         (mon.ability == "sandrush" && weather == "Sandstorm") ||
