@@ -14,10 +14,17 @@ environment, not the bot).
 - CMake + Ninja, MinGW (msys2 ucrt64), statically linked:
   `cmake --build build/release -j 8` (configure once:
   `cmake -S . -B build/release --preset mingw-release`).
-- Tests: `cd build/release; ctest` — 8 suites (dex, battle-state, calc,
-  search, agent, send-queue, mcts, policy-prior). All green is the bar for any
-  commit. Fixes to decision logic should be **mutation-tested**: temporarily
+- Tests: `cd build/release; ctest` — 9 suites (dex, battle-state, calc,
+  search, agent, send-queue, mcts, policy-prior, request), sharing
+  `tests/check.h` (CHECK / finishSuite / loadDexOrFail) and
+  `tests/fixtures.h`. All green is the bar for any commit, and so is a
+  warning-free build (`-Wall -Wextra -Wshadow` propagate from bot_core).
+  Fixes to decision logic should be **mutation-tested**: temporarily
   invert/neutralize the change and confirm specific checks fail.
+- Line endings are mixed per file (calc.cpp, battle_state.cpp,
+  opponent_model.cpp, CMakeLists.txt are CRLF; most others LF): keep each
+  file's own. Scripted edits must detect the ending; the Bash tool mangles
+  backslash escapes in heredocs — use script files or the Edit tool.
 - Commit messages: no Claude co-author trailers. Write the message to a file
   and use `git commit -F` (PowerShell here-strings mangle multiline `-m`).
 
@@ -64,20 +71,28 @@ tools/          replay_extract + sim_fidelity + policy_featurize (C++, built
                 closed leaf lane) — see tools/README.md
 ab/             run-ab.ps1 local A/B harness + vendored Showdown server + bin/
 ml/             replay corpus (5000 games), imitation rows
-tests/          the 8 suites
+tests/          the 9 suites (+ check.h / fixtures.h shared plumbing)
 ```
 
 ## The per-turn decision pipeline (smart_agent::choose)
 
 Order matters; earlier stages preempt later ones.
 
-1. **Forced situations** — recharge, locked moves, only-one-option.
-2. **Guaranteed-KO shortcut** — only when the KO is provable and vetoed by:
-   revealed EQ-immune bench mon with no answer move, their unspent tera able
-   to blank it (Magnezone may roll tera Flying), 15% damage headroom when
-   slower.
-3. **Priority finisher** (Sucker Punch excluded — target must be attacking).
-4. **Sack logic** — scored sacks with a 2-sack-per-mon cap; revenge switch.
+1. **Forced situations** — wait / team preview / forced switch, recharge,
+   a trapped mon with a single usable move ("forced: only move").
+2. **Guaranteed-KO shortcut** — only when the KO is provable (worst case
+   over their possible abilities AND items, Focus Sash included) and vetoed
+   by: a Substitute, sleep/freeze, Ditto, revealed EQ-immune bench mon with
+   no answer move, their unspent tera able to blank it (Magnezone may roll
+   tera Flying), Triage / union recovery healing through it, 15% damage
+   headroom when slower. A gKO never proposes tera.
+3. **Priority finisher** (Sucker Punch excluded — target must be attacking;
+   never asleep / frozen or behind a Substitute; our effective priority —
+   Grassy Glide / Gale Wings counted — must beat their best lethal one).
+4. **Sack logic** — scored sacks with a 2-sack-per-mon cap that counts both
+   pickSwitch sacks and search-chosen switches into doomed mons; revenge
+   switch (Sucker Punch never earns the priority revenge tier); trapped
+   vetoes every switch row in the root sim.
 5. **Stochastic endgame solver** (`endgameSolve1v1`) — at most 3 living mons
    total (1v1, 2v1, 1v2), everything revealed: chance is *enumerated*
    (act-chance, accuracy, speed ties, KO-straddling damage rolls, and
@@ -111,11 +126,28 @@ Order matters; earlier stages preempt later ones.
   threat helpers use). Non-null = sampled mode (accuracy, rolls, full-turn
   status loss, confusion, Protect actually roll — what MCTS playouts use).
 - `simulateTurnForced` = both clicks' dice pre-decided (`ForcedClick`), used
-  only by the stochastic solver.
+  only by the stochastic solver. All three run ONE `runTurn()` (audit
+  2026-08-26): EV mode keeps a deterministic us-first speed tie, sampled
+  mode flips a coin, forced mode branches it.
 - EV mode **lies about coin flips** by construction. Anything that claims
   exact 0/1 values must either prove the line diceless (chance-free gate) or
   enumerate the dice (1v1 solver). This is the fix10/fix12 lesson; treat any
-  new exact-value pathway with the same suspicion.
+  new exact-value pathway with the same suspicion. Since the audit the
+  chance-free gate also honours the roll slack of EARLIER smeared hits
+  (`SimMon::hpUncertainty`): a KO is exact only when the low roll clears the
+  high end of that band.
+- Turn-counted state the sim tracks (0 = unknown / never expires, which is
+  what the root imports for durations the protocol does not expose):
+  counted sleep (Rest = 2 failing turns; a root-observed sleep keeps the
+  0.45 act chance and wakes on acting), the Protect stall counter (1, 1/3,
+  1/9 ... conditioned on the protector acting), Choice locks, Encore /
+  Taunt / confusion / Yawn timers, Tailwind 4, screens 5/8, weather /
+  terrain 5, Trick Room 5, turns on the field (Fake Out / Speed Boost).
+  Items react (Knock Off removal, Trick, berries, Sash, Balloon, Weakness
+  Policy, White Herb, Booster Energy), pivots bring in the greedy
+  replacement, damage is floored to whole percent. Still NOT modeled:
+  Future Sight's delay, Perish Song, partial trapping, random crits,
+  Sleep Clause. See docs/audit-2026-08-26.md for the full list.
 
 ### Opponent modeling
 
@@ -125,13 +157,21 @@ Order matters; earlier stages preempt later ones.
   Bounce/Dancer) touch nothing; move-sourced `[from]` lines (Sleep Talk
   callee, locked continuation) reveal but don't spend PP and aren't decisions
   (`OppActionRecord::called`). Struggle is never a revealed move.
-- `predictSet` filters randbats roles by everything revealed; `role.items` IS
-  complete (verified 101/102 — do not re-port the generator's item rules, see
-  memory). PP-exhausted moves are filtered **at this source**, so every
-  consumer sees it.
-- `sampleMoveset`/`sampleHiddenTeam` build concrete worlds honoring the
-  generator's team rules. A transformed (Imposter) mon keeps the root's copied
-  moveset — `sampleWorld` must not resample it.
+- `predictSet` filters randbats roles by everything revealed — item evidence
+  is the ORIGINAL item (`ObservedPokemon::originalItem`; a Tricked-in item
+  says nothing about the set); `role.items` IS complete (verified 101/102 —
+  do not re-port the generator's item rules, see memory). PP-exhausted moves
+  are filtered **at this source**, so every consumer sees it.
+- `sampleRevealedSet` (moves + ability + item from ONE role: Setup roles
+  force one setup move, Bulky roles one generator recovery move — never a
+  drain move) and `sampleHiddenTeam` (species prior per FAMILY, then forme;
+  the generator's team rules) build concrete worlds. A transformed
+  (Imposter) mon keeps the root's copied moveset — `sampleWorld` must not
+  resample it; a knocked-off item is never re-issued; the Zoroark world is
+  only built when a Zoroark set fits the active's reveals.
+- ONE definition of "setup move": `search::isSetupMoveId` (the generator's
+  SETUP list). The dex folds guaranteed self-boost secondaries (Rapid Spin
+  +1 Spe) into `selfBoostSum`, so `selfBoostSum > 0` is NOT "setup".
 - Live profile (`OpponentProfile`): pivot/setup/status/threat-pivot rates from
   this opponent's real decisions, Bayesian-shrunk to population rates.
   **Stay-streak conditioning**: P(they switch) is scaled by how many turns
@@ -223,6 +263,11 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
   12.5%/13.9%. **CHAMPION as of 2026-08-26** (champion.exe = botFix29.exe,
   hash 04AE4A0A8CF8) as the no-regression base; its ladder validation
   rides on the next feature's paired run.
+- fix30: the 2026-08-26 deep-audit tree (docs/audit-2026-08-26.md): the
+  calc, simulator, solvers, MCTS child keying, agent guards, opponent
+  model, battle_state and manager fixes in one binary. Correctness
+  thesis, not a single-feature one; gauntlet vs fix29 pending (see the
+  ledger).
 
 ## Measured baselines to beat
 
@@ -387,7 +432,20 @@ As of 2026-08-11:
    The fixed batch passed its gauntlet 2026-08-16 as fix24 (both legs even;
    see binary lineage) — cleared for feature work on top; ladder use still
    wants its own paired validation.
-4. **The 2500 question** (user asked; honest answer): not reachable with this
+4. **DEEP AUDIT 2026-08-26** (user request: "audit everything, be
+   skeptical"): nine parallel reviewers over every subsystem (~250
+   findings), fixed on branch `audit/brain` in six commits plus two merged
+   side branches — see docs/audit-2026-08-26.md for the per-subsystem
+   list, what was deliberately left alone, and the known imprecisions.
+   Headline mechanics that were simply wrong: Freeze-Dry vs Water 0.5x,
+   poison 1/16, Rapid Spin never clearing hazards, Intimidate blocked by
+   Unaware, the tera 60-BP floor on Population Bomb (3x), MCTS child
+   nodes indexing another active's move list after a KO, a reconnect
+   replaying the whole log into the live state, an uncaught exception in
+   choose() ending the grind. The binary is fix30; its gauntlet vs fix29
+   is the gate before any ladder use — a paired run is wanted after (this
+   is by far the largest behaviour change since fix15).
+5. **The 2500 question** (user asked; honest answer): not reachable with this
    architecture. 1375→~1600 = current loop; beyond ~1900 = self-play RL
    (imperfect-info + simultaneous-move — CFR-style, not vanilla AlphaZero).
    Revisit only after the incremental loop visibly flattens WITH correct
