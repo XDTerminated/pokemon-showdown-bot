@@ -137,9 +137,11 @@ void initNode(Node& node, const SimState& s, const data::Dex& dex) {
 // backprop. Returns the leaf value from OUR perspective in [0,1].
 double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootEval, int depthLeft,
                std::mt19937& rng) {
-    // Terminal or depth cap.
+    // Terminal or depth cap. Their side is tested FIRST so a simultaneous
+    // last-mon double KO (Explosion / recoil / Life Orb trades) scores the
+    // 0.5 tie the server gives it, not a loss (audit S20).
+    if (!sideAlive(s.them) && s.them.hiddenCount == 0) return sideAlive(s.us) ? 1.0 : 0.5;
     if (!sideAlive(s.us)) return 0.0;
-    if (!sideAlive(s.them) && s.them.hiddenCount == 0) return 1.0;
     if (depthLeft <= 0) return leafSigmoid(leafEval(s, dex) - rootEval);
 
     if (node.us.actions.empty()) initNode(node, s, dex);
@@ -156,10 +158,10 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootE
     auto child = node.children.find(key);
     if (child == node.children.end()) {
         // Expand: evaluate this sampled outcome as the leaf.
-        value = !sideAlive(next.us) ? 0.0
-                : (!sideAlive(next.them) && next.them.hiddenCount == 0)
-                    ? 1.0
-                    : leafSigmoid(leafEval(next, dex) - rootEval);
+        value = (!sideAlive(next.them) && next.them.hiddenCount == 0)
+                    ? (sideAlive(next.us) ? 1.0 : 0.5)
+                : !sideAlive(next.us) ? 0.0
+                                      : leafSigmoid(leafEval(next, dex) - rootEval);
         child = node.children.emplace(key, Child{}).first;
         child->second.node = std::make_unique<Node>();
     } else {
