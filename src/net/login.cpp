@@ -52,10 +52,6 @@ std::optional<std::string> assertionFromLoginJson(const std::string& payload) {
 
 }  // namespace
 
-std::string toUserId(const std::string& name) {
-    return util::toId(name);
-}
-
 std::optional<std::string> fetchAssertion(const Config& cfg, const std::string& challstr) {
     ix::HttpClient http;
     http.setTLSOptions(tlsOptions(cfg));
@@ -79,7 +75,7 @@ std::optional<std::string> fetchAssertion(const Config& cfg, const std::string& 
         assertion = assertionFromLoginJson(response->body);
     } else {
         std::string url = std::string(kActionUrl) +
-                          "?act=getassertion&userid=" + urlEncode(toUserId(cfg.username)) +
+                          "?act=getassertion&userid=" + urlEncode(util::toId(cfg.username)) +
                           "&challstr=" + urlEncode(challstr);
         auto response = http.get(url, args);
         if (response->statusCode != 200) {

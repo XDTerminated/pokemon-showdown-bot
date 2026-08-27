@@ -1145,10 +1145,12 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     ++g_estimateCalls;
     // Status moves never reach the pipeline: skip the hash for the free path.
     if (move.category == data::MoveCategory::Status) return {};
+#ifdef BOT_BENCH
     // CALC_MEMO_OFF: benchmarking switch so before/after A/Bs run on one
     // binary (MCTS_ITER_LOG + CALC_PROFILE against the same scenario).
     static const bool memoOff = std::getenv("CALC_MEMO_OFF") != nullptr;
     if (memoOff) return computeDamage(attacker, defender, move, dex, ctx);
+#endif
     const uint64_t key = damageKey(attacker, defender, move, ctx);
     const auto it = g_damageMemo.find(key);
     if (it != g_damageMemo.end()) {

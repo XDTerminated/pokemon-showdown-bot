@@ -373,7 +373,6 @@ private:
     // to be a disguised Zoroark (|replace|), the entry is put back to exactly
     // this and everything recorded since moves to the real mon.
     std::optional<ObservedPokemon> preSwitchSnapshot_;
-    bool preSwitchExisted_ = false;
     // Their next |switch| is rule-forced, not a read: an Eject Button / Eject
     // Pack popped (|-enditem| precedes the switch) or Emergency Exit / Wimp
     // Out fired. Cleared by |turn| and by any |move| of theirs.

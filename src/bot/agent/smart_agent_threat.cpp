@@ -381,8 +381,7 @@ bool SmartAgent::sweepCostsPWin(const battle::ObservedPokemon& opp, const battle
                                 const battle::BattleState& state, double v) const {
     const double pen = sweepPenalty(opp, req.team, state);
     if (pen <= 0) return false;
-    const double deltaP =
-        contextPWinLogistic(req, state, v) - contextPWinLogistic(req, state, v - pen);
+    const double deltaP = contextPWin(req, state, v) - contextPWin(req, state, v - pen);
     return deltaP > 0.08;
 }
 

@@ -40,7 +40,6 @@ struct MoveData {
     std::string secondaryStatus;  // status the secondary can inflict ("par" for Tbolt)
     double flinchChance = 0;      // 0..1 (Iron Head, Air Slash, ...)
     double targetDropChance = 0;  // 0..1 chance of dropping a target stat (Moonblast)
-    int targetDropSum = 0;        // total negative stages it can inflict
     // Per-stat target stage changes: secondary ones at targetDropChance
     // (Moonblast -1 SpA at 30%, Icy Wind -1 Spe at 100%) and the guaranteed
     // ones of foe-targeted status moves (Charm -2 Atk, Parting Shot -1/-1,
@@ -120,13 +119,11 @@ struct MoveData {
 };
 
 struct ItemData {
-    std::string name;       // "Leftovers"
-    std::string shortDesc;  // what it does, one line
+    std::string name;  // "Leftovers"
 };
 
 struct AbilityData {
     std::string name;  // "Intimidate"
-    std::string shortDesc;
     // flags.breakable: Mold Breaker / Teravolt / Turboblaze and ignoreAbility
     // moves (Sunsteel Strike class) suppress ONLY these. The Ruin auras,
     // Shadow Shield, Prism Armor and Full Metal Body are not breakable.

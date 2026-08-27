@@ -213,7 +213,6 @@ Dex Dex::load(const std::string& dataDir) {
                 }
                 if (sum < 0) {
                     m.targetDropChance = chance;
-                    m.targetDropSum = sum;
                     m.secondaryTargetAtk = b.value("atk", 0);
                     m.secondaryTargetDef = b.value("def", 0);
                     m.secondaryTargetSpa = b.value("spa", 0);
@@ -363,7 +362,6 @@ Dex Dex::load(const std::string& dataDir) {
     for (const auto& [id, entry] : items.items()) {
         ItemData item;
         item.name = entry.value("name", id);
-        item.shortDesc = entry.value("shortDesc", entry.value("desc", ""));
         dex.items_.emplace(id, std::move(item));
     }
 
@@ -371,7 +369,6 @@ Dex Dex::load(const std::string& dataDir) {
     for (const auto& [id, entry] : abilities.items()) {
         AbilityData ability;
         ability.name = entry.value("name", id);
-        ability.shortDesc = entry.value("shortDesc", entry.value("desc", ""));
         if (entry.contains("flags") && entry["flags"].is_object()) {
             ability.breakable = entry["flags"].value("breakable", 0) != 0;
         }

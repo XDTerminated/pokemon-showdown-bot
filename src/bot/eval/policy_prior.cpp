@@ -32,7 +32,6 @@
 #include "bot/eval/policy_features.h"
 #include "bot/eval/policy_net.h"
 #include "bot/eval/win_prob.h"
-#include "util/ids.h"
 
 namespace bot::policy {
 

@@ -369,8 +369,9 @@ struct EvalScale {
     // bands (maximin near-tie band, MCTS visit band / mix) collapse to the
     // best row: variance in a fragile position donates a turn to a sweeper.
     static constexpr double kFragileCensus = 80.0;
-    // MCTS root: rows within kVisitBand of the top visit count form the
-    // fallback band; regret-matching mix rows under kMixFloor are dropped.
+    // MCTS root: regret-matching mix rows under kMixFloor are dropped; only
+    // when no row clears the floor do rows within kVisitBand of the top
+    // visit count form a visit-weighted fallback band.
     static constexpr double kVisitBand = 0.75;
     static constexpr double kMixFloor = 0.10;
     // Tera pricing: the spent-resource fee (poke-engine USED_TERA; 75

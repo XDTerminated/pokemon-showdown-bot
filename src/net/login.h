@@ -8,7 +8,6 @@
 namespace net {
 
 // Showdown user id: lowercased, alphanumeric only ("Some User!" -> "someuser").
-std::string toUserId(const std::string& name);
 
 // Exchanges the server's challstr for a login assertion (the token passed to /trn).
 // Registered accounts POST to the login API; unregistered names use act=getassertion.

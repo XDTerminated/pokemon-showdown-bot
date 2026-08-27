@@ -9,6 +9,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # compiler enforce it. Opt-in so a new compiler version cannot break the
 # build of a frozen lineage binary.
 option(BOT_WERROR "Treat warnings as errors" OFF)
+# Benchmark instrumentation (MCTS_ITER_LOG / CALC_PROFILE / CALC_MEMO_OFF
+# environment switches) compiles in only with -DBOT_BENCH=ON: production
+# binaries never consult the environment inside the search.
+option(BOT_BENCH "Compile the getenv-driven benchmark instrumentation" OFF)
 
 find_package(ixwebsocket CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
@@ -57,6 +61,9 @@ if(NOT MSVC)
     if(BOT_WERROR)
         target_compile_options(bot_core PUBLIC -Werror)
     endif()
+endif()
+if(BOT_BENCH)
+    target_compile_definitions(bot_core PUBLIC BOT_BENCH=1)
 endif()
 
 # version.h (BOT_GIT_HASH) is regenerated on every build by the

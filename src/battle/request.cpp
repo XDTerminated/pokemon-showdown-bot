@@ -41,7 +41,6 @@ std::optional<Request> Request::parse(const std::string& json) {
             for (const auto& m : active.value("moves", nlohmann::json::array())) {
                 MoveOption move;
                 move.id = m.value("id", "");
-                move.name = m.value("move", "");
                 move.pp = m.value("pp", 1);
                 move.disabled = m.value("disabled", false);
                 req.moves.push_back(std::move(move));

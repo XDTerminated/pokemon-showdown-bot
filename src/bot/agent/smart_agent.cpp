@@ -189,14 +189,12 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     return c;
 }
 
-// The logistic calibration, kept for COUNTERFACTUAL deltas: gates that
-// compare P(win|v) against P(win|v - penalty) need a curve that responds
-// smoothly and monotonically to v alone. The net spreads its weight across
-// 17 features, so a pure v-shift barely moves it — swapping it into the
-// delta gates silently disarmed the sack/churn/sweep thresholds (14 agent
-// checks caught it). Absolute reads use the net (contextPWin below).
-double SmartAgent::contextPWinLogistic(const battle::Request& req, const battle::BattleState& state,
-                                       double v) const {
+// The logistic calibration (win_prob.h) is the one live P(win) model. It is
+// used both for absolute reads and for counterfactual deltas
+// (P(win|v) - P(win|v - penalty)), which need a curve that responds smoothly
+// and monotonically to v alone.
+double SmartAgent::contextPWin(const battle::Request& req, const battle::BattleState& state,
+                               double v) const {
     int ourAlive = 0;
     double ourHp = 0;
     for (const auto& slot : req.team) {
@@ -220,13 +218,6 @@ double SmartAgent::contextPWinLogistic(const battle::Request& req, const battle:
     return winProbability(v, ourAlive, oppAlive, ourHp, oppHp, state.turn(), hidden,
                           hazardScore(state.ourConditions()),
                           hazardScore(state.opponentConditions()));
-}
-
-double SmartAgent::contextPWin(const battle::Request& req, const battle::BattleState& state,
-                               double v) const {
-    // The logistic calibration is the one live P(win) model (a value-head net
-    // was tried and reverted 2026-08-04; branch archive/leaf-lane keeps it).
-    return contextPWinLogistic(req, state, v);
 }
 
 int SmartAgent::pickEndgameRow(const std::vector<std::pair<search::Action, double>>& rows,
@@ -493,7 +484,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         themFlags.push_back(tf);
     }
     sim.them.active = oppIdx;
-    // max(0, ...) like contextPWinLogistic: a 7th observed entry (forme/
+    // max(0, ...) like contextPWin: a 7th observed entry (forme/
     // Illusion bookkeeping) must not go negative and silently disable the
     // hiddenCount == 0 solver gates.
     sim.them.hiddenCount = std::max(0, static_cast<int>(6 - state.opponentTeam().size()));
@@ -1795,38 +1786,29 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
         fillMctsTable(readout_, policies, worldSeeds, worldIterations, worldWeights);
         rootEval = rootEvalSum / sampleWorlds_;
-        double bestW = 0;
-        for (const auto& [k, v] : agg) bestW = std::max(bestW, v.weight);
-        std::vector<const Agg*> band;
-        std::vector<double> ws;
+        // The visit-best row (first in key order on ties).
+        const Agg* top = nullptr;
         for (const auto& [k, v] : agg) {
-            if (v.weight >= search::EvalScale::kVisitBand * bestW) {
-                band.push_back(&v);
-                ws.push_back(v.weight);
-            }
+            if (!top || v.weight > top->weight) top = &v;
         }
         // Empty agg (no world completed a single sim — starved budget, or every
-        // root action filtered) leaves the band empty: the census branch would
-        // dereference a null pick and the sampling branch would read band[0]
-        // out of bounds. Degrade to the deterministic maximin instead, which
+        // root action filtered): degrade to the deterministic maximin, which
         // always yields an action, rather than crashing mid-battle.
-        if (band.empty()) {
+        if (!top) {
             rootEval = search::evaluate(sim, dex_, ctx);
             best = search::bestAction(sim, dex_, searchDepth_, &rng_, ctx);
         } else {
             // Fragile position (sweep census on their active > 80): an
-            // off-best sample is a donated turn to a sweeper — collapse the
-            // band to the top-weight row, no randomization.
+            // off-best sample is a donated turn to a sweeper — play the
+            // top-weight row, no randomization.
             const Agg* pick = nullptr;
             if (search::activeSweepCensus(sim, dex_, ctx) > search::EvalScale::kFragileCensus) {
-                for (const Agg* a : band) {
-                    if (!pick || a->weight > pick->weight) pick = a;
-                }
-            } else if (bestW <= 0) {
+                pick = top;
+            } else if (top->weight <= 0) {
                 // Every row weightless (all-zero weights are UB for
                 // discrete_distribution): nothing distinguishes them, take
                 // the first.
-                pick = band[0];
+                pick = &agg.begin()->second;
             } else {
                 // Calibrated mix: the world-averaged regret-matching
                 // equilibrium (policies aggregated, never values). Decoupled
@@ -1854,20 +1836,24 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     std::discrete_distribution<size_t> dist(mixWs.begin(), mixWs.end());
                     pick = mixRows[dist(rng_)];
                 } else {
+                    // Visit-weighted band: rows within kVisitBand of the top
+                    // visit count, sampled by weight.
+                    std::vector<const Agg*> band;
+                    std::vector<double> ws;
+                    for (const auto& [k, v] : agg) {
+                        if (v.weight >= search::EvalScale::kVisitBand * top->weight) {
+                            band.push_back(&v);
+                            ws.push_back(v.weight);
+                        }
+                    }
                     std::discrete_distribution<size_t> dist(ws.begin(), ws.end());
                     pick = band[dist(rng_)];
                 }
             }
             best.action = pick->action;
             // Audit flag: did the calibrated mix deviate from the visit-best row?
-            {
-                const Agg* top = nullptr;
-                for (const auto& [k, v] : agg) {
-                    if (!top || v.weight > top->weight) top = &v;
-                }
-                readout_.mixedPick = top != nullptr && top != pick;
-                searchStage = readout_.mixedPick ? Stage::MctsMix : Stage::Mcts;
-            }
+            readout_.mixedPick = top != pick;
+            searchStage = readout_.mixedPick ? Stage::MctsMix : Stage::Mcts;
             // Map [0,1] win-prob back onto the eval scale (200 pts ~ certain).
             const double avg = pick->weight > 0 ? pick->scoreSum / pick->weight : 0.5;
             best.value = search::probToEval(rootEval, avg);
@@ -1903,9 +1889,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // 2 audited losses. A detected no-progress loop also unblocks it: the
         // loop IS the churn.
         const bool clearEdge =
-            best.hasBestMove && contextPWinLogistic(req, state, best.value) -
-                                        contextPWinLogistic(req, state, best.bestMoveValue) >
-                                    0.04;
+            best.hasBestMove &&
+            contextPWin(req, state, best.value) - contextPWin(req, state, best.bestMoveValue) >
+                0.04;
         const bool stayingLethal = threat.maxPercent >= ourHp;
         // Never voluntarily withdraw the ONLY mon whose best attack covers
         // >=90% of a live enemy win-condition's HP — unless staying is lethal

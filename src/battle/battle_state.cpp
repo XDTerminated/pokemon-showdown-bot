@@ -788,10 +788,8 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
     // this (see handleReplace).
     if (ObservedPokemon* existing = findOpponent(args[0])) {
         preSwitchSnapshot_ = *existing;
-        preSwitchExisted_ = true;
     } else {
         preSwitchSnapshot_.reset();
-        preSwitchExisted_ = false;
     }
     ObservedPokemon* mon = upsertOpponent(args[0], args.size() > 1 ? args[1] : "");
     if (args.size() > 2) {
@@ -851,7 +849,7 @@ void BattleState::handleReplace(const std::vector<std::string>& args) {
     const ObservedPokemon evidence = opponents_[disguiseIdx];
     // Restore the disguise entry (pristine if this switch created it).
     ObservedPokemon base;
-    if (preSwitchExisted_ && preSwitchSnapshot_) {
+    if (preSwitchSnapshot_) {
         base = *preSwitchSnapshot_;
     } else {
         base.species = evidence.species;
@@ -922,7 +920,6 @@ void BattleState::handleReplace(const std::vector<std::string>& args) {
         real.moveUsesPressured[idx] += std::max(0, pressured);
     }
     preSwitchSnapshot_.reset();
-    preSwitchExisted_ = false;
 }
 
 void BattleState::harvestSourceTags(const protocol::Message& msg) {

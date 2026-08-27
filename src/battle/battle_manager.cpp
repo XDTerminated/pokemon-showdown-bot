@@ -21,12 +21,12 @@ namespace battle {
 BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg, const data::Dex& dex)
     : dex_(dex),
       client_(client),
-      userId_(net::toUserId(cfg.username)),
+      userId_(util::toId(cfg.username)),
       format_(cfg.format),
       challengeUser_(cfg.challenge_user),
       acceptFrom_([&cfg] {
           std::vector<std::string> ids;
-          for (const auto& u : cfg.accept_from) ids.push_back(net::toUserId(u));
+          for (const auto& u : cfg.accept_from) ids.push_back(util::toId(u));
           return ids;
       }()),
       maxBattles_(cfg.max_battles),
@@ -208,7 +208,7 @@ void BattleManager::handleMessageLocked(const protocol::Message& msg) {
         handleChallenges(protocol::joinArgs(msg.args));
     } else if (msg.type == "pm" && msg.args.size() >= 3 && msg.args[2] == "/challenge" &&
                !challengeUser_.empty() && pendingChallenge_ &&
-               net::toUserId(msg.args[0]) == net::toUserId(challengeUser_)) {
+               util::toId(msg.args[0]) == util::toId(challengeUser_)) {
         // Bare "/challenge" pm FROM the user we are challenging: our outgoing
         // challenge was resolved. The local server sends NO updatechallenges,
         // so this pm is the only rejection signal (on accept, |init| lands
@@ -221,7 +221,7 @@ void BattleManager::handleMessageLocked(const protocol::Message& msg) {
     } else if (msg.type == "pm" && msg.args.size() > 3 &&
                msg.args[2].rfind("/challenge ", 0) == 0) {
         // Modern challenge delivery: |pm| CHALLENGER|us|/challenge FORMAT|FORMAT|||
-        const std::string challenger = net::toUserId(msg.args[0]);
+        const std::string challenger = util::toId(msg.args[0]);
         if (challenger == userId_) return;  // echo of our own outgoing challenge
         const std::string format = msg.args[3];
         const bool acceptMode = challengeUser_.empty() && !ladder_;
@@ -371,7 +371,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
         closedRooms_.insert(msg.room);
         return;
     } else if (msg.type == "win") {
-        const bool won = !msg.args.empty() && net::toUserId(msg.args[0]) == userId_;
+        const bool won = !msg.args.empty() && util::toId(msg.args[0]) == userId_;
         if (won) wins_.fetch_add(1);
         battleFinished(msg.room, won ? "WON" : "LOST");
     } else if (msg.type == "tie") {

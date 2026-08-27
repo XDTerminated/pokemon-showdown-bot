@@ -99,7 +99,7 @@ int main(int argc, char** argv) {
             "|-terastallize|p2a: Spent|Steel\n"
             "|switch|p2a: Foe|Magnezone, L80|100/100\n";
         battle::Request req;
-        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.moves.push_back({"earthquake", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
 
@@ -137,7 +137,7 @@ int main(int argc, char** argv) {
                           "|switch|p2a: Bird|Corviknight, L80|100/100\n"
                           "|switch|p2a: Foe|Magnezone, L80|100/100\n");
             battle::Request reqWithAnswer = req;
-            reqWithAnswer.moves.push_back({"stoneedge", "Stone Edge", 8, false});
+            reqWithAnswer.moves.push_back({"stoneedge", 8, false});
             reqWithAnswer.team[0] =
                 makeSlot(dex, "Garchomp", 80, {"earthquake", "stoneedge"}, 100, true);
             bot::SmartAgent agent(dex, 2);
@@ -157,7 +157,7 @@ int main(int argc, char** argv) {
             "|switch|p1a: Us|Garchomp, L80|100/100\n"
             "|switch|p2a: Foe|Magnezone, L80|100/100\n");
         battle::Request req;
-        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.moves.push_back({"earthquake", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
         bot::SmartAgent agent(dex, 2);
@@ -344,7 +344,7 @@ int main(int argc, char** argv) {
         agent.choose(forceReq, state);
         // ...then the very next turn the search's switch must not be blocked.
         battle::Request req;
-        req.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+        req.moves.push_back({"softboiled", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, false));
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled"}, 40, true));
         req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
@@ -365,7 +365,7 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Garchomp, L80|100/100\n";
         const battle::BattleState state = makeState(frame);
         battle::Request req;
-        req.moves.push_back({"bravebird", "Brave Bird", 16, false});
+        req.moves.push_back({"bravebird", 16, false});
         req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird"}, 8, true));
         bot::SmartAgent agent(dex, 2);
         // Only move = forced anyway: re-admitted and picked, never "default".
@@ -373,7 +373,7 @@ int main(int argc, char** argv) {
 
         // With a safe alternative, the lethal-recoil row must lose to it.
         battle::Request twoMoves = req;
-        twoMoves.moves.push_back({"irondefense", "Iron Defense", 16, false});
+        twoMoves.moves.push_back({"irondefense", 16, false});
         twoMoves.team[0] = makeSlot(dex, "Corviknight", 80, {"bravebird", "irondefense"}, 8, true);
         CHECK(agent.choose(twoMoves, state) != "move 1");
 
@@ -402,7 +402,7 @@ int main(int argc, char** argv) {
             "|switch|p1a: Us|Corviknight, L80|1/100\n"
             "|switch|p2a: Foe|Garchomp, L80|100/100\n");
         battle::Request req;
-        req.moves.push_back({"bravebird", "Brave Bird", 16, false});
+        req.moves.push_back({"bravebird", 16, false});
         req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird"}, 1, true));
         bot::SmartAgent agent(dex, 2);
         CHECK(agent.choose(req, state) == "move 1");
@@ -418,8 +418,8 @@ int main(int argc, char** argv) {
             "|switch|p1a: Us|Garchomp, L80|100/100\n"
             "|switch|p2a: Foe|Blissey, L80|100/100\n";
         battle::Request req;
-        req.moves.push_back({"stealthrock", "Stealth Rock", 16, false});
-        req.moves.push_back({"leechseed", "Leech Seed", 16, false});
+        req.moves.push_back({"stealthrock", 16, false});
+        req.moves.push_back({"leechseed", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"stealthrock", "leechseed"}, 100, true));
 
         {  // Both no-ops (SR up, target seeded): the hard filters drop them,
@@ -476,7 +476,7 @@ int main(int argc, char** argv) {
             "|switch|p1a: Us|Torkoal, L80|100/100\n"
             "|switch|p2a: Foe|Blissey, L80|14/100\n");
         battle::Request req;
-        req.moves.push_back({"lavaplume", "Lava Plume", 16, false});
+        req.moves.push_back({"lavaplume", 16, false});
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, true));
         req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
         bot::SmartAgent agent(dex, 2);
@@ -728,9 +728,9 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Blissey, L80|100/100\n"
             "|-damage|p2a: Foe|12/100\n");
         battle::Request req;
-        req.moves.push_back({"stealthrock", "Stealth Rock", 16, false});
-        req.moves.push_back({"toxic", "Toxic", 16, false});
-        req.moves.push_back({"dragonclaw", "Dragon Claw", 16, false});
+        req.moves.push_back({"stealthrock", 16, false});
+        req.moves.push_back({"toxic", 16, false});
+        req.moves.push_back({"dragonclaw", 16, false});
         req.team.push_back(
             makeSlot(dex, "Garchomp", 80, {"stealthrock", "toxic", "dragonclaw"}, 100, true));
         req.team[0].condition += " slp";  // dodge the gKO shortcut
@@ -754,7 +754,7 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Garchomp, L80|100/100\n"
             "|-damage|p2a: Foe|4/100\n");
         battle::Request req;
-        req.moves.push_back({"lavaplume", "Lava Plume", 16, false});
+        req.moves.push_back({"lavaplume", 16, false});
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 30, true));
         bot::SmartAgent agent(dex, 2);
         CHECK(agent.choose(req, state) == "move 1");
@@ -902,8 +902,8 @@ int main(int argc, char** argv) {
         };
         const auto reqAt = [&](int hpPercent) {
             battle::Request req;
-            req.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
-            req.moves.push_back({"thunderwave", "Thunder Wave", 16, false});
+            req.moves.push_back({"seismictoss", 16, false});
+            req.moves.push_back({"thunderwave", 16, false});
             req.team.push_back(
                 makeSlot(dex, "Blissey", 80, {"seismictoss", "thunderwave"}, hpPercent, true));
             req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
@@ -1016,8 +1016,8 @@ int main(int argc, char** argv) {
             return f;
         };
         battle::Request req;
-        req.moves.push_back({"flashcannon", "Flash Cannon", 16, false});
-        req.moves.push_back({"thunderbolt", "Thunderbolt", 16, false});
+        req.moves.push_back({"flashcannon", 16, false});
+        req.moves.push_back({"thunderbolt", 16, false});
         req.team.push_back(
             makeSlot(dex, "Magnezone", 80, {"flashcannon", "thunderbolt"}, 100, true));
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
@@ -1063,7 +1063,7 @@ int main(int argc, char** argv) {
     {
         {  // Control: slow gKO vs a recovery-free union still fires.
             battle::Request req;
-            req.moves.push_back({"lavaplume", "Lava Plume", 16, false});
+            req.moves.push_back({"lavaplume", 16, false});
             req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, true));
             req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
             const battle::BattleState state = makeState(
@@ -1081,7 +1081,7 @@ int main(int argc, char** argv) {
            // Blissey; Corviknight can't KO it back, so only the recovery
            // gate stands between this position and the shortcut.)
             battle::Request req;
-            req.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
+            req.moves.push_back({"seismictoss", 16, false});
             req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
             req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
             const battle::BattleState state = makeState(
@@ -1102,7 +1102,7 @@ int main(int argc, char** argv) {
            // into the immediate list is the only thing that can turn this
            // shortcut off (mutation target).
             battle::Request req;
-            req.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
+            req.moves.push_back({"seismictoss", 16, false});
             req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
             req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
             const battle::BattleState state = makeState(
@@ -1128,7 +1128,7 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Ditto, L85|100/100\n"
             "|-damage|p2a: Foe|40/100\n");
         battle::Request req;
-        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.moves.push_back({"earthquake", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
         bot::SmartAgent agent(dex, 2);
@@ -1148,7 +1148,7 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Garchomp, L80|100/100\n"
             "|-damage|p2a: Foe|5/100\n");
         battle::Request reqAir;
-        reqAir.moves.push_back({"airslash", "Air Slash", 16, false});
+        reqAir.moves.push_back({"airslash", 16, false});
         reqAir.team.push_back(makeSlot(dex, "Dragapult", 80, {"airslash"}, 10, true));
         reqAir.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
         bot::SmartAgent agent(dex, 2);
@@ -1156,7 +1156,7 @@ int main(int argc, char** argv) {
         CHECK(agent.readout().reason != "guaranteed KO");
 
         battle::Request reqSB;
-        reqSB.moves.push_back({"shadowball", "Shadow Ball", 16, false});
+        reqSB.moves.push_back({"shadowball", 16, false});
         reqSB.team.push_back(makeSlot(dex, "Dragapult", 80, {"shadowball"}, 10, true));
         reqSB.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
         bot::SmartAgent agent2(dex, 2);
@@ -1225,7 +1225,7 @@ int main(int argc, char** argv) {
                 "|switch|p2a: Foe|Blissey, L80|100/100\n"
                 "|turn|3\n");
             battle::Request req;
-            req.moves.push_back({"earthquake", "Earthquake", 16, false});
+            req.moves.push_back({"earthquake", 16, false});
             req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
             req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 55, false));
             bot::DecisionReadout readout;
@@ -1294,8 +1294,8 @@ int main(int argc, char** argv) {
         const std::string fail1 = "|move|p1a: Us|Will-O-Wisp|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n";
         const std::string fail2 = "|move|p1a: Us|Will-O-Wisp|p2a: Foe\n|-fail|p1a: Us\n|turn|3\n";
         battle::Request req;
-        req.moves.push_back({"willowisp", "Will-O-Wisp", 16, false});
-        req.moves.push_back({"splash", "Splash", 16, false});
+        req.moves.push_back({"willowisp", 16, false});
+        req.moves.push_back({"splash", 16, false});
         req.team.push_back(makeSlot(dex, "Rotom-Heat", 84, {"willowisp", "splash"}, 100, true));
 
         bot::SmartAgent agent(dex, 2);
@@ -1325,8 +1325,8 @@ int main(int argc, char** argv) {
         const std::string immune2 =
             "|move|p1a: Us|Earthquake|p2a: Air\n|-immune|p2a: Air\n|turn|3\n";
         battle::Request req;
-        req.moves.push_back({"earthquake", "Earthquake", 16, false});
-        req.moves.push_back({"splash", "Splash", 16, false});
+        req.moves.push_back({"earthquake", 16, false});
+        req.moves.push_back({"splash", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake", "splash"}, 100, true));
 
         bot::SmartAgent agent(dex, 2);
@@ -1377,8 +1377,8 @@ int main(int argc, char** argv) {
             "|move|p2a: Air|U-turn|p1a: Us\n|-damage|p1a: Us|60/100\n"
             "|switch|p2a: Ground|Great Tusk, L77|100/100\n|turn|4\n";
         battle::Request req;
-        req.moves.push_back({"earthquake", "Earthquake", 16, false});
-        req.moves.push_back({"splash", "Splash", 16, false});
+        req.moves.push_back({"earthquake", 16, false});
+        req.moves.push_back({"splash", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake", "splash"}, 100, true));
 
         bot::SmartAgent agent(dex, 2);
@@ -1426,7 +1426,7 @@ int main(int argc, char** argv) {
             "|-damage|p1a: Us|70/100\n"
             "|turn|2\n");
         battle::Request req;
-        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.moves.push_back({"earthquake", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 70, true));
 
         bot::SmartAgent agent(dex, 2);
@@ -1452,8 +1452,8 @@ int main(int argc, char** argv) {
         const std::string fail1 = "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n";
         const std::string fail2 = "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|3\n";
         battle::Request req;
-        req.moves.push_back({"suckerpunch", "Sucker Punch", 8, false});
-        req.moves.push_back({"splash", "Splash", 16, false});
+        req.moves.push_back({"suckerpunch", 8, false});
+        req.moves.push_back({"splash", 16, false});
         req.team.push_back(makeSlot(dex, "Kingambit", 76, {"suckerpunch", "splash"}, 100, true));
 
         bot::SmartAgent agent(dex, 2);
@@ -1497,8 +1497,8 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Hydreigon, L79|100/100\n"
             "|turn|3\n";
         battle::Request req;
-        req.moves.push_back({"suckerpunch", "Sucker Punch", 8, false});
-        req.moves.push_back({"splash", "Splash", 16, false});
+        req.moves.push_back({"suckerpunch", 8, false});
+        req.moves.push_back({"splash", 16, false});
         req.team.push_back(makeSlot(dex, "Kingambit", 76, {"suckerpunch", "splash"}, 60, true));
 
         const battle::BattleState afterReal = makeState(base + real);
@@ -1530,7 +1530,7 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Floatzel, L86|100/100\n"
             "|turn|1\n";
         battle::Request req;
-        req.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
+        req.moves.push_back({"seismictoss", 16, false});
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
 
         bot::SmartAgent agent(dex, 2);
@@ -1558,7 +1558,7 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Misdreavus, L90|100/100\n"
             "|turn|1\n";
         battle::Request req;
-        req.moves.push_back({"shadowball", "Shadow Ball", 16, false});
+        req.moves.push_back({"shadowball", 16, false});
         req.team.push_back(makeSlot(dex, "Pikachu", 93, {"shadowball"}, 100, true));
 
         bot::SmartAgent agent(dex, 2);
@@ -1616,7 +1616,7 @@ int main(int argc, char** argv) {
         battle::Request req;
         req.trapped = true;
         req.teraType = "Water";
-        req.moves.push_back({"thunderbolt", "Thunderbolt", 16, false});
+        req.moves.push_back({"thunderbolt", 16, false});
         req.team.push_back(makeSlot(dex, "Pikachu", 93, {"thunderbolt"}, 100, true));
         req.team.push_back(makeSlot(dex, "Weavile", 88, {"iceshard"}, 100, false));
 
@@ -1691,8 +1691,8 @@ int main(int argc, char** argv) {
         // race the solver exists for).
         const std::string frame = endgameFrame("eg", "Garchomp", "Blissey");
         battle::Request req;
-        req.moves.push_back({"swordsdance", "Swords Dance", 16, false});
-        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.moves.push_back({"swordsdance", 16, false});
+        req.moves.push_back({"earthquake", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"swordsdance", "earthquake"}, 100, true));
 
         {  // Qualifying, winning 1v1: the exact solver decides. Retried like
@@ -1718,8 +1718,8 @@ int main(int argc, char** argv) {
            // contract belonged to the chance-free solver, whose sub-0.5
            // sheets were EV artifacts; it still holds on the 2v2 path below.)
             battle::Request lostReq;
-            lostReq.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
-            lostReq.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+            lostReq.moves.push_back({"seismictoss", 16, false});
+            lostReq.moves.push_back({"softboiled", 16, false});
             lostReq.team.push_back(
                 makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
             const battle::BattleState state =
@@ -1738,8 +1738,8 @@ int main(int argc, char** argv) {
            // stochastic case whose outcome depended on solver timing — the
            // agent-test "flake" at this line was that stale premise.
             battle::Request lostReq;
-            lostReq.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
-            lostReq.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+            lostReq.moves.push_back({"seismictoss", 16, false});
+            lostReq.moves.push_back({"softboiled", 16, false});
             lostReq.team.push_back(
                 makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
             lostReq.team.push_back(makeSlot(dex, "Chansey", 80, {"seismictoss"}, 100, false));
@@ -1848,8 +1848,8 @@ int main(int argc, char** argv) {
             "|turn|1"
             "\n");
         battle::Request req;
-        req.moves.push_back({"earthquake", "Earthquake", 16, false});
-        req.moves.push_back({"protect", "Protect", 16, false});
+        req.moves.push_back({"earthquake", 16, false});
+        req.moves.push_back({"protect", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake", "protect"}, 100, true));
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled"}, 100, false));
         bot::SmartAgent agent(dex, 2);
@@ -1896,8 +1896,8 @@ int main(int argc, char** argv) {
             "|-damage|p2a: Foe|10/100"
             "\n";
         battle::Request req;
-        req.moves.push_back({"aquajet", "Aqua Jet", 32, false});
-        req.moves.push_back({"playrough", "Play Rough", 16, false});
+        req.moves.push_back({"aquajet", 32, false});
+        req.moves.push_back({"playrough", 16, false});
         req.team.push_back(makeSlot(dex, "Azumarill", 80, {"aquajet", "playrough"}, 10, true));
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled"}, 100, false));
         bot::SmartAgent awake(dex, 2);
@@ -1957,8 +1957,8 @@ int main(int argc, char** argv) {
             "\n");
         battle::Request req;
         req.trapped = true;
-        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
-        req.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+        req.moves.push_back({"seismictoss", 32, false});
+        req.moves.push_back({"softboiled", 16, false});
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
         bot::SmartAgent agent(dex, 2);
@@ -1967,7 +1967,7 @@ int main(int argc, char** argv) {
         // Trapped: the bench row is vetoed at the root (readout, not SimMon).
         CHECK(agent.readout().vetoedSwitches == std::vector<size_t>{1});
         battle::Request one = req;
-        one.moves = {{"seismictoss", "Seismic Toss", 32, false}};
+        one.moves = {{"seismictoss", 32, false}};
         bot::SmartAgent forced(dex, 2);
         CHECK(forced.choose(one, state) == "move 1");
         CHECK(forced.readout().reason == "forced: only move");
@@ -2031,8 +2031,8 @@ int main(int argc, char** argv) {
             "|turn|3"
             "\n");
         battle::Request req;
-        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
-        req.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+        req.moves.push_back({"seismictoss", 32, false});
+        req.moves.push_back({"softboiled", 16, false});
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 30, true));
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
         bot::SmartAgent agent(dex, 2);
@@ -2092,7 +2092,7 @@ int main(int argc, char** argv) {
             "|turn|1"
             "\n");
         battle::Request req;
-        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.moves.push_back({"seismictoss", 32, false});
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
         battle::TeamSlot chomp = makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false);
         req.team.push_back(chomp);
@@ -2195,7 +2195,7 @@ int main(int argc, char** argv) {
             "|switch|p1a: Us|Blissey, L80|100/100"
             "\n";
         battle::Request req;
-        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.moves.push_back({"seismictoss", 32, false});
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
         bot::SmartAgent agent(dex, 2, true, 200, 2);
         const battle::BattleState eq = makeState(base +
@@ -2241,7 +2241,7 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Dugtrio, L86|100/100\n"
             "|turn|1\n");
         battle::Request req;
-        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.moves.push_back({"earthquake", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
         req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird"}, 100, false));
         req.maybeTrapped = true;
@@ -2354,7 +2354,7 @@ int main(int argc, char** argv) {
             "|-damage|p1a: Us|40/100\n"
             "|turn|2\n");
         battle::Request req;
-        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.moves.push_back({"earthquake", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 40, true));
         req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird"}, 100, false));
 
@@ -2440,7 +2440,7 @@ int main(int argc, char** argv) {
                 "|switch|p1a: Us|Garchomp, L80|100/100\n" +
                 foeLine + "|turn|1\n");
             battle::Request req;
-            req.moves.push_back({"earthquake", "Earthquake", 16, false});
+            req.moves.push_back({"earthquake", 16, false});
             req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
             bot::SmartAgent agent(dex, 2);
             agent.choose(req, state);
@@ -2464,8 +2464,8 @@ int main(int argc, char** argv) {
             "|-damage|p2a: Foe|40/100\n"
             "|turn|2\n");
         battle::Request req;
-        req.moves.push_back({"icebeam", "Ice Beam", 16, false});
-        req.moves.push_back({"darkpulse", "Dark Pulse", 24, false});
+        req.moves.push_back({"icebeam", 16, false});
+        req.moves.push_back({"darkpulse", 24, false});
         battle::TeamSlot gren = makeSlot(dex, "Greninja", 80, {"icebeam", "darkpulse"}, 100, true);
         gren.ability = "protean";
         req.team.push_back(gren);
@@ -2491,9 +2491,9 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Heatran, L80|70/100\n"
             "|turn|3\n");
         battle::Request req;
-        req.moves.push_back({"earthquake", "Earthquake", 16, false});
-        req.moves.push_back({"dragonclaw", "Dragon Claw", 16, false});
-        req.moves.push_back({"swordsdance", "Swords Dance", 32, false});
+        req.moves.push_back({"earthquake", 16, false});
+        req.moves.push_back({"dragonclaw", 16, false});
+        req.moves.push_back({"swordsdance", 32, false});
         req.team.push_back(
             makeSlot(dex, "Garchomp", 80, {"earthquake", "dragonclaw", "swordsdance"}, 100, true));
         req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald", "slackoff"}, 100, false));
@@ -2587,8 +2587,8 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Slowking, L82|100/100\n"
             "|turn|1\n";
         battle::Request req;
-        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
-        req.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+        req.moves.push_back({"seismictoss", 32, false});
+        req.moves.push_back({"softboiled", 16, false});
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
         bot::SmartAgent agent(dex, 2);
         // Their Rest: 2 failing turns, one served -> 1; two served -> it wakes
@@ -2650,10 +2650,10 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Slowking, L82|100/100\n"
             "|turn|1\n|turn|2\n");
         battle::Request req;
-        req.moves.push_back({"fakeout", "Fake Out", 16, true});
-        req.moves.push_back({"closecombat", "Close Combat", 8, false});
-        req.moves.push_back({"uturn", "U-turn", 0, false});
-        req.moves.push_back({"return", "Return", 32, false});
+        req.moves.push_back({"fakeout", 16, true});
+        req.moves.push_back({"closecombat", 8, false});
+        req.moves.push_back({"uturn", 0, false});
+        req.moves.push_back({"return", 32, false});
         req.team.push_back(
             makeSlot(dex, "Lopunny", 82, {"fakeout", "closecombat", "uturn", "return"}, 100, true));
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
@@ -2681,8 +2681,8 @@ int main(int argc, char** argv) {
         // active: its 0-PP move stays out of its bench list.
         battle::BattleState remembered = state;
         battle::Request earlier;
-        earlier.moves.push_back({"earthquake", "Earthquake", 0, false});
-        earlier.moves.push_back({"dragonclaw", "Dragon Claw", 10, false});
+        earlier.moves.push_back({"earthquake", 0, false});
+        earlier.moves.push_back({"dragonclaw", 10, false});
         earlier.team.push_back(
             makeSlot(dex, "Garchomp", 80, {"earthquake", "dragonclaw"}, 100, true));
         remembered.setRequest(earlier);
@@ -2702,7 +2702,7 @@ int main(int argc, char** argv) {
             "|-transform|p1a: Blob|p2a: Foe|[from] ability: Imposter\n"
             "|turn|1\n");
         battle::Request req;
-        req.moves.push_back({"scald", "Scald", 5, false});
+        req.moves.push_back({"scald", 5, false});
         battle::TeamSlot slot = makeSlot(dex, "Ditto", 86, {"scald"}, 100, true);
         slot.ident = "p1: Blob";
         req.team.push_back(slot);
@@ -2732,7 +2732,7 @@ int main(int argc, char** argv) {
             "|turn|1\n|move|p2a: Foe|Scald|p1a: Us\n|turn|2\n|move|p2a: Foe|Scald|p1a: Us\n"
             "|turn|3\n|move|p2a: Foe|Scald|p1a: Us\n";
         battle::Request req;
-        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.moves.push_back({"seismictoss", 32, false});
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
         bot::SmartAgent agent(dex, 2);
         CHECK(agent.buildRootSim(req, makeState(base + "|turn|4\n")).themStayStreak == 3);
@@ -2801,7 +2801,7 @@ int main(int argc, char** argv) {
             "|player|p1|OurBot|169|\n"
             "|switch|p1a: Us|Blissey, L80|100/100\n";
         battle::Request req;
-        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.moves.push_back({"seismictoss", 32, false});
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
         bot::SmartAgent agent(dex, 2, true, 200, 2);
         // Ditto's only item is a Choice Scarf: knocked off, the root must not
@@ -2880,7 +2880,7 @@ int main(int argc, char** argv) {
             "|player|p1|OurBot|169|\n"
             "|switch|p1a: Us|Blissey, L80|100/100\n";
         battle::Request req;
-        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.moves.push_back({"seismictoss", 32, false});
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
         bot::SmartAgent agent(dex, 2, true, 200, 2);
         // Baseline: Great Tusk with nothing revealed -> the world IS Zoroark
@@ -3113,8 +3113,8 @@ int main(int argc, char** argv) {
             "|move|p2a: Foe|Diamond Storm|p1a: Us\n"
             "|turn|2\n");
         battle::Request req;
-        req.moves.push_back({"earthquake", "Earthquake", 16, false});
-        req.moves.push_back({"dragonclaw", "Dragon Claw", 16, false});
+        req.moves.push_back({"earthquake", 16, false});
+        req.moves.push_back({"dragonclaw", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake", "dragonclaw"}, 100, true));
         req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald", "slackoff"}, 100, false));
         bot::SmartAgentOptions opts;

@@ -231,8 +231,10 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
     // Fresh damage memo per search (the memo is also size-capped; this just
     // keeps the CALC_PROFILE hit rate a clean per-search number).
     battle::calc::clearDamageMemo();
+#ifdef BOT_BENCH
     const uint64_t calcCalls0 = battle::calc::estimateDamageCalls();
     const uint64_t calcHits0 = battle::calc::estimateDamageMemoHits();
+#endif
     Node rootNode;
     initNode(rootNode, root, dex, ctx);
     const double rootEval = search::evaluate(root, dex, ctx);
@@ -255,7 +257,8 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
         if (iterations >= 2000000) break;
     }
     if (iterationsOut) *iterationsOut = iterations;
-    // Throughput instrumentation (benchmarks only; off in normal runs).
+#ifdef BOT_BENCH
+    // Throughput instrumentation (-DBOT_BENCH=ON builds only).
     if (std::getenv("MCTS_ITER_LOG")) {
         std::fprintf(stderr, "[mcts] iterations=%d budget=%dms\n", iterations, timeBudgetMs);
     }
@@ -272,6 +275,7 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
                      static_cast<unsigned long long>(hits),
                      calls > 0 ? static_cast<double>(hits) / calls : 0.0);
     }
+#endif
 
     // Root payoff matrix from the joint table (every child of a joint pair,
     // whatever actives it led to). A pair the tree never sampled falls back

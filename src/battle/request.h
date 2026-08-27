@@ -16,9 +16,8 @@ inline bool isFaintedCondition(const std::string& condition) {
 }
 
 struct MoveOption {
-    std::string id;    // "thunderbolt"
-    std::string name;  // "Thunderbolt"
-    int pp = 1;        // moves like Struggle come without a pp field; treat as usable
+    std::string id;  // "thunderbolt"
+    int pp = 1;      // moves like Struggle come without a pp field; treat as usable
     bool disabled = false;
 };
 

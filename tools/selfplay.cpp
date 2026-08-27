@@ -538,7 +538,7 @@ private:
         if (forceSwitch) return r;
         const search::SimMon& active = s.mons[s.active];
         if (active.mustRecharge) {
-            r.moves.push_back({"recharge", "Recharge", 1, false});
+            r.moves.push_back({"recharge", 1, false});
             return r;
         }
         bool anyUsable = false;
@@ -555,9 +555,9 @@ private:
                 disabled = true;
             }
             anyUsable = anyUsable || !disabled;
-            r.moves.push_back({id, md ? md->name : id, std::max(0, left), disabled});
+            r.moves.push_back({id, std::max(0, left), disabled});
         }
-        if (!anyUsable) r.moves = {{"struggle", "Struggle", 1, false}};
+        if (!anyUsable) r.moves = {{"struggle", 1, false}};
         if (s.teraAvailable && !s.teraUsed && !active.pendingTeraType.empty()) {
             r.teraType = active.pendingTeraType;
         }
