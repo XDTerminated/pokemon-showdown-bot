@@ -1,9 +1,13 @@
 #include "util/config.h"
 
 #include <fstream>
+#include <iostream>
 #include <stdexcept>
 
 #include <nlohmann/json.hpp>
+
+// Warns on unknown keys (typos) and throws on out-of-range values (below).
+static void validateConfig(const Config& cfg, const std::string& path, const nlohmann::json& j);
 
 Config Config::load(const std::string& path) {
     std::ifstream file(path);
@@ -67,5 +71,72 @@ Config Config::load(const std::string& path) {
     if (cfg.username.empty() || cfg.username == "YOUR_USERNAME") {
         throw std::runtime_error("Config '" + path + "' has no username set.");
     }
+    validateConfig(cfg, path, j);
     return cfg;
+}
+
+// Every key the loader reads. An unknown key is almost always a typo of one
+// of these (a silently ignored "search_time" cost a whole session once).
+static const char* const kKnownKeys[] = {
+    "server_url",
+    "login_url",
+    "username",
+    "password",
+    "format",
+    "avatar",
+    "agent",
+    "search_depth",
+    "search_time_ms",
+    "sample_worlds",
+    "search_iterations",
+    "seed",
+    "search_threads",
+    "gate_gko",
+    "gate_priority_finisher",
+    "gate_finish_rule",
+    "gate_finish_discipline",
+    "gate_root_switch_veto",
+    "gate_scored_sack",
+    "gate_anti_churn",
+    "gate_tera_rewrite",
+    "gate_withdraw_block",
+    "data_dir",
+    "challenge_user",
+    "accept_from",
+    "max_battles",
+    "concurrent_battles",
+    "ladder",
+    "set_timer",
+    "log_protocol",
+    "insecure_tls",
+    "local",
+    "login_retry_max",
+    "login_retry_base_s",
+};
+
+void validateConfig(const Config& cfg, const std::string& path, const nlohmann::json& j) {
+    for (const auto& [key, value] : j.items()) {
+        bool known = false;
+        for (const char* k : kKnownKeys) known = known || key == k;
+        if (!known) std::cerr << "[config] " << path << ": unknown key \"" << key << "\" ignored\n";
+    }
+    const auto require = [&](bool ok, const char* what) {
+        if (!ok) throw std::runtime_error("Config '" + path + "': " + what);
+    };
+    require(cfg.agent == "mcts" || cfg.agent == "smart" || cfg.agent == "effective" ||
+                cfg.agent == "random",
+            "agent must be mcts, smart, effective or random");
+    require(cfg.search_depth >= 1 && cfg.search_depth <= 6, "search_depth must be 1..6");
+    require(cfg.search_time_ms >= 0 && cfg.search_time_ms <= 120000,
+            "search_time_ms must be 0..120000");
+    require(cfg.sample_worlds >= 1 && cfg.sample_worlds <= 64, "sample_worlds must be 1..64");
+    require(cfg.search_iterations >= 0, "search_iterations must be >= 0");
+    require(cfg.search_time_ms > 0 || cfg.search_iterations > 0,
+            "search_time_ms or search_iterations must be > 0");
+    require(cfg.search_threads >= 0 && cfg.search_threads <= 256, "search_threads must be 0..256");
+    require(cfg.max_battles >= 0, "max_battles must be >= 0");
+    require(cfg.concurrent_battles >= 1 && cfg.concurrent_battles <= 12,
+            "concurrent_battles must be 1..12");
+    require(cfg.login_retry_max >= 0, "login_retry_max must be >= 0");
+    require(cfg.login_retry_base_s >= 1, "login_retry_base_s must be >= 1");
 }

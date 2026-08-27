@@ -308,6 +308,11 @@ private:
     // ability to the opponent mon that owns it.
     void harvestSourceTags(const protocol::Message& msg);
     // Their |switch|/|drag| (Illusion-aware bookkeeping lives in handleReplace).
+    // observe() dispatches to these by what the line is about.
+    bool observeFieldLine(const protocol::Message& msg, const std::string& ourUserId);
+    void observeActiveLine(const protocol::Message& msg);
+    void observeOurSideLine(const protocol::Message& msg);
+    void observeOpponentLine(const protocol::Message& msg);
     void handleOpponentSwitch(const protocol::Message& msg);
     // |replace|: Illusion broke -- the mon on the field was never the species
     // we had been recording under; move the evidence to the real one.

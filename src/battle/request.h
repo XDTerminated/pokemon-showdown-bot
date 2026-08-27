@@ -44,10 +44,12 @@ struct TeamSlot {
     SlotStats stats;  // exact, from the server
 
     int level() const { return levelFromDetails(details); }
-    int currentHp() const { return std::atoi(condition.c_str()); }
+    int currentHp() const { return util::parseInt(condition); }
     int maxHp() const {
         size_t slash = condition.find('/');
-        return slash == std::string::npos ? 0 : std::atoi(condition.c_str() + slash + 1);
+        return slash == std::string::npos
+                   ? 0
+                   : util::parseInt(std::string_view(condition).substr(slash + 1));
     }
     std::string statusToken() const { return statusFromCondition(condition); }
 

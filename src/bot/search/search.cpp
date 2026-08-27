@@ -196,8 +196,8 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
 
 // Quick 1-turn heuristic for pruning deeper plies.
 double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex& dex) {
-    const SimSide& atk = ours ? s.us : s.them;
-    const SimSide& def = ours ? s.them : s.us;
+    const SimSide& atk = s.side(ours);
+    const SimSide& def = s.other(ours);
     // Keep switches competitive but not dominant. OPPONENT switches are worth
     // more (30): with the sampled bench their pivots are real rows now, and at
     // 20 they were pruned before deeper plies could see the counter-switch.
@@ -210,11 +210,7 @@ double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex
         if (!ours && m->selfBoostSum > 0) return 45;
         return 25;
     }
-    DamageContext ctx;
-    ctx.weather = s.weather;
-    ctx.terrain = s.terrain;
-    ctx.defenderSide = &def.cond;  // screens count here like every other call site
-    ctx.attackerFallen = fallenCount(atk);
+    const DamageContext ctx = attackContext(s, atk, def);  // screens count here too
     double v =
         battle::calc::estimateDamage(atk.mons[atk.active].c, def.mons[def.active].c, *m, dex, ctx)
             .expected();
@@ -249,48 +245,35 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
                  const RootContext& root) {
     const data::MoveData* m = dex.move(moveId);
     if (!m) return false;
-    const SimSide& atkSide = ours ? s.us : s.them;
-    const SimSide& defSide = ours ? s.them : s.us;
+    const SimSide& atkSide = s.side(ours);
+    const SimSide& defSide = s.other(ours);
     const SimMon& user = atkSide.mons[atkSide.active];
     const SimMon& target = defSide.mons[defSide.active];
     // Root union flags exist for THEIR mons only (the target of OUR click).
     const ThreatFlags& targetFlags = ours ? root.them(defSide.active) : kNoFlags;
 
-    // Delayed-move re-click while one is pending is a provable -fail (audit:
-    // Future Sight clicked twice in a row). Checked before the damage branch —
-    // Future Sight is a damaging move.
-    if ((moveId == "futuresight" || moveId == "doomdesire") && atkSide.futureSightPending > 0) {
-        return true;
-    }
-    if (moveId == "wish" && atkSide.wishPending > 0) return true;
+    // The sim's own before-act fails (a delayed move re-clicked while one is
+    // pending, Sleep Talk awake). Checked before the damage branch: Future
+    // Sight is a damaging move.
+    if (moveFailsBeforeAct(atkSide, user, moveId)) return true;
 
     // Damaging move that provably does ZERO into the current target (type or
     // revealed-ability immunity): hard-veto. Observed: EQ into a Levitate
     // Weezing ten turns straight because all-lines-lost noise let it win UCB.
     if (m->category != data::MoveCategory::Status) {
-        battle::calc::DamageContext ctx;
-        ctx.weather = s.weather;
-        ctx.terrain = s.terrain;
-        return battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx).maxDamage == 0;
+        return battle::calc::estimateDamage(user.c, target.c, *m, dex, fieldContext(s)).maxDamage ==
+               0;
     }
 
-    // Once-per-stay moves fail on a repeat during the same stay: the clicks
-    // are provable no-ops (No Retreat was clicked 4x — 3 -fails — at v=+174).
-    if (isOncePerStayMove(moveId) && contains(user.usedOnceMoves, moveId)) return true;
+    // The sim's provable status-move fails (statusMoveFails: Good as Gold /
+    // Soundproof / Prankster-into-Dark, once-per-stay repeats, the HP-priced
+    // setups, Rest at full or un-sleepable): ONE predicate, so the tree never
+    // carries a click the turn simulator would refuse (S31 g267: Rest clicked
+    // at full HP x7).
+    if (statusMoveFails(s, ours, moveId, *m, dex)) return true;
 
-    // Provable -fails (S31 g267: Rest clicked at full HP x7 and Sleep Talk
-    // clicked awake x15 inside one 65-turn loss). Belly Drum / Fillet Away
-    // need more than half HP, Clangorous Soul more than a third; Fake Out
-    // and First Impression only work on the entry turn; Yawn / Taunt /
-    // Encore into a target already under them fail.
-    if (moveId == "rest" && (user.c.hpPercent >= 100 || user.c.ability == "insomnia" ||
-                             user.c.ability == "vitalspirit")) {
-        return true;
-    }
-    if (moveId == "sleeptalk" && user.c.status != "slp") return true;
-    if ((moveId == "bellydrum" || moveId == "filletaway") && user.c.hpPercent <= 50) return true;
-    if (moveId == "bellydrum" && user.c.boosts.atk >= 6) return true;
-    if (moveId == "clangoroussoul" && user.c.hpPercent <= 33) return true;
+    // Heuristic vetoes from here on. Fake Out and First Impression only work
+    // on the entry turn; Yawn / Taunt into a target already under them fail.
     if ((moveId == "fakeout" || moveId == "firstimpression") && user.turnsOnField > 0) {
         return true;
     }
@@ -311,15 +294,6 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     // into a Magic Bounce target comes straight back at the user: never a
     // useful click (the sim reflects it too; this keeps it out of the tree).
     if (m->reflectable && target.c.ability == "magicbounce") return true;
-    // Foe-targeted status clicks that provably fail: Good as Gold blanks
-    // them, Soundproof blocks sound-flag ones, and a Prankster user's status
-    // moves fail into Dark types (tera included).
-    if (m->targetsFoe) {
-        if (battle::calc::defenderImmuneToMove(target.c, *m, m->type)) return true;
-        if (user.c.ability == "prankster" && hasType(effectiveTypes(target.c), "Dark")) {
-            return true;
-        }
-    }
 
     // What incoming damage does the user face this turn? Setup and recovery
     // while losing the race were clicked ~10 times across the audited games.
@@ -327,11 +301,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     double incomingTypical = 0;  // expected roll — heal-vs-chip arithmetic
     for (const auto& mid : target.moves) {
         if (const data::MoveData* tm = dex.move(mid)) {
-            battle::calc::DamageContext ctx;
-            ctx.weather = s.weather;
-            ctx.terrain = s.terrain;
-            ctx.defenderSide = &atkSide.cond;  // incoming lands through OUR screens
-            ctx.attackerFallen = fallenCount(defSide);
+            // Incoming lands through OUR screens; their fallen count applies.
+            const battle::calc::DamageContext ctx = attackContext(s, defSide, atkSide);
             const battle::calc::DamageEstimate est =
                 battle::calc::estimateDamage(target.c, user.c, *tm, dex, ctx);
             incoming = std::max(incoming, est.maxPercent);
@@ -348,14 +319,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
         // recovery (audit: Recover repeated under Toxic until the mon dropped).
         const int healFrac = moveId == "rest" ? 100 : moveId == "strengthsap" ? 40 : 50;
         const double gain = std::min(100, user.c.hpPercent + healFrac) - user.c.hpPercent;
-        double chip = incomingTypical;
-        if (user.c.status == "tox")
-            chip += 6.25 * (user.toxCounter + 1);
-        else if (user.c.status == "psn")
-            chip += 12;
-        else if (user.c.status == "brn")
-            chip += 6;
-        if (user.leechSeed) chip += 12;
+        const double chip = incomingTypical + residualChipPct(user);
         if (gain <= chip) return true;
         // Rest's 2-turn self-sleep is a free setup window: never click it while
         // a healthy opponent may carry a boosting move (audit: Rest as a Swords
@@ -463,9 +427,7 @@ double bestMoveDamagePct(const SimState& s, const SimMon& attacker, const SimMon
     for (const auto& mid : moves) {
         const data::MoveData* md = dex.move(mid);
         if (!md || md->category == data::MoveCategory::Status) continue;
-        DamageContext ctx;
-        ctx.weather = s.weather;
-        ctx.terrain = s.terrain;
+        DamageContext ctx = fieldContext(s);
         ctx.defenderSide = defSide;
         best = std::max(
             best, battle::calc::estimateDamage(attacker.c, defender.c, *md, dex, ctx).expected() *
@@ -731,14 +693,7 @@ double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx)
         // Attrition: residual damage on OUR active (poison, toxic ramp, Leech
         // Seed) is part of the no-progress ledger — out-chipping their
         // Leftovers while bleeding faster than that is still a stall loss.
-        double ourResidual = 0;
-        if (ourActive.c.status == "psn")
-            ourResidual += 12;
-        else if (ourActive.c.status == "brn")
-            ourResidual += 6;
-        else if (ourActive.c.status == "tox")
-            ourResidual += 6.25 * (ourActive.toxCounter + 1);
-        if (ourActive.leechSeed) ourResidual += 12;
+        const double ourResidual = residualChipPct(ourActive);
         if (ourBest < recovery + ourResidual && 3.0 * ourBest < oppActive.c.hpPercent) {
             score -= 120;
         }

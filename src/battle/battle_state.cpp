@@ -6,6 +6,7 @@
 
 #include "battle/request.h"
 #include "util/ids.h"
+#include "util/parse.h"
 
 namespace battle {
 
@@ -35,8 +36,8 @@ int ObservedPokemon::hpPercent() const {
     if (fainted) return 0;
     size_t slash = condition.find('/');
     if (slash == std::string::npos) return isFaintedCondition(condition) ? 0 : 100;
-    int num = std::atoi(condition.c_str());
-    int den = std::atoi(condition.c_str() + slash + 1);
+    int num = util::parseInt(condition);
+    int den = util::parseInt(std::string_view(condition).substr(slash + 1));
     return den > 0 ? (num * 100) / den : 100;
 }
 
@@ -48,10 +49,25 @@ void BattleState::noteItem(ObservedPokemon& mon, const std::string& itemId) {
 void BattleState::observe(const protocol::Message& msg, const std::string& ourUserId) {
     const auto& args = msg.args;
 
+    if (observeFieldLine(msg, ourUserId)) return;
+    if (args.empty()) return;
+    observeActiveLine(msg);
+    if (!isOpponent(args[0])) {
+        observeOurSideLine(msg);
+        return;
+    }
+    observeOpponentLine(msg);
+}
+
+// Battle-wide lines that carry no side: player mapping, turn, weather,
+// terrain, side conditions, boost lines (both sides). True = consumed.
+bool BattleState::observeFieldLine(const protocol::Message& msg, const std::string& ourUserId) {
+    const auto& args = msg.args;
+
     if (msg.type == "player") {
         // |player|p1|username|avatar|rating
         if (args.size() > 1 && util::toId(args[1]) == ourUserId) ourSide_ = args[0];
-        return;
+        return true;
     }
 
     if (msg.type == "turn") {
@@ -60,11 +76,11 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         oppSwitchForced_ = false;
         ourMovedThisTurn_ = oppMovedThisTurn_ = false;
         ourSwitchedThisTurn_ = oppSwitchedThisTurn_ = false;
-        turn_ = args.empty() ? turn_ + 1 : std::atoi(args[0].c_str());
+        turn_ = args.empty() ? turn_ + 1 : util::parseInt(args[0]);
         if (ourFutureSightPending_ > 0) --ourFutureSightPending_;
         if (ourWishPending_ > 0) --ourWishPending_;
         tickTimers();
-        return;
+        return true;
     }
     if (msg.type == "-weather") {
         // |-weather|RainDance / |-weather|none  ([upkeep] repeats keep it set)
@@ -89,7 +105,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             weather_ = next;
         }
         harvestSourceTags(msg);
-        return;
+        return true;
     }
     if (msg.type == "-fieldstart" || msg.type == "-fieldend") {
         // |-fieldstart|move: Psychic Terrain  /  |-fieldstart|move: Trick Room|[of] ...
@@ -105,32 +121,32 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
                 trickRoomTurns_ = start ? 5 : 0;
             }
         }
-        return;
+        return true;
     }
     if (msg.type == "-sidestart" || msg.type == "-sideend") {
         // |-sidestart|p1: name|move: Stealth Rock
         if (args.size() > 1) applySideCondition(args[0], args[1], msg.type == "-sidestart");
-        return;
+        return true;
     }
     if (msg.type == "-swapsideconditions") {
         // Court Change: every side condition changes sides. The line has NO
         // args, so it must be handled before the empty-args return below.
         std::swap(ourConditions_, oppConditions_);
-        return;
+        return true;
     }
     if (msg.type == "-boost" || msg.type == "-unboost") {
         if (args.size() > 2) {
-            int delta = std::atoi(args[2].c_str());
+            int delta = util::parseInt(args[2]);
             applyBoost(args[0], args[1], msg.type == "-boost" ? delta : -delta);
         }
         harvestSourceTags(msg);  // |-boost|...|[from] ability: Intimidate|[of] ...
-        return;
+        return true;
     }
     if (msg.type == "-setboost") {
         // |-setboost|p2a: Eiscue|atk|6 (Belly Drum, Anger Point): an absolute
         // stage, not a delta.
-        if (args.size() > 2) setBoost(args[0], args[1], std::atoi(args[2].c_str()));
-        return;
+        if (args.size() > 2) setBoost(args[0], args[1], util::parseInt(args[2]));
+        return true;
     }
     if (msg.type == "-clearnegativeboost") {
         // White Herb / Lum-class: ONLY negative stages reset. The old
@@ -145,7 +161,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             b.spe = std::max(0, b.spe);
         };
         if (!args.empty()) clearNeg(isOpponent(args[0]) ? oppBoosts_ : ourBoosts_);
-        return;
+        return true;
     }
     if (msg.type == "-clearboost" || msg.type == "-clearallboost") {
         // Rare enough that clearing everything for the affected side(s) is fine.
@@ -155,7 +171,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         } else if (!args.empty()) {
             (isOpponent(args[0]) ? oppBoosts_ : ourBoosts_).reset();
         }
-        return;
+        return true;
     }
     if (msg.type == "-invertboost") {
         // |-invertboost|p2a: X|[from] move: Topsy-Turvy: every stage flips sign.
@@ -163,7 +179,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             Boosts& b = isOpponent(args[0]) ? oppBoosts_ : ourBoosts_;
             b = Boosts{-b.atk, -b.def, -b.spa, -b.spd, -b.spe};
         }
-        return;
+        return true;
     }
     if (msg.type == "-copyboost") {
         // |-copyboost|SOURCE|TARGET|[from] move: Psych Up: SOURCE takes
@@ -173,7 +189,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             const Boosts& tgt = isOpponent(args[1]) ? oppBoosts_ : ourBoosts_;
             src = tgt;
         }
-        return;
+        return true;
     }
     if (msg.type == "-swapboost") {
         // |-swapboost|SOURCE|TARGET|atk, spa|[from] move: Power Swap — the
@@ -192,10 +208,16 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             if (listed("spd")) std::swap(a.spd, b.spd);
             if (listed("spe")) std::swap(a.spe, b.spe);
         }
-        return;
+        return true;
     }
 
-    if (args.empty()) return;
+    return false;
+}
+
+// Lines about whichever ACTIVE slot they name: switch-in resets, Transform,
+// volatile starts / ends, [from] / [of] source tags.
+void BattleState::observeActiveLine(const protocol::Message& msg) {
+    const auto& args = msg.args;
 
     // Boosts and volatiles belong to the active slot: switches reset them.
     // NOT |replace|: Illusion breaking changes the species label, not the
@@ -328,94 +350,100 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         msg.type == "-item") {
         harvestSourceTags(msg);
     }
+}
 
-    if (!isOpponent(args[0])) {
-        if (msg.type == "move" && args.size() > 1) {
-            ourLastMove_ = util::toId(args[1]);
-            ourLastMoveFailed_ = false;  // fresh click: no verdict yet
-            ourLastMoveImmune_ = false;
-            ourLastMoveFailTarget_.clear();
-            lastMoveWasOurs_ = true;
-            ourMovedThisTurn_ = true;
-            // Delayed-move locks: legal again on the 3rd (FS) / 2nd (Wish)
-            // |turn| after the click. Don't extend on a re-click that -failed
-            // against an existing pending (would push the window out).
-            if ((ourLastMove_ == "futuresight" || ourLastMove_ == "doomdesire") &&
-                ourFutureSightPending_ == 0) {
-                ourFutureSightPending_ = 3;
-            } else if (ourLastMove_ == "wish" && ourWishPending_ == 0) {
-                ourWishPending_ = 2;
-            }
+// Lines about OUR mon (the request carries the rest of our side).
+void BattleState::observeOurSideLine(const protocol::Message& msg) {
+    const auto& args = msg.args;
+    if (msg.type == "move" && args.size() > 1) {
+        ourLastMove_ = util::toId(args[1]);
+        ourLastMoveFailed_ = false;  // fresh click: no verdict yet
+        ourLastMoveImmune_ = false;
+        ourLastMoveFailTarget_.clear();
+        lastMoveWasOurs_ = true;
+        ourMovedThisTurn_ = true;
+        // Delayed-move locks: legal again on the 3rd (FS) / 2nd (Wish)
+        // |turn| after the click. Don't extend on a re-click that -failed
+        // against an existing pending (would push the window out).
+        if ((ourLastMove_ == "futuresight" || ourLastMove_ == "doomdesire") &&
+            ourFutureSightPending_ == 0) {
+            ourFutureSightPending_ = 3;
+        } else if (ourLastMove_ == "wish" && ourWishPending_ == 0) {
+            ourWishPending_ = 2;
         }
-        // |-fail|p1a: Us[|...]: our own action fizzled (once-per-stay repeat,
-        // Sucker Punch into no attack, blocked status...) — but ONLY when our
-        // click was the most recent action. The line also fires on our slot
-        // when THEIR move fizzles against us (Growl into Clear Body), and
-        // charging that to our last click blamed innocent rows (5.8% of games).
-        if (msg.type == "-fail" && lastMoveWasOurs_) {
-            ourLastMoveFailed_ = true;
-            // Whether the fizzle is the move's fault or the TARGET's depends on
-            // the mon in front of us right now (Sucker Punch fails only against
-            // a non-attacking foe), so capture it here instead of reading their
-            // active at our next request — they may pivot in between.
-            if (const ObservedPokemon* them = opponentActive()) {
-                ourLastMoveFailTarget_ = them->species;
-            }
-        }
-        // |replace|p1a: Zoroark|Zoroark, L80: OUR Illusion broke. Nothing
-        // switched (boosts, volatiles, turn counters all stay); only the
-        // species the -transform snapshot reads changes.
-        // |detailschange|p1a: Us|Terapagos-Terastal, L80: same mon, new
-        // forme — what an Impostor would copy from now on (LOW list).
-        if ((msg.type == "replace" || msg.type == "detailschange") && args.size() > 1) {
-            ourActiveSpecies_ = speciesFromDetails(args[1]);
-            ourActiveLevel_ = levelFromDetails(args[1]);
-        }
-        if (msg.type == "-damage" && args.size() > 1 && protocol::fromTag(args, 2) == nullptr) {
-            ++ourTimesAttacked_[nicknameOf(args[0])];  // Rage Fist, our side
-        }
-        if (msg.type == "switch" || msg.type == "drag") {
-            ourLastMove_.clear();
-            ourLastMoveFailed_ = false;
-            ourLastMoveImmune_ = false;
-            ourLastMoveFailTarget_.clear();
-            lastMoveWasOurs_ = false;
-        }
-        // |cant|p1a: Us|par — we were immobilized, so no |move| arrives to
-        // retire the standing verdict. It survived into the next turn, where
-        // the per-battle-turn throttle had reset and counted the SAME failure
-        // a second time; with per-target keys that alone reaches the 2-fail
-        // veto. An immobilized turn is a fresh non-click: clear the verdict.
-        if (msg.type == "cant") {
-            ourLastMoveFailed_ = false;
-            ourLastMoveImmune_ = false;
-            ourLastMoveFailTarget_.clear();
-            lastMoveWasOurs_ = false;
-        }
-        // |-ability|p1a: Us|Pressure — entry announcements (Pressure,
-        // Intimidate, ...) name our active's ability; the Pressure PP ledger
-        // reads it.
-        if (msg.type == "-ability" && args.size() > 1) {
-            ourActiveAbility_ = util::toId(args[1]);
-            if (ourActiveAbility_ == "intrepidsword" || ourActiveAbility_ == "dauntlessshield") {
-                ourSwordShieldFired_.push_back(nicknameOf(args[0]));
-            }
-        }
-        // |-item|p1a: Us|Leftovers|[from] move: Trick — the item that just
-        // landed on OUR slot is the one THEIR active was generated with.
-        if (msg.type == "-item" && args.size() > 1) {
-            const std::string* from = protocol::fromTag(args, 2);
-            const bool trick = from && (from->find("Trick") != std::string::npos ||
-                                        from->find("Switcheroo") != std::string::npos);
-            if (trick) {
-                if (ObservedPokemon* them = opponentActiveMutable()) {
-                    if (them->originalItem.empty()) them->originalItem = util::toId(args[1]);
-                }
-            }
-        }
-        return;
     }
+    // |-fail|p1a: Us[|...]: our own action fizzled (once-per-stay repeat,
+    // Sucker Punch into no attack, blocked status...) — but ONLY when our
+    // click was the most recent action. The line also fires on our slot
+    // when THEIR move fizzles against us (Growl into Clear Body), and
+    // charging that to our last click blamed innocent rows (5.8% of games).
+    if (msg.type == "-fail" && lastMoveWasOurs_) {
+        ourLastMoveFailed_ = true;
+        // Whether the fizzle is the move's fault or the TARGET's depends on
+        // the mon in front of us right now (Sucker Punch fails only against
+        // a non-attacking foe), so capture it here instead of reading their
+        // active at our next request — they may pivot in between.
+        if (const ObservedPokemon* them = opponentActive()) {
+            ourLastMoveFailTarget_ = them->species;
+        }
+    }
+    // |replace|p1a: Zoroark|Zoroark, L80: OUR Illusion broke. Nothing
+    // switched (boosts, volatiles, turn counters all stay); only the
+    // species the -transform snapshot reads changes.
+    // |detailschange|p1a: Us|Terapagos-Terastal, L80: same mon, new
+    // forme — what an Impostor would copy from now on (LOW list).
+    if ((msg.type == "replace" || msg.type == "detailschange") && args.size() > 1) {
+        ourActiveSpecies_ = speciesFromDetails(args[1]);
+        ourActiveLevel_ = levelFromDetails(args[1]);
+    }
+    if (msg.type == "-damage" && args.size() > 1 && protocol::fromTag(args, 2) == nullptr) {
+        ++ourTimesAttacked_[nicknameOf(args[0])];  // Rage Fist, our side
+    }
+    if (msg.type == "switch" || msg.type == "drag") {
+        ourLastMove_.clear();
+        ourLastMoveFailed_ = false;
+        ourLastMoveImmune_ = false;
+        ourLastMoveFailTarget_.clear();
+        lastMoveWasOurs_ = false;
+    }
+    // |cant|p1a: Us|par — we were immobilized, so no |move| arrives to
+    // retire the standing verdict. It survived into the next turn, where
+    // the per-battle-turn throttle had reset and counted the SAME failure
+    // a second time; with per-target keys that alone reaches the 2-fail
+    // veto. An immobilized turn is a fresh non-click: clear the verdict.
+    if (msg.type == "cant") {
+        ourLastMoveFailed_ = false;
+        ourLastMoveImmune_ = false;
+        ourLastMoveFailTarget_.clear();
+        lastMoveWasOurs_ = false;
+    }
+    // |-ability|p1a: Us|Pressure — entry announcements (Pressure,
+    // Intimidate, ...) name our active's ability; the Pressure PP ledger
+    // reads it.
+    if (msg.type == "-ability" && args.size() > 1) {
+        ourActiveAbility_ = util::toId(args[1]);
+        if (ourActiveAbility_ == "intrepidsword" || ourActiveAbility_ == "dauntlessshield") {
+            ourSwordShieldFired_.push_back(nicknameOf(args[0]));
+        }
+    }
+    // |-item|p1a: Us|Leftovers|[from] move: Trick — the item that just
+    // landed on OUR slot is the one THEIR active was generated with.
+    if (msg.type == "-item" && args.size() > 1) {
+        const std::string* from = protocol::fromTag(args, 2);
+        const bool trick = from && (from->find("Trick") != std::string::npos ||
+                                    from->find("Switcheroo") != std::string::npos);
+        if (trick) {
+            if (ObservedPokemon* them = opponentActiveMutable()) {
+                if (them->originalItem.empty()) them->originalItem = util::toId(args[1]);
+            }
+        }
+    }
+}
 
+// Lines about THEIR mon: the reveal ledger (species, moves, items,
+// abilities, tera, HP, status, faints).
+void BattleState::observeOpponentLine(const protocol::Message& msg) {
+    const auto& args = msg.args;
     if (msg.type == "switch" || msg.type == "drag") {
         handleOpponentSwitch(msg);
     } else if (msg.type == "replace") {

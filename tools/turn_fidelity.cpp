@@ -45,6 +45,7 @@
 #include "bot/search/search.h"
 #include "data/dex.h"
 #include "protocol/message.h"
+#include "replay_common.h"
 #include "util/ids.h"
 
 namespace fs = std::filesystem;
@@ -733,24 +734,14 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cannot load dex from %s: %s\n", dataDir.c_str(), e.what());
         return 2;
     }
-    std::vector<fs::path> files;
-    for (const auto& in : inputs) {
-        if (fs::is_directory(in)) {
-            for (const auto& e : fs::directory_iterator(in)) {
-                if (e.path().extension() == ".json") files.push_back(e.path());
-            }
-        } else {
-            files.push_back(in);
-        }
-    }
-    std::sort(files.begin(), files.end());
+    std::vector<fs::path> files =
+        replay::collectFiles(std::vector<fs::path>(inputs.begin(), inputs.end()));
     if (limit > 0 && static_cast<long>(files.size()) > limit) files.resize(limit);
     Tally tally;
     for (const auto& f : files) {
-        std::ifstream in(f);
         json replay;
         try {
-            in >> replay;
+            replay = replay::load(f);
         } catch (const std::exception& e) {
             std::fprintf(stderr, "skip %s: %s\n", f.string().c_str(), e.what());
             continue;

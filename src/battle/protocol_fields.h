@@ -5,8 +5,10 @@
 // ("62/100 par", "0 fnt"). Request slots, observed opponent mons, the
 // battle-state observer and the replay tools all read through these.
 
-#include <cstdlib>
 #include <string>
+#include <string_view>
+
+#include "util/parse.h"
 
 namespace battle {
 
@@ -19,7 +21,8 @@ inline std::string speciesFromDetails(const std::string& details) {
 // "Pikachu, L82, M" -> 82; no L token = level 100.
 inline int levelFromDetails(const std::string& details) {
     const size_t pos = details.find(", L");
-    return pos == std::string::npos ? 100 : std::atoi(details.c_str() + pos + 3);
+    return pos == std::string::npos ? 100
+                                    : util::parseInt(std::string_view(details).substr(pos + 3));
 }
 
 // "45/100 par" -> "par"; "100/100" and "0 fnt" -> "". The status token rides

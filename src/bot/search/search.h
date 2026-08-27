@@ -297,7 +297,17 @@ struct OpponentProfile {
 };
 
 struct SimState {
+    // Which side of the board (Q-long-tail): replaces the `ours ? us : them`
+    // idiom at every call site that takes a bool.
+    enum class Side { Us, Them };
+    static Side sideOf(bool ours) { return ours ? Side::Us : Side::Them; }
     SimSide us, them;
+    SimSide& side(bool ours) { return ours ? us : them; }
+    const SimSide& side(bool ours) const { return ours ? us : them; }
+    SimSide& other(bool ours) { return ours ? them : us; }
+    const SimSide& other(bool ours) const { return ours ? them : us; }
+    SimSide& side(Side w) { return w == Side::Us ? us : them; }
+    const SimSide& side(Side w) const { return w == Side::Us ? us : them; }
     std::string weather;
     std::string terrain;  // "psychicterrain", "" for none
     // Remaining turns (0 = unknown / not expiring within the search).

@@ -1,11 +1,13 @@
 #include "protocol/message.h"
 
+#include <string_view>
+
 namespace protocol {
 
 namespace {
 
-std::vector<std::string> splitLines(const std::string& text) {
-    std::vector<std::string> lines;
+std::vector<std::string_view> splitLines(std::string_view text) {
+    std::vector<std::string_view> lines;
     size_t start = 0;
     while (start <= text.size()) {
         size_t end = text.find('\n', start);
@@ -21,34 +23,34 @@ std::vector<std::string> splitLines(const std::string& text) {
 
 }  // namespace
 
-std::vector<Message> parseFrame(const std::string& payload) {
+std::vector<Message> parseFrame(std::string_view payload) {
     std::vector<Message> messages;
     std::string room;
 
-    for (const std::string& line : splitLines(payload)) {
+    for (const std::string_view line : splitLines(payload)) {
         if (line[0] == '>') {
-            room = line.substr(1);
+            room = std::string(line.substr(1));
             continue;
         }
 
         Message msg;
         msg.room = room;
-        msg.raw = line;
+        msg.raw = std::string(line);
 
         if (line[0] == '|') {
             size_t typeEnd = line.find('|', 1);
             if (typeEnd == std::string::npos) {
-                msg.type = line.substr(1);
+                msg.type = std::string(line.substr(1));
             } else {
-                msg.type = line.substr(1, typeEnd - 1);
+                msg.type = std::string(line.substr(1, typeEnd - 1));
                 size_t start = typeEnd + 1;
                 while (true) {
                     size_t end = line.find('|', start);
                     if (end == std::string::npos) {
-                        msg.args.push_back(line.substr(start));
+                        msg.args.emplace_back(line.substr(start));
                         break;
                     }
-                    msg.args.push_back(line.substr(start, end - start));
+                    msg.args.emplace_back(line.substr(start, end - start));
                     start = end + 1;
                 }
             }
