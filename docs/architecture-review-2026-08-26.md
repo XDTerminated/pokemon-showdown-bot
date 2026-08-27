@@ -35,6 +35,11 @@ one shared information-set tree instead of 8 serial determinized trees,
 
 ### F1. The search state is expensive by construction
 
+**Status (Step 6, 2026-08-27): DONE on branch step6/pod — POD state
+(interned symbols, enums, inline lists, trivially copyable SimState,
+int-keyed damage memo), seven golden-identical commits; measured ~3.5x
+iterations per decision vs fix33 (6v6 agent position, golden-replay --bench 1: ~250k -> ~880k iterations per 6 s; the tiny mcts-test 1v1 position ~160k -> ~360k it/s = 2.2x — the memo-hit path and per-node tree bookkeeping, not the state copy, dominate there).**
+
 `SimState` (search.h:238) holds 12 `SimMon`s, each with ~9 `std::string`s and
 5 `std::vector<std::string>`s (species, ability, item, status, types, tera,
 moves, usedOnceMoves, baseTypes, roostTypes, choiceLock, lastMove). It is
