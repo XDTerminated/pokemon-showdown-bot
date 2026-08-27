@@ -508,6 +508,26 @@ As of 2026-08-11:
    (the audit's 6 stale levels + 6 merged movepools fixed) with a monthly
    refresh script. NOT done from Step 0: the Task Scheduler registration
    itself (`scripts/schedule-update-data.ps1` needs a human-run once —
-   the automated session was not permitted to register a task). NEXT:
-   Step 1 (fix31 correctness one-liners), then Step 2 (Phase 0 inside the
-   fix31 binary), then the fix31 gauntlet vs fix30.
+   the automated session was not permitted to register a task).
+   **Step 1 (fix31 one-liners) DONE 2026-08-26** — three worktree agents
+   (branches step1/sim, step1/agent, step1/calc, merged by 5083d61), every
+   item unit-checked + mutation-tested; sim-fidelity on main: envelope
+   0.947 (was 0.938), all-known slice 0.956. **Step 2 (Phase 0) DONE
+   2026-08-26** (branch step2/phase0, merged f017ebe): candidate-table
+   log / DecisionReadout / schema 2, parallel worlds (measured 8 threads
+   = ~58% of serial iterations, so `search_threads` ships as 1 — b3143f4),
+   gate flags (docs/gates.md), RootContext/EvalScale, leaf lane removed
+   (archive/leaf-lane), seed key + golden-replay tool. **fix31 =
+   ab/bin/botFix31.exe (b3143f4, SHA256 F829BEC96E54)**. Gauntlet leg 1
+   vs fix30 (ab/logs/run-20260826-212338) was 22-29 at the session pause
+   (the harness wrapper died with the session; the bots kept playing —
+   tally botA-out.log for the final 60). **Step 3 (fix32) STARTED
+   2026-08-26 as WIP**: three worktree agents on branches step3/state
+   (S7/S10/S16-S18 tracking + root import), step3/evidence (S5/S6/S8/S9/
+   S13/S14, M9 generator port, weighted worlds, sampler validation),
+   step3/sim (S2 sub HP, volatiles, reactive abilities, loader flags/evs)
+   — each branch's last "WIP step3/*:" commit message lists DONE vs LEFT.
+   Worktrees C:\ProgramFolder\psb-step3-{state,evidence,sim} may still
+   exist (`git worktree list`); resume by finishing each branch's LEFT
+   list, merging (state -> sim -> evidence), then the fix32 gauntlet +
+   paired run #1 vs fix30 per the master plan.
