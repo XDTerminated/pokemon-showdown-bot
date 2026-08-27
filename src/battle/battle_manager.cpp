@@ -41,6 +41,7 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg, con
           o.searchTimeMs = cfg.search_time_ms;
           o.sampleWorlds = cfg.sample_worlds;
           o.searchIterations = cfg.search_iterations;
+          o.searchThreads = cfg.search_threads;
           o.seed = cfg.seed;
           return o;
       }()),

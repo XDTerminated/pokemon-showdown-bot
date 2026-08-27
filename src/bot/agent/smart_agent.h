@@ -38,6 +38,12 @@ struct SmartAgentOptions {
     // only) — the decision becomes a pure function of the position and the
     // seed. Golden replays and the serial-vs-parallel identity test.
     int searchIterations = 0;
+    // [search_threads] threads the K sampled worlds (MCTS and the endgame
+    // solvers) run on; 0 = the machine's logical CPUs. Each world keeps its
+    // own per-world budget, so wall clock drops with the thread count;
+    // results are aggregated in world order, so the root table is
+    // bit-identical to a serial run under the same seed.
+    int searchThreads = 0;
     // [seed] 0 = seed from random_device; otherwise the agent's generator
     // starts here. World sampling, the per-world search seeds and the root
     // band picks all draw from it, so a seeded agent is reproducible.
@@ -303,6 +309,7 @@ private:
     int searchTimeMs_;
     int sampleWorlds_;
     int searchIterations_;  // > 0: fixed iterations per world, no clocks
+    int searchThreads_;     // 0 = hardware concurrency
     int turnsSinceSwitch_ = 99;
     std::string lastDecision_;
     double lastSearchValue_ = 0;

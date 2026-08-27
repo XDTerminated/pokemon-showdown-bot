@@ -11,6 +11,7 @@
 #include "bot/search/mcts.h"
 #include "bot/search/search.h"
 #include "util/ids.h"
+#include "util/parallel.h"
 
 // Heuristic thresholds and weights come from the strategy research (see
 // docs/strategy.md): poke-env SimpleHeuristicsPlayer, poke-engine's
@@ -25,7 +26,8 @@ SmartAgent::SmartAgent(const data::Dex& dex, const SmartAgentOptions& opts)
       useMcts_(opts.useMcts),
       searchTimeMs_(opts.searchTimeMs),
       sampleWorlds_(std::max(1, opts.sampleWorlds)),
-      searchIterations_(std::max(0, opts.searchIterations)) {}
+      searchIterations_(std::max(0, opts.searchIterations)),
+      searchThreads_(std::max(0, opts.searchThreads)) {}
 
 SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts, int searchTimeMs,
                        int sampleWorlds)
@@ -1430,10 +1432,15 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             const int worlds = std::min(sampleWorlds_, 4);
             const int egBudgetMs =
                 searchIterations_ > 0 ? 0 : std::max(150, searchTimeMs_ / 3 / worlds);
+            worldAt(worlds - 1);  // sample serially (the agent rng), solve in parallel
+            std::vector<search::EndgameResult> results(worlds);
+            util::parallelFor(worlds, util::threadsFor(searchThreads_, worlds), [&](int w) {
+                results[w] = search::endgameSolve1v1(sampledWorlds[w], dex_, /*maxDepth=*/24,
+                                                     egBudgetMs, worldCtx[w]);
+            });
             for (int w = 0; w < worlds; ++w) {
-                const search::SimState& world = worldAt(w);
-                const search::EndgameResult res =
-                    search::endgameSolve1v1(world, dex_, /*maxDepth=*/24, egBudgetMs, worldCtx[w]);
+                const search::SimState& world = sampledWorlds[w];
+                const search::EndgameResult& res = results[w];
                 if (!res.solved) continue;
                 ++solvedWorlds;
                 rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
@@ -1482,10 +1489,15 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // positions the solver exists for solvable at test-scale budgets.
             const int egBudgetMs =
                 searchIterations_ > 0 ? 0 : std::max(100, searchTimeMs_ / 4 / worlds);
+            worldAt(worlds - 1);
+            std::vector<search::EndgameResult> results(worlds);
+            util::parallelFor(worlds, util::threadsFor(searchThreads_, worlds), [&](int w) {
+                results[w] = search::endgameSolve(sampledWorlds[w], dex_, /*maxDepth=*/14,
+                                                  egBudgetMs, worldCtx[w]);
+            });
             for (int w = 0; w < worlds; ++w) {
-                const search::SimState& world = worldAt(w);
-                const search::EndgameResult res =
-                    search::endgameSolve(world, dex_, /*maxDepth=*/14, egBudgetMs, worldCtx[w]);
+                const search::SimState& world = sampledWorlds[w];
+                const search::EndgameResult& res = results[w];
                 if (!res.solved) continue;
                 ++solvedWorlds;
                 rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
@@ -1552,6 +1564,21 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         worldAt(sampleWorlds_ - 1);  // every world sampled (solver-shared ones reused)
         std::vector<unsigned> worldSeeds(sampleWorlds_);
         for (unsigned& sd : worldSeeds) sd = static_cast<unsigned>(rng_());
+        // The K searches are independent (thread-local rng / damage memo /
+        // prior cache, a per-world RootContext, a read-only dex): run them
+        // on a thread pool, each with its own per-world budget, and
+        // aggregate in world order afterwards — bit-identical to serial.
+        std::vector<std::vector<mcts::PolicyEntry>> policies(sampleWorlds_);
+        std::vector<int> worldIterations(sampleWorlds_, 0);
+        util::parallelFor(
+            sampleWorlds_, util::threadsFor(searchThreads_, sampleWorlds_), [&](int w) {
+                mcts::SearchOptions opts;
+                opts.timeBudgetMs = searchIterations_ > 0 ? 0 : budget;
+                opts.maxIterations = searchIterations_;
+                opts.seed = worldSeeds[w];
+                policies[w] =
+                    mcts::runSearch(sampledWorlds[w], dex_, opts, &worldIterations[w], worldCtx[w]);
+            });
         for (int w = 0; w < sampleWorlds_; ++w) {
             const search::SimState& world = sampledWorlds[w];
             // MUST match the evaluator runSearch centers its sigmoid on: the
@@ -1560,11 +1587,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // downstream eval-unit consumer (pwin, tera gates, anti-churn) by
             // the two evaluators' disagreement — the fix10 scale-mixing.
             rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
-            mcts::SearchOptions opts;
-            opts.timeBudgetMs = searchIterations_ > 0 ? 0 : budget;
-            opts.maxIterations = searchIterations_;
-            opts.seed = worldSeeds[w];
-            for (const auto& e : mcts::runSearch(world, dex_, opts, nullptr, worldCtx[w])) {
+            for (const auto& e : policies[w]) {
                 const std::string key = e.action.kind == search::Action::Switch
                                             ? "s" + std::to_string(e.action.switchTo)
                                             : "m" + e.action.moveId + (e.action.tera ? "T" : "");

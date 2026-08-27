@@ -14,6 +14,7 @@
 // pipeline stage (forced / gKO / finisher / sacks / solvers / MCTS / mix).
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -154,12 +155,15 @@ int main(int argc, char** argv) {
                      "[--agent M] [--iters I]\n");
         return 2;
     }
-    int positions = 300, agentPositions = 120, iters = 1500;
+    int positions = 300, agentPositions = 120, iters = 1500, benchThreads = 0, benchPos = 7;
     for (int i = 3; i + 1 < argc; i += 2) {
         if (!std::strcmp(argv[i], "--positions")) positions = std::atoi(argv[i + 1]);
         if (!std::strcmp(argv[i], "--agent")) agentPositions = std::atoi(argv[i + 1]);
         if (!std::strcmp(argv[i], "--iters")) iters = std::atoi(argv[i + 1]);
+        if (!std::strcmp(argv[i], "--bench")) benchThreads = std::atoi(argv[i + 1]);
+        if (!std::strcmp(argv[i], "--benchpos")) benchPos = std::atoi(argv[i + 1]);
     }
+    if (benchThreads > 0) positions = 0;  // --bench: only the one agent position
     data::Dex dex = data::Dex::load(argv[1]);
     std::FILE* f = std::fopen(argv[2], "wb");
     if (!f) {
@@ -257,7 +261,28 @@ int main(int argc, char** argv) {
         ao.useMcts = true;
         ao.sampleWorlds = 2;
         ao.searchIterations = std::max(200, iters / 3);
+        ao.searchThreads = 1;
         ao.seed = 900u + static_cast<unsigned>(k);
+        if (benchThreads > 0 && k < benchPos) continue;
+        if (benchThreads > 0) {
+            // --bench T [--benchpos K]: one production-budget decision (6 s,
+            // 8 worlds) on agent position K with T threads; wall clock to
+            // stdout, per-world iterations via MCTS_ITER_LOG on stderr.
+            ao.searchIterations = 0;
+            ao.searchTimeMs = 6000;
+            ao.sampleWorlds = 8;
+            ao.searchThreads = benchThreads;
+            SmartAgent bench(dex, ao);
+            const auto t0 = std::chrono::steady_clock::now();
+            const std::string choice = bench.choose(req, state);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - t0)
+                                .count();
+            std::printf("bench threads=%d choice=%s reason=%s wall=%lldms\n", benchThreads,
+                        choice.c_str(), bench.lastDecision().c_str(), static_cast<long long>(ms));
+            std::fclose(f);
+            return 0;
+        }
         SmartAgent agent(dex, ao);
         std::fprintf(f, "# agent %d\n", k);
         for (const auto& slot : req.team) {

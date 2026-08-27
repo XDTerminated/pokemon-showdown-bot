@@ -17,6 +17,7 @@ struct Config {
     int search_iterations = 0;             // > 0: fixed MCTS iterations per world, no clocks
                                            // (golden replays); 0 = search_time_ms
     unsigned seed = 0;                     // 0 = random; else every agent RNG derives from it
+    int search_threads = 0;                // threads for the K sampled worlds; 0 = logical CPUs
     std::string data_dir = "data";         // pokedex/moves/randbats/typechart JSONs
     std::string challenge_user;            // if set, challenge this user instead of laddering
     std::vector<std::string> accept_from;  // if non-empty, only accept challenges from these users

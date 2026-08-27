@@ -33,6 +33,7 @@ Config Config::load(const std::string& path) {
     cfg.sample_worlds = j.value("sample_worlds", 8);
     cfg.search_iterations = j.value("search_iterations", 0);
     cfg.seed = j.value("seed", 0u);
+    cfg.search_threads = j.value("search_threads", 0);
     cfg.data_dir = j.value("data_dir", "data");
     cfg.challenge_user = j.value("challenge_user", "");
     if (j.contains("accept_from")) {
