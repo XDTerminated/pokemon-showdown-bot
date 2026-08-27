@@ -76,8 +76,10 @@ constexpr int kMod2 = 8192;
 // endgame solver, maximin) recompute the same matchups thousands of times per
 // decision. The memo keys on EVERYTHING the function reads:
 //   - both Combatants, every field: level, species, stats, types, teraType,
-//     boosts, status, hpPercent, ability, item, itemGone, boosterActivated,
-//     nfe, weightKg, disguiseBusted, proteanUsed
+//     boosts, status, ability, item, itemGone, boosterActivated, nfe,
+//     weightKg, disguiseBusted, proteanUsed — and hpPercent as the bucket
+//     the calc actually reads (see damageKey: exact only for the five
+//     HP-scaled moves, else the <= 33 / >= 100 thresholds)
 //     (hashing the whole struct is cheaper than proving per-field relevance
 //     and can never go stale when the calc grows a new field READER — only a
 //     new Combatant FIELD needs a hasher update, flagged below)
@@ -146,7 +148,9 @@ struct Fnv1a {
 };
 
 // NOTE: update when Combatant grows a field (see the memo contract above).
-void hashCombatant(Fnv1a& k, const Combatant& c) {
+// `hpWord` is the caller's HP-dependent word (damageKey below): the exact
+// percent only when this move reads it, else the threshold bucket.
+void hashCombatant(Fnv1a& k, const Combatant& c, int hpWord) {
     k.num(c.level);
     k.num(c.species.h);
     k.num(c.stats.hp);
@@ -164,7 +168,7 @@ void hashCombatant(Fnv1a& k, const Combatant& c) {
     k.num(c.boosts.spd);
     k.num(c.boosts.spe);
     k.num(static_cast<int>(c.status));
-    k.num(c.hpPercent);
+    k.num(hpWord);
     k.num(c.ability.h);
     k.num(c.item.h);
     k.num(c.itemGone);  // distinct from item: two mons differ on Knock Off alone
@@ -181,8 +185,17 @@ void hashCombatant(Fnv1a& k, const Combatant& c) {
 uint64_t damageKey(const Combatant& attacker, const Combatant& defender, const data::MoveData& move,
                    const DamageContext& ctx) {
     Fnv1a k;
-    hashCombatant(k, attacker);
-    hashCombatant(k, defender);
+    // HP enters the calc at exactly these points (computeDamage): the
+    // attacker's percent scales Eruption / Water Spout / Dragon Energy and
+    // gates the pinch abilities at <= 33; the defender's percent is halved
+    // by Super Fang / Ruination and gates Tera Shell, Multiscale / Shadow
+    // Shield and Sturdy / Focus Sash at 100. Everything else is HP-blind,
+    // so keying the raw percent made every 1% chip a memo miss.
+    const bool attackerHpExact =
+        move.id == "eruption" || move.id == "waterspout" || move.id == "dragonenergy";
+    const bool defenderHpExact = move.id == "superfang" || move.id == "ruination";
+    hashCombatant(k, attacker, attackerHpExact ? attacker.hpPercent : (attacker.hpPercent <= 33));
+    hashCombatant(k, defender, defenderHpExact ? defender.hpPercent : (defender.hpPercent >= 100));
     // The calc dispatches its name-special cases on move.name, so the name is
     // the move's identity here (a stable string, cheap to hash — no intern
     // lookup). The per-move flags the calc reads are keyed explicitly below
