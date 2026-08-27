@@ -96,6 +96,27 @@ public:
         return !lastMon && (pwin < 0.10 || opponentsRevealed < 1);
     }
 
+    // The server's `maybeTrapped` hint, as far as it can mean anything to us
+    // (public for tests; S15): it is never a switch veto — the switch is
+    // tried and a refusal re-requests with trapped:true — and it is ignored
+    // outright for a Ghost-type active, which Shadow Tag / Arena Trap /
+    // Magnet Pull cannot hold (the server hints Ghosts too because it hides
+    // the trapper's ability). Only the decision log reads it today.
+    static bool maybeTrappedApplies(const battle::Request& req, const data::Dex& dex) {
+        if (!req.maybeTrapped) return false;
+        for (const auto& slot : req.team) {
+            if (!slot.active) continue;
+            if (slot.terastallized) return slot.teraType != "Ghost";  // tera typing rules
+            const data::Species* s = dex.species(slot.speciesName());
+            if (!s) return true;
+            for (const auto& t : s->types) {
+                if (t == "Ghost") return false;
+            }
+            return true;
+        }
+        return true;
+    }
+
     // Endgame sheet row pick (public for tests): `rows` is the per-action
     // worst-case value summed across the solved worlds, in aggregation-map
     // order. Highest sum wins; TIES are broken by the heuristic eval of the

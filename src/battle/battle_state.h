@@ -192,6 +192,10 @@ public:
     // Trick Room is up (|-fieldstart|move: Trick Room ... |-fieldend|): turn
     // order is inverted, so nothing about speed can be read from it.
     bool trickRoom() const { return trickRoom_; }
+    // Item evidence that is not a Trick/Switcheroo: live item, and the
+    // generated item unless a swap already happened. Public so the manager's
+    // Scarf inference writes through the same path as a logged reveal (S12).
+    static void noteItem(ObservedPokemon& mon, const std::string& itemId);
 
 private:
     bool isOpponent(const std::string& identArg) const;
@@ -209,9 +213,6 @@ private:
     // |replace|: Illusion broke -- the mon on the field was never the species
     // we had been recording under; move the evidence to the real one.
     void handleReplace(const std::vector<std::string>& args);
-    // Item evidence that is not a Trick/Switcheroo: live item, and the
-    // generated item unless a swap already happened.
-    static void noteItem(ObservedPokemon& mon, const std::string& itemId);
 
     std::string ourSide_;
     std::vector<ObservedPokemon> opponents_;              // reveal order

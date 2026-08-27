@@ -76,9 +76,12 @@ int main() {
         CHECK(req->teraType == "Electric");
 
         req = battle::Request::parse(withSide(active + ",\"trapped\":true}]"));
-        CHECK(req.has_value() && req->trapped);
+        CHECK(req.has_value() && req->trapped && !req->maybeTrapped);
+        // S15: maybeTrapped is a hint (Ghosts get it too), never a lock — it
+        // must NOT be ORed into `trapped`, which deleted every switch row and
+        // could fire "forced: only move".
         req = battle::Request::parse(withSide(active + ",\"maybeTrapped\":true}]"));
-        CHECK(req.has_value() && req->trapped);
+        CHECK(req.has_value() && !req->trapped && req->maybeTrapped);
     }
 
     // --- Struggle: the only move, no pp field, must read as usable. ---

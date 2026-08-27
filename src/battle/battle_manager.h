@@ -74,6 +74,9 @@ private:
         // first duplicate was rejected, the original is being processed).
         std::chrono::steady_clock::time_point lastRoomMsg{};
         int resentRqid = -1;
+        // rqid the server told us (|sentchoice|, reconnect re-delivery) it
+        // already holds a choice for: no search, no send for it.
+        int sentChoiceRqid = -1;
 
         // Turn-order observation for Choice Scarf inference.
         double ourEffSpeed = 0;  // our active's effective speed (from the request)

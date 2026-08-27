@@ -1121,10 +1121,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
         }
         // Pessimism: give an unknown-item attacker its scariest possible item.
+        // Flagged as a GUESS: sampleWorld re-draws it per world, and the
+        // Choice lock below never reads it (S1 — a guessed Band locked every
+        // world into the first click, Setup roles included).
         if (m.c.item.empty()) {
             for (const char* offensive : {"choiceband", "choicespecs", "lifeorb"}) {
                 if (contains(p.possibleItems, offensive)) {
                     m.c.item = offensive;
+                    m.itemPessimistic = true;
                     break;
                 }
             }
@@ -1168,9 +1172,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         m.confused = mon.confused;
         m.encored = mon.encored;
         m.lastMove = mon.lastMove;
-        // A revealed Choice item locks them into their last move until they
-        // leave the field; legalActions honours it in every world.
-        if (mon.active && search::isChoiceItem(m.c.item) && !mon.lastMove.empty()) {
+        // A REVEALED Choice item (mon.item, from the log) locks them into
+        // their last move until they leave the field; legalActions honours
+        // it in every world. A pinned or pessimistic c.item is not evidence
+        // of a lock — worlds that draw a Choice item lock themselves (S1).
+        if (mon.active && search::isChoiceItem(mon.item) && !mon.lastMove.empty()) {
             m.choiceLock = mon.lastMove;
         }
         if (!mon.teraType.empty()) sim.them.teraUsed = true;
@@ -1601,6 +1607,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             lastDecision_ = decisionTag +
                             " switch v=" + std::to_string(static_cast<int>(best.value)) +
                             " d=" + std::to_string(static_cast<int>(best.value - rootEval));
+            // The switch may be refused (server hint; S15): the log explains
+            // the "[Unavailable choice]" re-request that follows.
+            if (maybeTrappedApplies(req, dex_)) lastDecision_ += " maybe-trapped";
             if (best.action.switchTo < req.team.size()) {
                 const Threat swThreat = opponentThreat(*opp, req.team[best.action.switchTo], state,
                                                        /*targetSwitchingIn=*/true);

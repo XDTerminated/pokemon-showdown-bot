@@ -54,6 +54,21 @@ int main(int argc, char** argv) {
     CHECK(dex.species("") == nullptr);
     CHECK(dex.randbats("") == nullptr);
 
+    // Cosmetic formes ship without types in the client dex and resolve to
+    // their typed base species. That prefix walk is memoized at load (F1) —
+    // the alias table must be populated and must point at the RIGHT base:
+    // the same Species the walk finds, by pointer.
+    CHECK(dex.speciesAliasCount() > 0);
+    const auto* gastroEast = dex.species("gastrodoneast");
+    CHECK(gastroEast != nullptr && gastroEast == dex.species("Gastrodon"));
+    CHECK(gastroEast && gastroEast->types.size() == 2 && gastroEast->types[0] == "Water");
+    const auto* miniorGreen = dex.species("Minior-Green");
+    CHECK(miniorGreen != nullptr && miniorGreen == dex.species("minior"));
+    CHECK(miniorGreen && !miniorGreen->types.empty());
+    // An id the dex does not carry at all still walks to its base.
+    CHECK(dex.species("gastrodoneastnosuchforme") == dex.species("Gastrodon"));
+    CHECK(dex.species("zzzz") == nullptr);
+
     // Type chart spot checks across every kind of interaction.
     CHECK(dex.effectiveness("Electric", {"Water", "Flying"}) == 4.0);
     CHECK(dex.effectiveness("Electric", {"Ground"}) == 0.0);

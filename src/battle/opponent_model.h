@@ -27,6 +27,17 @@ struct PredictedSet {
 // "revealed info only" for species missing from the randbats data.
 PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex);
 
+// Turn-order Choice Scarf read (battle_manager::observeTurnOrder): true when
+// something OTHER than a Scarf can explain `opp` moving before us at equal
+// dex priority with `firstMoveId` — Trick Room, any weather (Swift Swim
+// class), their Speed stages or paralysis, Tailwind on either side, Booster
+// Energy or a speed ability in their set pool, Quark Drive / Surge Surfer
+// under Electric Terrain, Grassy Glide under Grassy Terrain (+1 priority the
+// dex does not carry). The read must only fire when no other explanation is
+// live (state audit S12).
+bool speedExplainedWithoutScarf(const BattleState& state, const ObservedPokemon& opp,
+                                const std::string& firstMoveId, const data::Dex& dex);
+
 // One concrete set for a REVEALED mon, drawn jointly from a SINGLE
 // compatible role (the generator's order: role -> moves -> ability -> item):
 // the 4-move set fills from that role's pool only, seeded with the revealed

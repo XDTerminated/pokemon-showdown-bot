@@ -2253,5 +2253,191 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- S15: the server's maybeTrapped hint is not a trap. It must not
+    // delete the switch rows or fire "forced: only move" (only a real
+    // trapped:true does); and it means nothing for a Ghost-type active,
+    // which Shadow Tag / Arena Trap / Magnet Pull cannot hold. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-s15\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Dugtrio, L86|100/100\n"
+            "|turn|1\n");
+        battle::Request req;
+        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird"}, 100, false));
+        req.maybeTrapped = true;
+
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, state);
+        CHECK(agent.lastDecision() != "forced: only move");     // the hint is not a lock
+        CHECK(bot::SmartAgent::maybeTrappedApplies(req, dex));  // Garchomp can be trapped
+
+        battle::Request hard = req;
+        hard.maybeTrapped = false;
+        hard.trapped = true;
+        agent.choose(hard, state);
+        CHECK(agent.lastDecision() == "forced: only move");  // a real trap still is
+
+        battle::Request ghost = req;
+        ghost.team[0] = makeSlot(dex, "Gengar", 80, {"earthquake"}, 100, true);
+        CHECK(!bot::SmartAgent::maybeTrappedApplies(ghost, dex));  // Ghosts are untrappable
+        battle::Request teraGhost = req;
+        teraGhost.team[0].terastallized = true;
+        teraGhost.team[0].teraType = "Ghost";
+        CHECK(!bot::SmartAgent::maybeTrappedApplies(teraGhost, dex));
+        battle::Request noHint = req;
+        noHint.maybeTrapped = false;
+        CHECK(!bot::SmartAgent::maybeTrappedApplies(noHint, dex));
+    }
+
+    // --- S12: a Choice lock is a field condition. predictSet collapses to
+    // lastMove only while the mon is ACTIVE; on the bench its set is the
+    // whole pool again. ---
+    {
+        battle::ObservedPokemon obs;
+        obs.species = "Chien-Pao";
+        obs.details = "Chien-Pao, L72";
+        obs.item = "choiceband";
+        obs.lastMove = "iciclecrash";
+        obs.active = true;
+        auto p = battle::predictSet(obs, dex);
+        CHECK(p.possibleMoves.size() == 1 && p.possibleMoves[0] == "iciclecrash");
+        obs.active = false;
+        p = battle::predictSet(obs, dex);
+        CHECK(p.possibleMoves.size() > 1);
+        CHECK(contains(p.possibleMoves, "iciclecrash"));
+    }
+
+    // --- S12: the turn-order Scarf read fires only when NO other explanation
+    // for them outspeeding us is live. Terrain-sourced speed and priority
+    // were unguarded: Grassy Glide's +1 under Grassy Terrain (the dex carries
+    // priority 0) and Quark Drive / Surge Surfer under Electric Terrain. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-s12\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n";
+        const battle::BattleState grassy = makeState(
+            base +
+            "|switch|p2a: Foe|Rillaboom, L80|100/100\n"
+            "|-fieldstart|move: Grassy Terrain|[from] ability: Grassy Surge|[of] p2a: Foe\n"
+            "|turn|1\n");
+        const battle::ObservedPokemon& rilla = grassy.opponentTeam()[0];
+        CHECK(grassy.terrain() == "grassyterrain");
+        CHECK(battle::speedExplainedWithoutScarf(grassy, rilla, "grassyglide", dex));
+        CHECK(!battle::speedExplainedWithoutScarf(grassy, rilla, "woodhammer", dex));
+        // Without the terrain Grassy Glide is an ordinary priority-0 move.
+        const battle::BattleState plain =
+            makeState(base + "|switch|p2a: Foe|Rillaboom, L80|100/100\n|turn|1\n");
+        CHECK(!battle::speedExplainedWithoutScarf(plain, plain.opponentTeam()[0], "grassyglide",
+                                                  dex));
+
+        // Iron Crown: Quark Drive, no Booster Energy in its item pool — only
+        // Electric Terrain explains the speed.
+        const battle::BattleState electric = makeState(base +
+                                                       "|switch|p2a: Foe|Iron Crown, L79|100/100\n"
+                                                       "|-fieldstart|move: Electric Terrain\n"
+                                                       "|turn|1\n");
+        const battle::ObservedPokemon& crown = electric.opponentTeam()[0];
+        CHECK(!contains(battle::predictSet(crown, dex).possibleItems, "boosterenergy"));
+        CHECK(battle::speedExplainedWithoutScarf(electric, crown, "tachyoncutter", dex));
+        const battle::BattleState noTerrain =
+            makeState(base + "|switch|p2a: Foe|Iron Crown, L79|100/100\n|turn|1\n");
+        CHECK(!battle::speedExplainedWithoutScarf(noTerrain, noTerrain.opponentTeam()[0],
+                                                  "tachyoncutter", dex));
+        // The pre-existing guards still hold through the shared predicate.
+        const battle::BattleState para = makeState(
+            base + "|switch|p2a: Foe|Iron Crown, L79|100/100\n|-status|p2a: Foe|par\n|turn|1\n");
+        CHECK(
+            battle::speedExplainedWithoutScarf(para, para.opponentTeam()[0], "tachyoncutter", dex));
+        const battle::BattleState tr = makeState(
+            base +
+            "|switch|p2a: Foe|Iron Crown, L79|100/100\n|-fieldstart|move: Trick Room\n|turn|1\n");
+        CHECK(battle::speedExplainedWithoutScarf(tr, tr.opponentTeam()[0], "tachyoncutter", dex));
+    }
+
+    // --- S1: the root's damage-pessimism item is a GUESS, and a guessed
+    // Choice Band must not lock the mon into its first click. Chien-Pao has
+    // a Choice Band Wallbreaker role and a Boots Setup role; after Icicle
+    // Crash the root used to give it choiceband (pessimism) AND choiceLock =
+    // iciclecrash, and sampleWorld kept both in every world — one legal move
+    // row even in worlds that sampled the Setup role. Now: no root lock
+    // without a revealed item, each world draws its own item, and only the
+    // worlds that drew the Band are locked. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-s1\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Chien-Pao, L72|100/100\n"
+            "|turn|1\n"
+            "|move|p2a: Foe|Icicle Crash|p1a: Us\n"
+            "|-damage|p1a: Us|40/100\n"
+            "|turn|2\n");
+        battle::Request req;
+        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 40, true));
+        req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird"}, 100, false));
+
+        bot::SmartAgent agent(dex, 2);
+        agent.seed(7);
+        agent.choose(req, state);
+        const bot::search::SimState& root = agent.lastRootSim();
+        const auto& rootFoe = root.them.mons[root.them.active];
+        CHECK(rootFoe.c.species == "Chien-Pao");
+        CHECK(rootFoe.c.item == "choiceband");  // pessimism still prices the Band...
+        CHECK(rootFoe.itemPessimistic);         // ...but flagged as a guess
+        CHECK(rootFoe.choiceLock.empty());      // no lock from a guess
+        CHECK(rootFoe.lastMove == "iciclecrash");
+
+        int lockedWorlds = 0, freeWorlds = 0;
+        for (int w = 2; w < 40; ++w) {
+            const bot::search::SimState world = agent.sampleWorld(root, state, w);
+            const auto& foe = world.them.mons[world.them.active];
+            CHECK(!foe.itemPessimistic);  // every world drew a real item
+            const auto rows = bot::search::legalActionsFor(world.them, false, dex);
+            size_t moveRows = 0;
+            for (const auto& a : rows) {
+                if (a.kind == bot::search::Action::Move) ++moveRows;
+            }
+            if (foe.c.item == "choiceband") {
+                CHECK(foe.choiceLock == "iciclecrash");  // world-local lock
+                CHECK(moveRows == 1);
+                ++lockedWorlds;
+            } else {
+                CHECK(foe.c.item == "heavydutyboots");
+                CHECK(foe.choiceLock.empty());
+                CHECK(moveRows > 1);  // Swords Dance and coverage are back
+                ++freeWorlds;
+            }
+        }
+        std::printf("S1 worlds: %d locked (Band), %d free (Boots)\n", lockedWorlds, freeWorlds);
+        CHECK(lockedWorlds > 0 && freeWorlds > 0);
+
+        // Control: a REVEALED Band locks the root and every world.
+        const battle::BattleState revealed = makeState(
+            ">battle-gen9randombattle-s1b\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Chien-Pao, L72|100/100\n"
+            "|turn|1\n"
+            "|move|p2a: Foe|Icicle Crash|p1a: Us\n"
+            "|-damage|p1a: Us|40/100\n"
+            "|-item|p2a: Foe|Choice Band|[from] move: Frisk|[of] p1a: Us|[identify]\n"
+            "|turn|2\n");
+        agent.choose(req, revealed);
+        const bot::search::SimState& root2 = agent.lastRootSim();
+        CHECK(root2.them.mons[root2.them.active].choiceLock == "iciclecrash");
+        CHECK(!root2.them.mons[root2.them.active].itemPessimistic);
+        for (int w = 2; w < 8; ++w) {
+            const bot::search::SimState world = agent.sampleWorld(root2, revealed, w);
+            const auto& foe = world.them.mons[world.them.active];
+            CHECK(foe.c.item == "choiceband" && foe.choiceLock == "iciclecrash");
+        }
+    }
+
     return finishSuite("agent");
 }

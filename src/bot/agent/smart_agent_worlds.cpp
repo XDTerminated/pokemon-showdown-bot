@@ -31,8 +31,21 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         const battle::SampledRevealed drawn = battle::sampleRevealedSet(obs, dex_, rng_);
         if (!drawn.moves.empty()) mon.moves = drawn.moves;  // PP-filtered at the source
         if (mon.c.ability.empty() && !drawn.ability.empty()) mon.c.ability = drawn.ability;
-        if (mon.c.item.empty() && !mon.c.itemGone && !drawn.item.empty()) {
+        // The root's damage-pessimism item is a guess, not a reveal: each
+        // world draws its own item from the role it sampled (S1). Only an
+        // observed item (obs.item, which sampleRevealedSet returns as-is)
+        // stays fixed across worlds.
+        if ((mon.c.item.empty() || mon.itemPessimistic) && !mon.c.itemGone && !drawn.item.empty()) {
             mon.c.item = drawn.item;
+            mon.itemPessimistic = false;
+        }
+        // World-local Choice lock: a world that drew a Choice item for the
+        // active is locked into the move it already clicked this stay; a
+        // world that drew Boots for the same reveals keeps the full set. The
+        // root sets the lock only from a revealed item.
+        if (obs.active && mon.choiceLock.empty() && search::isChoiceItem(mon.c.item) &&
+            !obs.lastMove.empty()) {
+            mon.choiceLock = obs.lastMove;
         }
 
         // Opponent tera: model their un-spent tera in AT MOST one of

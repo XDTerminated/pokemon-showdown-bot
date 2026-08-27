@@ -617,6 +617,10 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
         mon.transformedInto.clear();  // Transform ends on switch-out
         mon.transformedLevel = 0;
         mon.typesOverride.clear();  // typechange reverts on switch-out
+        // Leaving the field ends a Choice lock: the OUTGOING mon's lastMove
+        // must not follow it to the bench (S12; predictSet collapsed a
+        // benched Scarf pivot to its last click).
+        mon.lastMove.clear();
     }
     // Remember the arrival's entry as it stands BEFORE this switch touches
     // it: if the arrival is a disguised Zoroark, |replace| restores exactly
