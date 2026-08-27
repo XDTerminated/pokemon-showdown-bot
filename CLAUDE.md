@@ -182,9 +182,14 @@ conditionals. fix31 alone read 53-67 (44.2%, p=0.24) in its pool leg — if
 fix32 also reads negative, bisect (S1 world-local Choice lock, then the
 M2/M3 calc chains, then the data refresh).
 
-In parallel, behaviour-preserving: Step 4 (code-quality pass, branch
-`step4/quality`, golden-pinned, ships as fix33 which must read even) and
-this docs step. Next after that: Step 6 (POD state), Step 7 (gate
+Step 4 (code-quality pass) is DONE and merged: **fix33 = ab/bin/botFix33.exe
+(git 8358fc5, SHA-256 prefix BFCF00832F9C)**, 18 golden-identical commits,
+12 suites; its gauntlet vs fix32 (must read even) is queued behind the paired
+run. Left for later by design: choose() into stage objects (after Step 7's
+gate experiments), the P3 damage oracle (the agent mirrors differ in accuracy
+model + pessimistic-set loops — needs a measured change), maximin rng band,
+Q12 id normalization. Step 5 (docs) DONE. Now: Step 6 (POD state, branch
+`step6/pod`, golden-pinned, ships as fix34 which must read even), then Step 7 (gate
 off-experiments, belief state, shared tree — each its own paired run).
 Everything RESOLVED before today is in `docs/history.md`; the plan is
 `docs/master-plan-2026-08-26.md`; what the model does not do is
