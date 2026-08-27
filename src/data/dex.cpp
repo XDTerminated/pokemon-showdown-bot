@@ -262,6 +262,14 @@ Dex Dex::load(const std::string& dataDir) {
         dex.moves_.emplace(id, std::move(m));
     }
 
+    // Optional: per-role ability frequencies (species id -> role name ->
+    // {ability display name: probability}); absent = uniform.
+    nlohmann::json roleAbilities = nlohmann::json::object();
+    try {
+        roleAbilities = loadJsonFile(dataDir + "/gen9_role_abilities.json");
+    } catch (const std::exception&) {
+        roleAbilities = nlohmann::json::object();
+    }
     const auto randbats = loadJsonFile(dataDir + "/gen9randombattle.json");
     for (const auto& [speciesName, entry] : randbats.items()) {
         RandbatsSet set;
@@ -282,6 +290,18 @@ Dex Dex::load(const std::string& dataDir) {
             r.teraTypes = stringList(role.value("teraTypes", nlohmann::json::array()));
             r.abilities = stringList(role.value("abilities", nlohmann::json::array()));
             r.items = stringList(role.value("items", nlohmann::json::array()));
+            if (r.abilities.size() > 1) {
+                const auto sp = roleAbilities.find(util::toId(speciesName));
+                if (sp != roleAbilities.end() && sp->contains(r.name)) {
+                    const auto& table = (*sp)[r.name];
+                    for (const auto& a : r.abilities) {
+                        r.abilityWeights.push_back(table.value(a, 0.0));
+                    }
+                    double sum = 0;
+                    for (double w : r.abilityWeights) sum += w;
+                    if (sum <= 0) r.abilityWeights.clear();
+                }
+            }
             set.roles.push_back(std::move(r));
         }
         dex.randbats_.emplace(util::toId(speciesName), std::move(set));

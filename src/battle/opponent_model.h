@@ -31,6 +31,19 @@ struct PredictedSet {
 // "revealed info only" for species missing from the randbats data.
 PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex);
 
+// What the rest of the opponent's team already covers: the generator's
+// teamDetails, which cull a second Stealth Rock / Sticky Web / hazard
+// remover / screens / Heal Bell / Tera Blast user out of later sets.
+struct TeamDetails {
+    bool screens = false, stickyWeb = false, stealthRock = false, defog = false, rapidSpin = false,
+         toxicSpikes = false, statusCure = false, teraBlast = false;
+    int spikes = 0;
+};
+// teamDetails from what the revealed mons have shown (`except` = the mon
+// whose own set is being drawn).
+TeamDetails teamDetailsOf(const std::vector<ObservedPokemon>& revealed,
+                          const ObservedPokemon* except = nullptr);
+
 // STRICT fit: some role of the species carries every revealed move, the
 // revealed ability, the generated item and the tera type. predictSet /
 // sampleRevealedSet relax contradictory evidence (S5); this does not -- it is
@@ -67,9 +80,15 @@ struct SampledRevealed {
     std::vector<std::string> moves;
     std::string ability;  // id, empty when unknown
     std::string item;     // id, empty when unknown
+    std::string role;     // the role the draw came from ("" = species unknown)
+    // P(the reveals | that role): the importance weight of this draw against
+    // the uniform-over-compatible-roles proposal (the generator's role prior
+    // is uniform), so a world's weight is the product over its revealed mons.
+    // Move term C(n-k, 4-k) / C(n, 4) x ability / item / tera reveal terms.
+    double likelihood = 1.0;
 };
 SampledRevealed sampleRevealedSet(const ObservedPokemon& mon, const data::Dex& dex,
-                                  std::mt19937& rng);
+                                  std::mt19937& rng, const TeamDetails* team = nullptr);
 // The moves half of sampleRevealedSet.
 std::vector<std::string> sampleMoveset(const ObservedPokemon& mon, const data::Dex& dex,
                                        std::mt19937& rng);
@@ -86,16 +105,25 @@ struct SampledOpponent {
     std::string item;                // id
 };
 
+// One concrete set from ONE role — the generator's randomSet for that role
+// (moveset builder ported from teams.ts, seeded with `seed`; the ability
+// from the per-role empirical table; the item uniform over the role's list).
+// The world sampler's building block and tools/sampler_check's entry point.
+SampledOpponent sampleRoleSet(const std::string& species, const data::RandbatsRole& role,
+                              const std::string& teraType, const std::vector<std::string>& seed,
+                              const TeamDetails& team, const data::Dex& dex, std::mt19937& rng);
+
 // Samples concrete species+sets for the opponent's unrevealed team slots so
 // the search can treat their bench as real switch targets instead of a flat
-// hidden-count eval term. The species prior is uniform over FAMILIES (base
-// species), then uniform over the family's formes — the generator draws a
-// base species first, so Arceus's 18 formes are one 1/421 draw, not 18/509.
-// Respects the team-wide generation constraints from
-// docs/randbats-generation-rules.md: species clause incl. sister species
-// (Chansey/Blissey) and formes, <= 2 mons per type, <= 3 mons weak to any
-// shared attacking type, one Stealth Rock setter and one Sticky Web setter
-// per team, and <= 1 Tera Blast user.
+// hidden-count eval term. The species prior is the generator's: a base
+// species weighted min(ceil(formes/3), 3), then a uniform forme. Respects
+// randomTeam's constraints: species clause incl. sister species and formes,
+// <= 2 mons per type, <= 3 weak / <= 1 double-weak to any attacking type,
+// Dry Skin / Fluffy as a Fire weakness, <= 4 weak to Freeze-Dry, one
+// level-100 mon, the teamDetails culls (hazards / removal / screens / Heal
+// Bell / one Tera Blast user incl. Ogerpon and Terapagos) and the species
+// pairs of getPokemonCompatibility (Illumise/Volbeat, web and screen
+// setters, Toxicroak with sun setters).
 std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>& revealed,
                                               int hiddenCount, const data::Dex& dex,
                                               std::mt19937& rng);

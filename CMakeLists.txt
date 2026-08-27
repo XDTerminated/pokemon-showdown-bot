@@ -119,3 +119,7 @@ target_link_libraries(sim-fidelity PRIVATE bot_core)
 # Deterministic decision dump for behaviour-preserving refactors (Step 2).
 add_executable(golden-replay tools/golden_replay.cpp)
 target_link_libraries(golden-replay PRIVATE bot_core)
+
+# Opponent-model sampler vs the real generator's sample (Step 3).
+add_executable(sampler-check tools/sampler_check.cpp)
+target_link_libraries(sampler-check PRIVATE bot_core)

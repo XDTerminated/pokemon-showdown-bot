@@ -34,9 +34,10 @@ const char* toString(Stage s);
 
 // One world's share of a root candidate row.
 struct CandidateWorld {
-    double visits = 0;    // MCTS visits (endgame: 1 = the world solved)
-    double avgScore = 0;  // MCTS mean leaf value / endgame worst-case value, [0,1]
-    double mixProb = 0;   // MCTS regret-matching mix probability (endgame: 0)
+    double visits = 0;       // MCTS visits (endgame: 1 = the world solved)
+    double avgScore = 0;     // MCTS mean leaf value / endgame worst-case value, [0,1]
+    double mixProb = 0;      // MCTS regret-matching mix probability (endgame: 0)
+    double worldWeight = 1;  // the world's normalized likelihood weight (mean 1)
 };
 
 // One row of the search's root candidate table, aggregated over the K
@@ -72,9 +73,12 @@ struct DecisionReadout {
     bool mixedPick = false;
     // The search root table (MCTS or endgame solver); empty for shortcuts.
     std::vector<CandidateRow> candidates;
-    std::string chosenKey;               // candidates key of the played action
-    std::vector<unsigned> worldSeeds;    // per sampled world (MCTS)
-    std::vector<int> worldIterations;    // per sampled world (MCTS)
+    std::string chosenKey;             // candidates key of the played action
+    std::vector<unsigned> worldSeeds;  // per sampled world (MCTS)
+    std::vector<int> worldIterations;  // per sampled world (MCTS)
+    // Per sampled world (MCTS): likelihood weights normalized to mean 1 — the
+    // weights the mix average used (Step 3 weighted worlds).
+    std::vector<double> worldWeights;
     std::vector<size_t> vetoedSwitches;  // our slots vetoed at the root
 };
 

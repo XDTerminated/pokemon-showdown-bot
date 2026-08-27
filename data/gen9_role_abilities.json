@@ -157,6 +157,10 @@
   }
  },
  "kingdra": {
+  "Fast Bulky Setup": {
+   "Sniper": 1.0,
+   "Swift Swim": 0.0
+  },
   "Setup Sweeper": {
    "Sniper": 0.9926,
    "Swift Swim": 0.0074

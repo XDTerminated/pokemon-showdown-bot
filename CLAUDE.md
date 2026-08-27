@@ -510,4 +510,16 @@ As of 2026-08-11:
    itself (`scripts/schedule-update-data.ps1` needs a human-run once —
    the automated session was not permitted to register a task). NEXT:
    Step 1 (fix31 correctness one-liners), then Step 2 (Phase 0 inside the
-   fix31 binary), then the fix31 gauntlet vs fix30.
+   fix31 binary), then the fix31 gauntlet vs fix30. **Step 3B (branch
+   step3/evidence) DONE 2026-08-27**: S5/S6/S8/S9/S13/S14 evidence fixes;
+   `drawRoleMoves` is the generator's own moveset builder (teams.ts port,
+   `gen::Builder`), `sampleHiddenTeam` carries randomTeam's constraints +
+   family weights, per-role ability table `data/gen9_role_abilities.json`
+   (tools/gen_sample.js), weighted worlds (`RootContext::worldWeight` ->
+   the root's mix average; `worldWeights` / per-world `worldWeight` in the
+   decision log); sampler validation (tools/sampler_check,
+   docs/sampler-validation-2026-08-26.md): 8 of 147,200 drawn sets outside
+   the generator's pair table (0.005%, one Raichu pair at the oracle's
+   noise floor), zero M9 predicate violations, move-frequency deviation
+   median 0.019 / p90 0.10 (team effects). Merge order state -> sim ->
+   evidence; take step3/sim's `isSetupMoveId` at the merge.

@@ -33,6 +33,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
                                          const battle::BattleState& state, int w,
                                          search::RootContext* ctx) {
     search::SimState world = sim;
+    double weight = 1.0;  // product of the revealed mons' draw likelihoods
     for (size_t i = 0; i < world.them.mons.size() && i < state.opponentTeam().size(); ++i) {
         const auto& obs = state.opponentTeam()[i];
         // A transformed mon (Imposter Ditto) IS our copied mon: the root sim
@@ -47,7 +48,9 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         // One role draws the set, the ability AND the item together (the
         // generator's order); a knocked-off / consumed item is never
         // re-issued (mon.c.itemGone — the root builder's contract).
-        const battle::SampledRevealed drawn = battle::sampleRevealedSet(obs, dex_, rng_);
+        const battle::TeamDetails team = battle::teamDetailsOf(state.opponentTeam(), &obs);
+        const battle::SampledRevealed drawn = battle::sampleRevealedSet(obs, dex_, rng_, &team);
+        weight *= drawn.likelihood;
         if (!drawn.moves.empty()) mon.moves = drawn.moves;  // PP-filtered at the source
         if (mon.c.ability.empty() && !drawn.ability.empty()) mon.c.ability = drawn.ability;
         // The root's damage-pessimism item is a guess, not a reveal: each
@@ -128,6 +131,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             asZoro.species = zs->name;
             if (asZoro.ability == "illusion") asZoro.ability.clear();
             const battle::SampledRevealed drawn = battle::sampleRevealedSet(asZoro, dex_, rng_);
+            weight *= drawn.likelihood;
             search::SimMon zoro;
             zoro.c.level = zset->level;
             zoro.c.species = zs->name;
@@ -192,6 +196,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         }
         world.them.hiddenCount -= static_cast<int>(hidden.size());
     }
+    if (ctx) ctx->worldWeight = weight;
     return world;
 }
 

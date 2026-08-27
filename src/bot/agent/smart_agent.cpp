@@ -527,14 +527,15 @@ void fillEndgameTable(DecisionReadout& out, const std::vector<search::EndgameRes
 // aggregation the pick below uses.
 void fillMctsTable(DecisionReadout& out,
                    const std::vector<std::vector<mcts::PolicyEntry>>& policies,
-                   const std::vector<unsigned>& seeds, const std::vector<int>& iterations) {
+                   const std::vector<unsigned>& seeds, const std::vector<int>& iterations,
+                   const std::vector<double>& weights) {
     out.candidates.clear();
     for (size_t w = 0; w < policies.size(); ++w) {
         for (const auto& e : policies[w]) {
             CandidateRow& r = rowFor(out.candidates, actionKey(e.action), policies.size());
-            r.worlds[w] = CandidateWorld{e.weight, e.avgScore, e.mixProb};
+            r.worlds[w] = CandidateWorld{e.weight, e.avgScore, e.mixProb, weights[w]};
             r.visits += e.weight;
-            r.mixProb += e.mixProb;
+            r.mixProb += e.mixProb * weights[w];
             r.avgScore += e.avgScore * e.weight;
         }
     }
@@ -542,6 +543,7 @@ void fillMctsTable(DecisionReadout& out,
         if (r.visits > 0) r.avgScore /= r.visits;
     }
     out.worldSeeds = seeds;
+    out.worldWeights = weights;
     out.worldIterations = iterations;
 }
 
@@ -1656,6 +1658,21 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 policies[w] =
                     mcts::runSearch(sampledWorlds[w], dex_, opts, &worldIterations[w], worldCtx[w]);
             });
+        // Weighted worlds: each world's regret-matching mix enters the
+        // average by the world's likelihood (the product of its revealed
+        // mons' draw likelihoods, sampleWorld -> RootContext::worldWeight),
+        // normalized to mean 1 so an unweighted decision is bit-identical.
+        // Visits and values stay unweighted (the fallback band / pwin).
+        std::vector<double> worldWeights(sampleWorlds_, 1.0);
+        {
+            double sum = 0;
+            for (int w = 0; w < sampleWorlds_; ++w) sum += worldCtx[w].worldWeight;
+            if (sum > 0) {
+                for (int w = 0; w < sampleWorlds_; ++w) {
+                    worldWeights[w] = worldCtx[w].worldWeight * sampleWorlds_ / sum;
+                }
+            }
+        }
         for (int w = 0; w < sampleWorlds_; ++w) {
             const search::SimState& world = sampledWorlds[w];
             // MUST match the evaluator runSearch centers its sigmoid on: the
@@ -1669,11 +1686,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 auto& slot = agg[key];
                 slot.weight += e.weight;
                 slot.scoreSum += e.avgScore * e.weight;
-                slot.mixSum += e.mixProb;
+                slot.mixSum += e.mixProb * worldWeights[w];
                 slot.action = e.action;
             }
         }
-        fillMctsTable(readout_, policies, worldSeeds, worldIterations);
+        fillMctsTable(readout_, policies, worldSeeds, worldIterations, worldWeights);
         rootEval = rootEvalSum / sampleWorlds_;
         double bestW = 0;
         for (const auto& [k, v] : agg) bestW = std::max(bestW, v.weight);

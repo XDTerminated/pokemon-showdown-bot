@@ -148,8 +148,10 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
     for (const auto& c : r.candidates) {
         nlohmann::json worlds = nlohmann::json::array();
         for (const auto& w : c.worlds) {
-            worlds.push_back(
-                {{"visits", w.visits}, {"avgScore", w.avgScore}, {"mixProb", w.mixProb}});
+            worlds.push_back({{"visits", w.visits},
+                              {"avgScore", w.avgScore},
+                              {"mixProb", w.mixProb},
+                              {"worldWeight", w.worldWeight}});
         }
         rows.push_back({{"key", c.key},
                         {"visits", c.visits},
@@ -161,6 +163,7 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
     j["chosen"] = r.chosenKey;
     j["worldSeeds"] = r.worldSeeds;
     j["worldIterations"] = r.worldIterations;
+    j["worldWeights"] = r.worldWeights;
     j["vetoedSwitches"] = r.vetoedSwitches;
     write(j.dump(), /*flush=*/true);  // never leave a torn line behind a crash
 }
