@@ -189,14 +189,12 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     return c;
 }
 
-// The logistic calibration, kept for COUNTERFACTUAL deltas: gates that
-// compare P(win|v) against P(win|v - penalty) need a curve that responds
-// smoothly and monotonically to v alone. The net spreads its weight across
-// 17 features, so a pure v-shift barely moves it — swapping it into the
-// delta gates silently disarmed the sack/churn/sweep thresholds (14 agent
-// checks caught it). Absolute reads use the net (contextPWin below).
-double SmartAgent::contextPWinLogistic(const battle::Request& req, const battle::BattleState& state,
-                                       double v) const {
+// The logistic calibration (win_prob.h) is the one live P(win) model. It is
+// used both for absolute reads and for counterfactual deltas
+// (P(win|v) - P(win|v - penalty)), which need a curve that responds smoothly
+// and monotonically to v alone.
+double SmartAgent::contextPWin(const battle::Request& req, const battle::BattleState& state,
+                               double v) const {
     int ourAlive = 0;
     double ourHp = 0;
     for (const auto& slot : req.team) {
@@ -222,20 +220,13 @@ double SmartAgent::contextPWinLogistic(const battle::Request& req, const battle:
                           hazardScore(state.opponentConditions()));
 }
 
-double SmartAgent::contextPWin(const battle::Request& req, const battle::BattleState& state,
-                               double v) const {
-    // The logistic calibration is the one live P(win) model (a value-head net
-    // was tried and reverted 2026-08-04; branch archive/leaf-lane keeps it).
-    return contextPWinLogistic(req, state, v);
-}
-
 int SmartAgent::pickEndgameRow(const std::vector<std::pair<search::Action, double>>& rows,
                                const search::SimState& sim, const data::Dex& dex, bool onlyMoves,
                                const search::RootContext& ctx) {
     // The opponent's reply is not what separates tied rows — what OUR action
     // leaves behind is — so the tie eval runs our row against their no-action
     // filler (the same one the maximin uses for a side with no usable action).
-    const search::Action noop{search::Action::Move, "", 0, false};
+    const search::Action noop = search::Action::noop();
     int best = -1;
     double bestTie = 0;
     for (size_t i = 0; i < rows.size(); ++i) {
@@ -493,7 +484,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         themFlags.push_back(tf);
     }
     sim.them.active = oppIdx;
-    // max(0, ...) like contextPWinLogistic: a 7th observed entry (forme/
+    // max(0, ...) like contextPWin: a 7th observed entry (forme/
     // Illusion bookkeeping) must not go negative and silently disable the
     // hiddenCount == 0 solver gates.
     sim.them.hiddenCount = std::max(0, static_cast<int>(6 - state.opponentTeam().size()));
@@ -656,13 +647,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     predictCache_.clear();
     readout_ = DecisionReadout{};
     if (req.wait) {
-        readout_.stage = Stage::Wait;
-        readout_.reason = "bailout: wait";
+        readout_.decide(Stage::Wait);
         return "";
     }
     if (req.teamPreview) {
-        readout_.stage = Stage::TeamPreview;
-        readout_.reason = "bailout: team preview";
+        readout_.decide(Stage::TeamPreview);
         return "default";
     }
     if (req.forceSwitch) return pickSwitch(req, state);
@@ -677,8 +666,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // dropping through every filter to a blind "default".
     for (size_t i = 0; i < req.moves.size(); ++i) {
         if (req.moves[i].id == "recharge" && !req.moves[i].disabled) {
-            readout_.stage = Stage::Recharge;
-            readout_.reason = "bailout: recharge turn";
+            readout_.decide(Stage::Recharge);
             // Forced turn, but log a real pwin instead of the -1 sentinel
             // (it polluted the training rows and every pwin-trace audit).
             readout_.pwin = contextPWin(req, state, 0.0);
@@ -1112,8 +1100,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // still goes through the search: its root sim feeds the decision log and
     // the tera decision.)
     if (evals.size() == 1 && req.trapped) {
-        readout_.stage = Stage::Forced;
-        readout_.reason = "forced: only move";
+        readout_.decide(Stage::Forced);
         return withTera(evals[0]);
     }
 
@@ -1302,8 +1289,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // seq230). Being wrong while slower is a free death.
         if (bestKO.e && !immuneSwitchIn &&
             ((outspeedMaybe && !theyCanPriorityKOUs) || threat.maxPercent < ourHp - 15)) {
-            readout_.stage = Stage::GuaranteedKO;
-            readout_.reason = "guaranteed KO";
+            readout_.decide(Stage::GuaranteedKO);
             return withTera(*bestKO.e);
         }
     }
@@ -1326,8 +1312,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             const double prio = effectivePriority(*e.data, e.option->id, us);
             if (prio > 0 && prio > theirLethalPriority && e.damage.maxDamage > 0 &&
                 e.damage.guaranteedKO(oppHp)) {
-                readout_.stage = Stage::PriorityFinisher;
-                readout_.reason = "priority finisher";
+                readout_.decide(Stage::PriorityFinisher);
                 return withTera(e);
             }
         }
@@ -1405,23 +1390,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // is a candidate too — when it is the best answer, stay and
             // attack: every switch row is vetoed instead of feeding a bench
             // mon.
-            struct SackCand {
-                size_t index;
-                bool isActive;
-                double hp;
-                double chip;  // best expected attack into their active
-                int revenge;
-                bool outspeeds;
-                bool fourXWeak = false;  // 4x weak to their revealed STAB
-            };
             const Combatant oppNow = opponentCombatant(*opp, state, predicted);
-            const double oppSpeed = battle::calc::effectiveSpeed(
-                oppNow, state.opponentConditions().tailwind, state.weather(), state.terrain());
             const auto outspeedsOpp = [&](const battle::TeamSlot& slot) {
                 Combatant c = ourCombatant(slot, state, slot.active);
                 if (!slot.active) applyStickyWebOnEntry(c, state.ourConditions());
-                return battle::calc::effectiveSpeed(c, state.ourConditions().tailwind,
-                                                    state.weather(), state.terrain()) > oppSpeed;
+                return outspeedsAtRoot(c, oppNow, state);
             };
             const auto fourXWeakTo = [&](const battle::TeamSlot& slot) {
                 const Combatant c = ourCombatant(slot, state, slot.active);
@@ -1433,66 +1406,34 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 }
                 return false;
             };
-            std::vector<SackCand> sc;
-            sc.push_back({activeIdx, true, ourHp, bestAttackFrom(*activeSlot, *opp, state, &req),
-                          revengeBonus(*activeSlot, *opp, state), outspeedsOpp(*activeSlot),
-                          fourXWeakTo(*activeSlot)});
-            for (const auto& d : doomed) {
-                const auto& slot = req.team[d.index];
-                sc.push_back({d.index, false, slotHpPercent(slot),
-                              bestAttackFrom(slot, *opp, state), revengeBonus(slot, *opp, state),
-                              outspeedsOpp(slot), fourXWeakTo(slot)});
-            }
-            // Mirrors pickSwitch's sack ordering: never feed a 4x-weak mon or
-            // a healthy one while an alternative exists; a chipper must
-            // survive to move (here every candidate is doomed on arrival, so
-            // that means outspeeding); lowest HP goes.
-            const auto betterSack = [](const SackCand& a, const SackCand& b) {
-                if (a.fourXWeak != b.fourXWeak) return !a.fourXWeak;
-                const bool aFresh = a.hp >= 90, bFresh = b.hp >= 90;
-                if (aFresh != bFresh) return !aFresh;  // never sack a healthy mon first
-                const bool aChips = a.chip > 0 && a.outspeeds;
-                const bool bChips = b.chip > 0 && b.outspeeds;
-                if (aChips != bChips) return aChips;  // prefer one that still chips
-                return a.hp < b.hp;                   // lowest HP goes
+            // Every candidate here is doomed on arrival, so "survives to
+            // move" means outspeeding (sack.h).
+            const auto sackCand = [&](size_t index, bool isActive, const battle::TeamSlot& slot,
+                                      double hp) {
+                const bool fast = outspeedsOpp(slot);
+                return SackCandidate{
+                    .index = index,
+                    .isActive = isActive,
+                    .hp = hp,
+                    .chip = bestAttackFrom(slot, *opp, state, isActive ? &req : nullptr),
+                    .revenge = revengeBonus(slot, *opp, state),
+                    .outspeeds = fast,
+                    .fourXWeak = fourXWeakTo(slot),
+                    .survivesToMove = fast};
             };
-            // Sack memory (mirrors pickSwitch): after ONE feed to this enemy
-            // mon the next candidate must earn the turn (chip >= 15% or
-            // outspeed-and-threaten); otherwise the best revenge candidate's
-            // row stays open instead of another donation.
+            std::vector<SackCandidate> sc;
+            sc.push_back(sackCand(activeIdx, true, *activeSlot, ourHp));
+            for (const auto& d : doomed) {
+                sc.push_back(
+                    sackCand(d.index, false, req.team[d.index], slotHpPercent(req.team[d.index])));
+            }
+            // Sack memory: after ONE feed to this enemy mon the next candidate
+            // must earn the turn; otherwise the best revenge candidate's row
+            // stays open instead of another donation.
             const std::string oppId = util::toId(opp->species);
             const auto sbIt = sacksAgainst_.find(oppId);
             const bool sackedBefore = sbIt != sacksAgainst_.end() && sbIt->second >= 1;
-            const auto earns = [](const SackCand& c) {
-                return c.chip >= 15.0 || (c.outspeeds && c.chip > 0);
-            };
-            // Never sack the ONLY mon whose best attack covers >=90% of the
-            // win-condition's HP.
-            int answers = 0;
-            for (const auto& c : sc) {
-                if (c.chip >= 0.9 * oppHp) ++answers;
-            }
-            const auto isOnlyAnswer = [&](const SackCand& c) {
-                return answers == 1 && c.chip >= 0.9 * oppHp;
-            };
-            const SackCand* pick = nullptr;
-            for (const bool preserveRevenge : {true, false}) {
-                for (const auto& c : sc) {
-                    if (preserveRevenge && c.revenge > 0) continue;
-                    if (sc.size() > 1 && isOnlyAnswer(c)) continue;
-                    if (sackedBefore && !earns(c)) continue;
-                    if (!pick || betterSack(c, *pick)) pick = &c;
-                }
-                if (pick) break;  // only fall back to revenge killers if forced
-            }
-            if (!pick && sackedBefore) {  // nobody earns it: best revenge goes
-                for (const auto& c : sc) {
-                    if (!pick || c.revenge > pick->revenge ||
-                        (c.revenge == pick->revenge && c.chip > pick->chip)) {
-                        pick = &c;
-                    }
-                }
-            }
+            const SackCandidate* pick = pickSackCandidate(sc, oppHp, sackedBefore).pick;
             for (const auto& d : doomed) {
                 if (!pick || pick->isActive || d.index != pick->index) {
                     ctx.usSwitchVeto[d.index] = true;
@@ -1605,7 +1546,17 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // carries full bench identity. Measured motivation: 13.2% of games
         // end 1v1 at 35.8% pre-solver WR (S33-S36; paired v3 measured the
         // solver at 33% vs 17% conversion); 2v1-ahead WR is only 67.4%.
-        if (ourAliveCount + oppAliveCount <= 3 && sim.them.hiddenCount == 0) {
+        // One world loop for both solvers (Q6): sample K <= 4 worlds serially
+        // (the agent rng), solve them in parallel, average the per-row worst
+        // cases across the SOLVED worlds (policies over rows, never a single
+        // value), and let the row pick preempt the MCTS when its averaged
+        // value clears `preemptMin`. The wall-clock share is a BONUS pass —
+        // whenever the sheet declines to preempt, the MCTS below still runs
+        // its full budget on top — so it may only spend a fraction of the
+        // decision, split across the worlds; `floorMs` keeps the small
+        // positions the solver exists for solvable at test-scale budgets.
+        const auto endgameSweep = [&](int floorMs, int divisor, auto solve, double preemptMin,
+                                      Stage stage) {
             struct EgAgg {
                 double sum = 0;
                 search::Action action;
@@ -1615,68 +1566,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             int solvedWorlds = 0;
             const int worlds = std::min(sampleWorlds_, 4);
             const int egBudgetMs =
-                searchIterations_ > 0 ? 0 : std::max(150, searchTimeMs_ / 3 / worlds);
-            worldAt(worlds - 1);  // sample serially (the agent rng), solve in parallel
-            std::vector<search::EndgameResult> results(worlds);
-            util::parallelFor(worlds, util::threadsFor(searchThreads_, worlds), [&](int w) {
-                results[w] = search::endgameSolve1v1(sampledWorlds[w], dex_, /*maxDepth=*/24,
-                                                     egBudgetMs, worldCtx[w]);
-            });
-            for (int w = 0; w < worlds; ++w) {
-                const search::SimState& world = sampledWorlds[w];
-                const search::EndgameResult& res = results[w];
-                if (!res.solved) continue;
-                ++solvedWorlds;
-                rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
-                for (const auto& e : res.entries) {
-                    const std::string key = actionKey(e.action);
-                    auto& slot = agg[key];
-                    slot.sum += e.value;
-                    slot.action = e.action;
-                }
-            }
-            if (solvedWorlds > 0 && !agg.empty()) {
-                fillEndgameTable(readout_, results);
-                rootEval = rootEvalSum / solvedWorlds;
-                std::vector<std::pair<search::Action, double>> rows;
-                rows.reserve(agg.size());
-                for (const auto& [k, v] : agg) rows.push_back({v.action, v.sum});
-                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false, ctx);
-                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true, ctx);
-                if (pick >= 0) {
-                    best.action = rows[pick].first;
-                    best.value = search::probToEval(rootEval, rows[pick].second / solvedWorlds);
-                    if (movePick >= 0) {
-                        best.hasBestMove = true;
-                        best.bestMove = rows[movePick].first;
-                        best.bestMoveValue =
-                            search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
-                    }
-                    searchStage = Stage::Endgame1v1;
-                    endgameDecided = true;
-                }
-            }
-        } else if (ourAliveCount <= 2 && oppAliveCount <= 2 && sim.them.hiddenCount == 0) {
-            struct EgAgg {
-                double sum = 0;
-                search::Action action;
-            };
-            std::map<std::string, EgAgg> agg;
-            double rootEvalSum = 0;
-            int solvedWorlds = 0;
-            const int worlds = std::min(sampleWorlds_, 4);
-            // Wall-clock share of this decision. The sweep is a BONUS pass —
-            // whenever the sheet declines to preempt, the MCTS below still runs
-            // its full budget on top — so it may only spend a fraction of the
-            // decision, split across the worlds. The floor keeps the small
-            // positions the solver exists for solvable at test-scale budgets.
-            const int egBudgetMs =
-                searchIterations_ > 0 ? 0 : std::max(100, searchTimeMs_ / 4 / worlds);
+                searchIterations_ > 0 ? 0 : std::max(floorMs, searchTimeMs_ / divisor / worlds);
             worldAt(worlds - 1);
             std::vector<search::EndgameResult> results(worlds);
             util::parallelFor(worlds, util::threadsFor(searchThreads_, worlds), [&](int w) {
-                results[w] = search::endgameSolve(sampledWorlds[w], dex_, /*maxDepth=*/14,
-                                                  egBudgetMs, worldCtx[w]);
+                results[w] = solve(sampledWorlds[w], egBudgetMs, worldCtx[w]);
             });
             for (int w = 0; w < worlds; ++w) {
                 const search::SimState& world = sampledWorlds[w];
@@ -1691,36 +1585,51 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     slot.action = e.action;
                 }
             }
-            if (solvedWorlds > 0 && !agg.empty()) {
-                fillEndgameTable(readout_, results);
-                rootEval = rootEvalSum / solvedWorlds;
-                std::vector<std::pair<search::Action, double>> rows;
-                rows.reserve(agg.size());
-                for (const auto& [k, v] : agg) rows.push_back({v.action, v.sum});
-                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false, ctx);
-                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true, ctx);
-                // A solve may PREEMPT the MCTS only when it found a winning or
-                // holding line. An exact-looking LOSS is far more often an
-                // EV-smearing artifact than a real forced loss (the chance-free
-                // gate in endgame.cpp catches most of it, not all of it), and
-                // playing the solver's move there hands the game away with no
-                // search at all — fall through to MCTS instead.
-                if (pick >= 0 && rows[pick].second / solvedWorlds >= 0.5) {
-                    // Same [0,1] -> eval-scale mapping the MCTS path uses (200
-                    // pts ~ certain), so the pwin/tera/anti-churn plumbing below
-                    // reads endgame values like any search value.
-                    best.action = rows[pick].first;
-                    best.value = search::probToEval(rootEval, rows[pick].second / solvedWorlds);
-                    if (movePick >= 0) {
-                        best.hasBestMove = true;
-                        best.bestMove = rows[movePick].first;
-                        best.bestMoveValue =
-                            search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
-                    }
-                    searchStage = Stage::EndgameChanceFree;
-                    endgameDecided = true;
-                }
+            if (solvedWorlds == 0 || agg.empty()) return;
+            fillEndgameTable(readout_, results);
+            rootEval = rootEvalSum / solvedWorlds;
+            std::vector<std::pair<search::Action, double>> rows;
+            rows.reserve(agg.size());
+            for (const auto& [k, v] : agg) rows.push_back({v.action, v.sum});
+            const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false, ctx);
+            const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true, ctx);
+            if (pick < 0 || rows[pick].second / solvedWorlds < preemptMin) return;
+            // Same [0,1] -> eval-scale mapping the MCTS path uses (200 pts ~
+            // certain), so the pwin/tera/anti-churn plumbing below reads
+            // endgame values like any search value.
+            best.action = rows[pick].first;
+            best.value = search::probToEval(rootEval, rows[pick].second / solvedWorlds);
+            if (movePick >= 0) {
+                best.hasBestMove = true;
+                best.bestMove = rows[movePick].first;
+                best.bestMoveValue =
+                    search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
             }
+            searchStage = stage;
+            endgameDecided = true;
+        };
+        if (ourAliveCount + oppAliveCount <= 3 && sim.them.hiddenCount == 0) {
+            // The stochastic solver's values are honest win probabilities, so
+            // it may act on a losing sheet too (best available gamble).
+            endgameSweep(
+                150, 3,
+                [&](const search::SimState& world, int budgetMs, const search::RootContext& wctx) {
+                    return search::endgameSolve1v1(world, dex_, /*maxDepth=*/24, budgetMs, wctx);
+                },
+                /*preemptMin=*/-1.0, Stage::Endgame1v1);
+        } else if (ourAliveCount <= 2 && oppAliveCount <= 2 && sim.them.hiddenCount == 0) {
+            // The chance-free sheet may PREEMPT the MCTS only when it found a
+            // winning or holding line. An exact-looking LOSS is far more often
+            // an EV-smearing artifact than a real forced loss (the chance-free
+            // gate in endgame.cpp catches most of it, not all of it), and
+            // playing the solver's move there hands the game away with no
+            // search at all — fall through to MCTS instead.
+            endgameSweep(
+                100, 4,
+                [&](const search::SimState& world, int budgetMs, const search::RootContext& wctx) {
+                    return search::endgameSolve(world, dex_, /*maxDepth=*/14, budgetMs, wctx);
+                },
+                /*preemptMin=*/0.5, Stage::EndgameChanceFree);
         }
     }
 
@@ -1795,38 +1704,29 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
         fillMctsTable(readout_, policies, worldSeeds, worldIterations, worldWeights);
         rootEval = rootEvalSum / sampleWorlds_;
-        double bestW = 0;
-        for (const auto& [k, v] : agg) bestW = std::max(bestW, v.weight);
-        std::vector<const Agg*> band;
-        std::vector<double> ws;
+        // The visit-best row (first in key order on ties).
+        const Agg* top = nullptr;
         for (const auto& [k, v] : agg) {
-            if (v.weight >= search::EvalScale::kVisitBand * bestW) {
-                band.push_back(&v);
-                ws.push_back(v.weight);
-            }
+            if (!top || v.weight > top->weight) top = &v;
         }
         // Empty agg (no world completed a single sim — starved budget, or every
-        // root action filtered) leaves the band empty: the census branch would
-        // dereference a null pick and the sampling branch would read band[0]
-        // out of bounds. Degrade to the deterministic maximin instead, which
+        // root action filtered): degrade to the deterministic maximin, which
         // always yields an action, rather than crashing mid-battle.
-        if (band.empty()) {
+        if (!top) {
             rootEval = search::evaluate(sim, dex_, ctx);
             best = search::bestAction(sim, dex_, searchDepth_, &rng_, ctx);
         } else {
             // Fragile position (sweep census on their active > 80): an
-            // off-best sample is a donated turn to a sweeper — collapse the
-            // band to the top-weight row, no randomization.
+            // off-best sample is a donated turn to a sweeper — play the
+            // top-weight row, no randomization.
             const Agg* pick = nullptr;
             if (search::activeSweepCensus(sim, dex_, ctx) > search::EvalScale::kFragileCensus) {
-                for (const Agg* a : band) {
-                    if (!pick || a->weight > pick->weight) pick = a;
-                }
-            } else if (bestW <= 0) {
+                pick = top;
+            } else if (top->weight <= 0) {
                 // Every row weightless (all-zero weights are UB for
                 // discrete_distribution): nothing distinguishes them, take
                 // the first.
-                pick = band[0];
+                pick = &agg.begin()->second;
             } else {
                 // Calibrated mix: the world-averaged regret-matching
                 // equilibrium (policies aggregated, never values). Decoupled
@@ -1854,20 +1754,24 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     std::discrete_distribution<size_t> dist(mixWs.begin(), mixWs.end());
                     pick = mixRows[dist(rng_)];
                 } else {
+                    // Visit-weighted band: rows within kVisitBand of the top
+                    // visit count, sampled by weight.
+                    std::vector<const Agg*> band;
+                    std::vector<double> ws;
+                    for (const auto& [k, v] : agg) {
+                        if (v.weight >= search::EvalScale::kVisitBand * top->weight) {
+                            band.push_back(&v);
+                            ws.push_back(v.weight);
+                        }
+                    }
                     std::discrete_distribution<size_t> dist(ws.begin(), ws.end());
                     pick = band[dist(rng_)];
                 }
             }
             best.action = pick->action;
             // Audit flag: did the calibrated mix deviate from the visit-best row?
-            {
-                const Agg* top = nullptr;
-                for (const auto& [k, v] : agg) {
-                    if (!top || v.weight > top->weight) top = &v;
-                }
-                readout_.mixedPick = top != nullptr && top != pick;
-                searchStage = readout_.mixedPick ? Stage::MctsMix : Stage::Mcts;
-            }
+            readout_.mixedPick = top != pick;
+            searchStage = readout_.mixedPick ? Stage::MctsMix : Stage::Mcts;
             // Map [0,1] win-prob back onto the eval scale (200 pts ~ certain).
             const double avg = pick->weight > 0 ? pick->scoreSum / pick->weight : 0.5;
             best.value = search::probToEval(rootEval, avg);
@@ -1903,9 +1807,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // 2 audited losses. A detected no-progress loop also unblocks it: the
         // loop IS the churn.
         const bool clearEdge =
-            best.hasBestMove && contextPWinLogistic(req, state, best.value) -
-                                        contextPWinLogistic(req, state, best.bestMoveValue) >
-                                    0.04;
+            best.hasBestMove &&
+            contextPWin(req, state, best.value) - contextPWin(req, state, best.bestMoveValue) >
+                0.04;
         const bool stayingLethal = threat.maxPercent >= ourHp;
         // Never voluntarily withdraw the ONLY mon whose best attack covers
         // >=90% of a live enemy win-condition's HP — unless staying is lethal

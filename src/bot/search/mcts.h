@@ -13,7 +13,7 @@ namespace bot::mcts {
 // Part of the child key so a node built under one lock state is never
 // descended with a state whose legal action set differs (the frozen action
 // lists would otherwise index a move the other state cannot make).
-uint64_t legalityKey(const search::SimState& s);
+[[nodiscard]] uint64_t legalityKey(const search::SimState& s);
 
 // Root policy entry: one of OUR actions with its accumulated visit share.
 struct PolicyEntry {
@@ -30,8 +30,8 @@ struct PolicyEntry {
 // Regret matching (RM+, linearly averaged) over a zero-sum payoff matrix:
 // q[i][j] = OUR value in [0,1] when we play row i and they play column j.
 // Returns our average strategy (size q.size(), sums to 1). Exposed for tests.
-std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q,
-                                   int iterations = 2000);
+[[nodiscard]] std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q,
+                                                 int iterations = 2000);
 
 // How long one runSearch runs and which dice it rolls.
 struct SearchOptions {
@@ -54,12 +54,13 @@ struct SearchOptions {
 // `iterationsOut` receives the iteration count when non-null.
 // `ctx` is the root's RootContext (union threat flags, switch vetoes),
 // shared read-only by every node of the tree.
-std::vector<PolicyEntry> runSearch(const search::SimState& root, const data::Dex& dex,
-                                   const SearchOptions& opts, int* iterationsOut = nullptr,
-                                   const search::RootContext& ctx = search::kNoRoot);
+[[nodiscard]] std::vector<PolicyEntry> runSearch(const search::SimState& root, const data::Dex& dex,
+                                                 const SearchOptions& opts,
+                                                 int* iterationsOut = nullptr,
+                                                 const search::RootContext& ctx = search::kNoRoot);
 // Clock-only convenience (tests).
-inline std::vector<PolicyEntry> runSearch(const search::SimState& root, const data::Dex& dex,
-                                          int timeBudgetMs) {
+[[nodiscard]] inline std::vector<PolicyEntry> runSearch(const search::SimState& root,
+                                                        const data::Dex& dex, int timeBudgetMs) {
     SearchOptions o;
     o.timeBudgetMs = timeBudgetMs;
     return runSearch(root, dex, o);

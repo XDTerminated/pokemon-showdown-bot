@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "battle/protocol_fields.h"
+
 namespace battle {
 
 // A condition string ("211/211", "150/211 par", "0 fnt") means fainted. ONE
@@ -16,9 +18,8 @@ inline bool isFaintedCondition(const std::string& condition) {
 }
 
 struct MoveOption {
-    std::string id;    // "thunderbolt"
-    std::string name;  // "Thunderbolt"
-    int pp = 1;        // moves like Struggle come without a pp field; treat as usable
+    std::string id;  // "thunderbolt"
+    int pp = 1;      // moves like Struggle come without a pp field; treat as usable
     bool disabled = false;
 };
 
@@ -42,27 +43,16 @@ struct TeamSlot {
     bool reviving = false;
     SlotStats stats;  // exact, from the server
 
-    int level() const {  // "Pikachu, L82, M" -> 82 (no L token = level 100)
-        size_t pos = details.find(", L");
-        return pos == std::string::npos ? 100 : std::atoi(details.c_str() + pos + 3);
-    }
+    int level() const { return levelFromDetails(details); }
     int currentHp() const { return std::atoi(condition.c_str()); }
     int maxHp() const {
         size_t slash = condition.find('/');
         return slash == std::string::npos ? 0 : std::atoi(condition.c_str() + slash + 1);
     }
-    std::string statusToken() const {  // "150/211 par" -> "par", "" if healthy
-        size_t space = condition.find(' ');
-        if (space == std::string::npos) return "";
-        std::string tok = condition.substr(space + 1);
-        return tok == "fnt" ? "" : tok;
-    }
+    std::string statusToken() const { return statusFromCondition(condition); }
 
     bool fainted() const { return isFaintedCondition(condition); }
-    std::string speciesName() const {  // "Pikachu, L82, M" -> "Pikachu"
-        size_t comma = details.find(',');
-        return comma == std::string::npos ? details : details.substr(0, comma);
-    }
+    std::string speciesName() const { return speciesFromDetails(details); }
 };
 
 // One |request| message: everything the server allows us to do right now.

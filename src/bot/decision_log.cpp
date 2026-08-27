@@ -4,6 +4,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "bot/eval/win_prob.h"
+
 namespace bot {
 
 namespace {
@@ -70,12 +72,12 @@ const char* toString(Stage s) {
     return "?";
 }
 
-void DecisionLog::write(const std::string& line, bool flush) {
+void DecisionLog::write(const std::string& line) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!out_.is_open()) out_.open(path_, std::ios::app);
     if (!out_.is_open()) return;  // unwritable working dir: logging is best-effort
     out_ << line << '\n';
-    if (flush) out_.flush();
+    out_.flush();  // never leave a torn line behind a crash
 }
 
 void DecisionLog::logDecision(const std::string& battleId, const battle::Request& req,
@@ -119,6 +121,10 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
     j["hidden"] = hidden;
     j["hazards"] = {{"our", hazardsJson(state.ourConditions())},
                     {"opp", hazardsJson(state.opponentConditions())}};
+    // The calibration feature (win_prob.h hazardScore), emitted here so the
+    // Python side never re-derives it.
+    j["hazOur"] = hazardScore(state.ourConditions());
+    j["hazOpp"] = hazardScore(state.opponentConditions());
     j["weather"] = state.weather();
     j["terrain"] = state.terrain();
     j["choice"] = choice;
@@ -165,12 +171,12 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
     j["worldIterations"] = r.worldIterations;
     j["worldWeights"] = r.worldWeights;
     j["vetoedSwitches"] = r.vetoedSwitches;
-    write(j.dump(), /*flush=*/true);  // never leave a torn line behind a crash
+    write(j.dump());
 }
 
 void DecisionLog::logResult(const std::string& battleId, const std::string& result) {
     const nlohmann::json j{{"type", "result"}, {"battle", battleId}, {"result", result}};
-    write(j.dump(), /*flush=*/true);
+    write(j.dump());
 }
 
 }  // namespace bot

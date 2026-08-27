@@ -55,9 +55,8 @@ std::vector<std::string> RandbatsSet::allMoves() const {
     return all;
 }
 
-Dex Dex::load(const std::string& dataDir) {
-    Dex dex;
-
+void Dex::loadPokedex(const std::string& dataDir) {
+    Dex& dex = *this;
     const auto pokedex = loadJsonFile(dataDir + "/pokedex.json");
     for (const auto& [id, entry] : pokedex.items()) {
         Species s;
@@ -72,7 +71,10 @@ Dex Dex::load(const std::string& dataDir) {
         }
         dex.species_.emplace(id, std::move(s));
     }
+}
 
+void Dex::loadMoves(const std::string& dataDir) {
+    Dex& dex = *this;
     const auto moves = loadJsonFile(dataDir + "/moves.json");
     for (const auto& [id, entry] : moves.items()) {
         MoveData m;
@@ -213,7 +215,6 @@ Dex Dex::load(const std::string& dataDir) {
                 }
                 if (sum < 0) {
                     m.targetDropChance = chance;
-                    m.targetDropSum = sum;
                     m.secondaryTargetAtk = b.value("atk", 0);
                     m.secondaryTargetDef = b.value("def", 0);
                     m.secondaryTargetSpa = b.value("spa", 0);
@@ -299,7 +300,10 @@ Dex Dex::load(const std::string& dataDir) {
         }
         dex.moves_.emplace(id, std::move(m));
     }
+}
 
+void Dex::loadRandbats(const std::string& dataDir) {
+    Dex& dex = *this;
     // Optional: per-role ability frequencies (species id -> role name ->
     // {ability display name: probability}); absent = uniform.
     nlohmann::json roleAbilities = nlohmann::json::object();
@@ -358,42 +362,60 @@ Dex Dex::load(const std::string& dataDir) {
         }
         dex.randbats_.emplace(util::toId(speciesName), std::move(set));
     }
+}
 
+void Dex::loadItems(const std::string& dataDir) {
+    Dex& dex = *this;
     const auto items = loadJsonFile(dataDir + "/items.json");
     for (const auto& [id, entry] : items.items()) {
         ItemData item;
         item.name = entry.value("name", id);
-        item.shortDesc = entry.value("shortDesc", entry.value("desc", ""));
         dex.items_.emplace(id, std::move(item));
     }
+}
 
+void Dex::loadAbilities(const std::string& dataDir) {
+    Dex& dex = *this;
     const auto abilities = loadJsonFile(dataDir + "/abilities.json");
     for (const auto& [id, entry] : abilities.items()) {
         AbilityData ability;
         ability.name = entry.value("name", id);
-        ability.shortDesc = entry.value("shortDesc", entry.value("desc", ""));
         if (entry.contains("flags") && entry["flags"].is_object()) {
             ability.breakable = entry["flags"].value("breakable", 0) != 0;
         }
         dex.abilities_.emplace(id, std::move(ability));
     }
+}
 
+void Dex::loadTypeChart(const std::string& dataDir) {
     const auto chart = loadJsonFile(dataDir + "/typechart.json");
     for (const auto& [attacker, row] : chart.items()) {
         for (const auto& [defender, mult] : row.items()) {
-            dex.typeChart_[attacker][defender] = mult.get<double>();
+            typeChart_[attacker][defender] = mult.get<double>();
         }
     }
+}
 
-    // Memoize the typeless-forme prefix walk (F1): every cosmetic forme that
-    // has a typed base-species prefix resolves to it once, here, instead of
-    // on every species() call from the search. Same walk, same answer.
-    for (const auto& [id, sp] : dex.species_) {
+// Memoize the typeless-forme prefix walk (F1): every cosmetic forme that
+// has a typed base-species prefix resolves to it once, here, instead of
+// on every species() call from the search. Same walk, same answer.
+void Dex::indexFormeBases() {
+    for (const auto& [id, sp] : species_) {
         if (!sp.types.empty()) continue;
-        auto base = dex.walkToTypedBase(id);
-        if (base != dex.species_.end()) dex.speciesBase_.emplace(id, base->first);
+        auto base = walkToTypedBase(id);
+        if (base != species_.end()) speciesBase_.emplace(id, base->first);
     }
+}
 
+Dex Dex::load(const std::string& dataDir) {
+    Dex dex;
+    dex.loadPokedex(dataDir);
+    dex.loadMoves(dataDir);
+    dex.loadRandbats(dataDir);
+    dex.loadItems(dataDir);
+    dex.loadAbilities(dataDir);
+    dex.loadTypeChart(dataDir);
+    dex.indexFormeBases();
     return dex;
 }
 

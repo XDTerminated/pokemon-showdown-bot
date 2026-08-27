@@ -22,10 +22,10 @@ import math
 import os
 import re
 import sys
-import time
-import urllib.error
-import urllib.request
 from collections import Counter, defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fetch import fetch_bytes  # noqa: E402  (same directory)
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 
@@ -166,29 +166,16 @@ class Session:
             if os.path.exists(path) and os.path.getsize(path) > 100:
                 return "cached"
             url = f"https://replay.pokemonshowdown.com/{bid[len('battle-'):]}.json"
-            req = urllib.request.Request(url,
-                                         headers={"User-Agent": "Mozilla/5.0 audit"})
-            for attempt in range(3):
-                try:
-                    with urllib.request.urlopen(req, timeout=30) as r:
-                        data = r.read()
-                    json.loads(data)
-                    with open(path, "wb") as f:
-                        f.write(data)
-                    return "ok"
-                except urllib.error.HTTPError as e:
-                    if e.code == 404:
-                        return "404"
-                    delay = 2 * (attempt + 1)
-                    if e.code == 429:
-                        # Honour Retry-After (seconds) when the server sends it.
-                        ra = e.headers.get("Retry-After") if e.headers else None
-                        if ra and ra.strip().isdigit():
-                            delay = max(delay, int(ra.strip()))
-                    time.sleep(delay)
-                except Exception:
-                    time.sleep(2 * (attempt + 1))
-            return "fail"
+            try:
+                data = fetch_bytes(url, retries=3, timeout=30, user_agent="Mozilla/5.0 audit",
+                                   validate=json.loads)
+            except Exception:
+                return "fail"
+            if data is None:
+                return "404"
+            with open(path, "wb") as f:
+                f.write(data)
+            return "ok"
 
         with ThreadPoolExecutor(workers) as ex:
             return Counter(ex.map(fetch, self.games()))

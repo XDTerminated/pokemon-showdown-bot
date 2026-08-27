@@ -56,6 +56,23 @@ bool hasType(const std::vector<std::string>& types, const std::string& t) {
 
 constexpr int kImmune = -100;
 
+// The 4096-unit modifier chain (sim/battle.ts chainModify): every multiplier
+// the damage formula applies is one of these integers, chained with
+// chainMod and applied once with modify4096. 5325 is the generic 1.3x
+// (rounded half up); Life Orb is the one 1.3x the sim writes as 5324.
+constexpr int kUnit = 4096;
+constexpr int kMod0p5 = 2048;
+constexpr int kMod0p75 = 3072;
+constexpr int kMod1p1 = 4506;
+constexpr int kMod1p2 = 4915;
+constexpr int kMod1p25 = 5120;
+constexpr int kMod1p3 = 5325;
+constexpr int kModLifeOrb = 5324;
+constexpr int kMod1p33 = 5461;
+constexpr int kMod1p4 = 5734;
+constexpr int kMod1p5 = 6144;
+constexpr int kMod2 = 8192;
+
 // --- Damage memo (thread-local; see calc.h) ---
 //
 // estimateDamage is pure in its inputs, and the searches (MCTS playouts, the
@@ -747,63 +764,64 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
 
     // Attack-side modifier chain (ModifyAtk / ModifySpA), applied after
     // boosts. Always the attacker's own — see above.
-    int atkMod = 4096;
+    int atkMod = kUnit;
     {
         const std::string& srcAbility = attacker.ability;
         const std::string& srcItem = heldItem(attacker);
         if (physical && (srcAbility == "hugepower" || srcAbility == "purepower")) {
-            atkMod = chainMod(atkMod, 8192);
+            atkMod = chainMod(atkMod, kMod2);
         }
         if (physical && srcAbility == "guts" && !attacker.status.empty()) {
-            atkMod = chainMod(atkMod, 6144);
+            atkMod = chainMod(atkMod, kMod1p5);
         }
-        if (physical && srcAbility == "hustle") atkMod = chainMod(atkMod, 6144);
+        if (physical && srcAbility == "hustle") atkMod = chainMod(atkMod, kMod1p5);
         if (physical && srcAbility == "toxicboost" &&
             (attacker.status == "psn" || attacker.status == "tox")) {
-            atkMod = chainMod(atkMod, 6144);
+            atkMod = chainMod(atkMod, kMod1p5);
         }
         if (!physical && srcAbility == "flareboost" && attacker.status == "brn") {
-            atkMod = chainMod(atkMod, 6144);
+            atkMod = chainMod(atkMod, kMod1p5);
         }
         if (physical && srcAbility == "slowstart" && !attacker.slowStartDone) {
-            atkMod = chainMod(atkMod, 2048);
+            atkMod = chainMod(atkMod, kMod0p5);
         }
-        if (srcAbility == "waterbubble" && moveType == "Water") atkMod = chainMod(atkMod, 8192);
+        if (srcAbility == "waterbubble" && moveType == "Water") atkMod = chainMod(atkMod, kMod2);
         if (srcAbility == "transistor" && moveType == "Electric") {
-            atkMod = chainMod(atkMod, 5325);
+            atkMod = chainMod(atkMod, kMod1p3);
         }
-        if (srcAbility == "dragonsmaw" && moveType == "Dragon") atkMod = chainMod(atkMod, 6144);
-        if (srcAbility == "rockypayload" && moveType == "Rock") atkMod = chainMod(atkMod, 6144);
+        if (srcAbility == "dragonsmaw" && moveType == "Dragon") atkMod = chainMod(atkMod, kMod1p5);
+        if (srcAbility == "rockypayload" && moveType == "Rock") atkMod = chainMod(atkMod, kMod1p5);
         if (physical && srcAbility == "orichalcumpulse" && weather == "SunnyDay") {
-            atkMod = chainMod(atkMod, 5461);
+            atkMod = chainMod(atkMod, kMod1p33);
         }
         if (!physical && srcAbility == "hadronengine" && ctx.terrain == "electricterrain") {
-            atkMod = chainMod(atkMod, 5461);
+            atkMod = chainMod(atkMod, kMod1p33);
         }
         // Protosynthesis / Quark Drive: 1.3x to the highest stat when active.
         const std::string paradox = paradoxBoostedStat(attacker, weather, ctx.terrain);
         if ((physical && paradox == "atk") || (!physical && paradox == "spa")) {
-            atkMod = chainMod(atkMod, 5325);
+            atkMod = chainMod(atkMod, kMod1p3);
         }
-        if (physical && srcItem == "choiceband") atkMod = chainMod(atkMod, 6144);
-        if (!physical && srcItem == "choicespecs") atkMod = chainMod(atkMod, 6144);
-        if (srcItem == "lightball") atkMod = chainMod(atkMod, 8192);  // only on Pikachu
+        if (physical && srcItem == "choiceband") atkMod = chainMod(atkMod, kMod1p5);
+        if (!physical && srcItem == "choicespecs") atkMod = chainMod(atkMod, kMod1p5);
+        if (srcItem == "lightball") atkMod = chainMod(atkMod, kMod2);  // only on Pikachu
         // Ruin abilities: the opposing field aura (0.75 to the relevant stat).
-        if (physical && defender.ability == "tabletsofruin") atkMod = chainMod(atkMod, 3072);
-        if (!physical && defender.ability == "vesselofruin") atkMod = chainMod(atkMod, 3072);
+        if (physical && defender.ability == "tabletsofruin") atkMod = chainMod(atkMod, kMod0p75);
+        if (!physical && defender.ability == "vesselofruin") atkMod = chainMod(atkMod, kMod0p75);
         // Stakeout doubles the attacking stat into a target that switched in.
         if (attacker.ability == "stakeout" && ctx.defenderSwitchedIn) {
-            atkMod = chainMod(atkMod, 8192);
+            atkMod = chainMod(atkMod, kMod2);
         }
         // Defender abilities the sim implements as attacker-stat halvers.
         if (defender.ability == "thickfat" && (moveType == "Fire" || moveType == "Ice")) {
-            atkMod = chainMod(atkMod, 2048);
+            atkMod = chainMod(atkMod, kMod0p5);
         }
-        if (defender.ability == "heatproof" && moveType == "Fire") atkMod = chainMod(atkMod, 2048);
+        if (defender.ability == "heatproof" && moveType == "Fire")
+            atkMod = chainMod(atkMod, kMod0p5);
         if (defender.ability == "waterbubble" && moveType == "Fire")
-            atkMod = chainMod(atkMod, 2048);
+            atkMod = chainMod(atkMod, kMod0p5);
         if (defender.ability == "purifyingsalt" && moveType == "Ghost") {
-            atkMod = chainMod(atkMod, 2048);
+            atkMod = chainMod(atkMod, kMod0p5);
         }
     }
     const int atkStat = std::max(1, modify4096(boostedStat(rawAtk, atkStages), atkMod));
@@ -827,12 +845,12 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     if (move.ignoreDefensive) defStages = 0;  // Sacred Sword / Darkest Lariat / Chip Away
 
     // Defense-side modifier chain (ModifyDef / ModifySpD).
-    int defMod = 4096;
-    if (defendsWithDef && defender.ability == "furcoat") defMod = chainMod(defMod, 8192);
-    if (!defendsWithDef && heldItem(defender) == "assaultvest") defMod = chainMod(defMod, 6144);
-    if (heldItem(defender) == "eviolite" && defender.nfe) defMod = chainMod(defMod, 6144);
-    if (defendsWithDef && attacker.ability == "swordofruin") defMod = chainMod(defMod, 3072);
-    if (!defendsWithDef && attacker.ability == "beadsofruin") defMod = chainMod(defMod, 3072);
+    int defMod = kUnit;
+    if (defendsWithDef && defender.ability == "furcoat") defMod = chainMod(defMod, kMod2);
+    if (!defendsWithDef && heldItem(defender) == "assaultvest") defMod = chainMod(defMod, kMod1p5);
+    if (heldItem(defender) == "eviolite" && defender.nfe) defMod = chainMod(defMod, kMod1p5);
+    if (defendsWithDef && attacker.ability == "swordofruin") defMod = chainMod(defMod, kMod0p75);
+    if (!defendsWithDef && attacker.ability == "beadsofruin") defMod = chainMod(defMod, kMod0p75);
     // Sand grants Rock-types 1.5x SpD; snow grants Ice-types 1.5x Def (gen 9).
     // Keyed on CURRENT typing: tera replaces the defensive types wholesale.
     const auto defenderHasType = [&](const char* t) {
@@ -841,14 +859,14 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
                    : defender.teraType == t;
     };
     if (!defendsWithDef && weather == "Sandstorm" && defenderHasType("Rock")) {
-        defMod = chainMod(defMod, 6144);
+        defMod = chainMod(defMod, kMod1p5);
     }
     if (defendsWithDef && weather == "Snow" && defenderHasType("Ice")) {
-        defMod = chainMod(defMod, 6144);
+        defMod = chainMod(defMod, kMod1p5);
     }
     const std::string defParadox = paradoxBoostedStat(defender, weather, ctx.terrain);
     if ((defendsWithDef && defParadox == "def") || (!defendsWithDef && defParadox == "spd")) {
-        defMod = chainMod(defMod, 5325);
+        defMod = chainMod(defMod, kMod1p3);
     }
     const int defStat = std::max(1, modify4096(boostedStat(rawDef, defStages), defMod));
 
@@ -867,14 +885,14 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
         basePower = basePower / 2;
     }
 
-    int bpMod = 4096;
+    int bpMod = kUnit;
     // -ate abilities: Normal moves become the ability's type and get 1.2x.
     const bool ateBoost = move.type == "Normal" && moveType != move.type &&
                           move.name != "Struggle" &&
                           (attacker.ability == "pixilate" || attacker.ability == "galvanize" ||
                            attacker.ability == "aerilate" || attacker.ability == "refrigerate");
-    if (ateBoost) bpMod = chainMod(bpMod, 4915);
-    if (attacker.ability == "technician" && basePower <= 60) bpMod = chainMod(bpMod, 6144);
+    if (ateBoost) bpMod = chainMod(bpMod, kMod1p2);
+    if (attacker.ability == "technician" && basePower <= 60) bpMod = chainMod(bpMod, kMod1p5);
     // Knock Off is 1.5x into a target actually holding something it can lose.
     // Keyed on itemGone, NOT item.empty(): the opponent's item is usually just
     // unknown, and in randbats every set carries one. Unremovable items
@@ -883,32 +901,32 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     // outside the predicted roll range, under-predicted by 7.1pp on average -
     // the single most-used move in the format.
     if (move.name == "Knock Off" && !defender.itemGone && !itemUnremovableImpl(defender)) {
-        bpMod = chainMod(bpMod, 6144);
+        bpMod = chainMod(bpMod, kMod1p5);
     }
-    if (attacker.ability == "strongjaw" && move.isBite) bpMod = chainMod(bpMod, 6144);
-    if (attacker.ability == "sharpness" && move.isSlicing) bpMod = chainMod(bpMod, 6144);
-    if (attacker.ability == "megalauncher" && move.isPulse) bpMod = chainMod(bpMod, 6144);
-    if (attacker.ability == "ironfist" && move.isPunch) bpMod = chainMod(bpMod, 4915);
-    if (attacker.ability == "toughclaws" && move.makesContact) bpMod = chainMod(bpMod, 5325);
+    if (attacker.ability == "strongjaw" && move.isBite) bpMod = chainMod(bpMod, kMod1p5);
+    if (attacker.ability == "sharpness" && move.isSlicing) bpMod = chainMod(bpMod, kMod1p5);
+    if (attacker.ability == "megalauncher" && move.isPulse) bpMod = chainMod(bpMod, kMod1p5);
+    if (attacker.ability == "ironfist" && move.isPunch) bpMod = chainMod(bpMod, kMod1p2);
+    if (attacker.ability == "toughclaws" && move.makesContact) bpMod = chainMod(bpMod, kMod1p3);
     if (attacker.ability == "reckless" && (move.recoilFraction > 0 || move.hasCrashDamage)) {
-        bpMod = chainMod(bpMod, 4915);
+        bpMod = chainMod(bpMod, kMod1p2);
     }
     if (attacker.ability == "sandforce" && weather == "Sandstorm" &&
         (moveType == "Rock" || moveType == "Ground" || moveType == "Steel")) {
-        bpMod = chainMod(bpMod, 5325);
+        bpMod = chainMod(bpMod, kMod1p3);
     }
-    if (attacker.ability == "sheerforce" && move.hasSecondaries) bpMod = chainMod(bpMod, 5325);
+    if (attacker.ability == "sheerforce" && move.hasSecondaries) bpMod = chainMod(bpMod, kMod1p3);
     // Punk Rock: 1.3x on the user's sound moves (server: Toxtricity Boomburst
     // 133-157 vs 102-121 with Plus).
-    if (attacker.ability == "punkrock" && move.isSound) bpMod = chainMod(bpMod, 5325);
+    if (attacker.ability == "punkrock" && move.isSound) bpMod = chainMod(bpMod, kMod1p3);
     // Analytic: 1.3x when no other active still has a move queued — the
     // user acts last (server: Magnezone Flash Cannon 127-150 last, 97-115
     // first).
-    if (attacker.ability == "analytic" && ctx.movesLast) bpMod = chainMod(bpMod, 5325);
+    if (attacker.ability == "analytic" && ctx.movesLast) bpMod = chainMod(bpMod, kMod1p3);
     // Supreme Overlord: 1 + 0.1 per fainted teammate, capped at 5 (server:
     // Kingambit Kowtow Cleave 67-81 / 88-105 / 102-120 at 0 / 3 / 5 fallen).
     if (attacker.ability == "supremeoverlord" && ctx.attackerFallen > 0) {
-        static const int kFallenMod[6] = {4096, 4506, 4915, 5325, 5734, 6144};
+        static const int kFallenMod[6] = {kUnit, kMod1p1, kMod1p2, kMod1p3, kMod1p4, kMod1p5};
         bpMod = chainMod(bpMod, kFallenMod[std::min(5, ctx.attackerFallen)]);
     }
     // Pinch abilities: 1.5x power on the matching type below 1/3 HP.
@@ -916,7 +934,7 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
                                      (attacker.ability == "torrent" && moveType == "Water") ||
                                      (attacker.ability == "overgrow" && moveType == "Grass") ||
                                      (attacker.ability == "swarm" && moveType == "Bug"))) {
-        bpMod = chainMod(bpMod, 6144);
+        bpMod = chainMod(bpMod, kMod1p5);
     }
     // Type-boosting items (plates, Silk Scarf, ...), Ogerpon's masks (every
     // move), Soul Dew (Latias/Latios Psychic + Dragon), the Origin-forme orbs.
@@ -936,7 +954,7 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
             ((heldItem(attacker) == "griseouscore" || heldItem(attacker) == "griseousorb") &&
              (moveType == "Ghost" || moveType == "Dragon"));
         if ((!boosted.empty() && boosted == moveType) || mask || soulDew || originOrb) {
-            bpMod = chainMod(bpMod, 4915);
+            bpMod = chainMod(bpMod, kMod1p2);
         }
     }
     // Terrain: 1.3x for grounded attackers' matching moves; Grassy halves
@@ -946,25 +964,25 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
         if (atkGrounded && ((ctx.terrain == "electricterrain" && moveType == "Electric") ||
                             (ctx.terrain == "psychicterrain" && moveType == "Psychic") ||
                             (ctx.terrain == "grassyterrain" && moveType == "Grass"))) {
-            bpMod = chainMod(bpMod, 5325);
+            bpMod = chainMod(bpMod, kMod1p3);
         }
         if (ctx.terrain == "grassyterrain" &&
             (move.name == "Earthquake" || move.name == "Bulldoze")) {
-            bpMod = chainMod(bpMod, 2048);
+            bpMod = chainMod(bpMod, kMod0p5);
         }
         if (ctx.terrain == "mistyterrain" && moveType == "Dragon" && isGroundedMon(defender)) {
-            bpMod = chainMod(bpMod, 2048);
+            bpMod = chainMod(bpMod, kMod0p5);
         }
         if (atkGrounded && ((move.name == "Psyblade" && ctx.terrain == "electricterrain") ||
                             (move.name == "Expanding Force" && ctx.terrain == "psychicterrain"))) {
-            bpMod = chainMod(bpMod, 6144);
+            bpMod = chainMod(bpMod, kMod1p5);
         }
     }
-    if (move.name == "Hydro Steam" && weather == "SunnyDay") bpMod = chainMod(bpMod, 6144);
+    if (move.name == "Hydro Steam" && weather == "SunnyDay") bpMod = chainMod(bpMod, kMod1p5);
     if ((move.name == "Collision Course" || move.name == "Electro Drift") && steps > 0) {
-        bpMod = chainMod(bpMod, 5461);
+        bpMod = chainMod(bpMod, kMod1p33);
     }
-    if (defender.ability == "dryskin" && moveType == "Fire") bpMod = chainMod(bpMod, 5120);
+    if (defender.ability == "dryskin" && moveType == "Fire") bpMod = chainMod(bpMod, kMod1p25);
     basePower = std::max(1, modify4096(basePower, bpMod));
     // Tera 60-BP floor (battle-actions.ts getDamage): applied AFTER the
     // BasePower chain to a tera-type move under 60, unless the move has
@@ -1006,27 +1024,27 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
 
     // ModifyDamage chain: screens (bypassed by crits and Infiltrator), then
     // the attacker's, then the defender's damage modifiers.
-    int dmgMod = 4096;
+    int dmgMod = kUnit;
     if (ctx.defenderSide && !crit && attacker.ability != "infiltrator") {
         const auto& sc = *ctx.defenderSide;
         if (sc.auroraVeil || (physical && sc.reflect) || (!physical && sc.lightScreen)) {
-            dmgMod = chainMod(dmgMod, 2048);
+            dmgMod = chainMod(dmgMod, kMod0p5);
         }
     }
-    if (heldItem(attacker) == "lifeorb") dmgMod = chainMod(dmgMod, 5324);
-    if (heldItem(attacker) == "expertbelt" && steps > 0) dmgMod = chainMod(dmgMod, 4915);
-    if (attacker.ability == "tintedlens" && steps < 0) dmgMod = chainMod(dmgMod, 8192);
-    if (attacker.ability == "sniper" && crit) dmgMod = chainMod(dmgMod, 6144);
-    if (defender.ability == "icescales" && !physical) dmgMod = chainMod(dmgMod, 2048);
+    if (heldItem(attacker) == "lifeorb") dmgMod = chainMod(dmgMod, kModLifeOrb);
+    if (heldItem(attacker) == "expertbelt" && steps > 0) dmgMod = chainMod(dmgMod, kMod1p2);
+    if (attacker.ability == "tintedlens" && steps < 0) dmgMod = chainMod(dmgMod, kMod2);
+    if (attacker.ability == "sniper" && crit) dmgMod = chainMod(dmgMod, kMod1p5);
+    if (defender.ability == "icescales" && !physical) dmgMod = chainMod(dmgMod, kMod0p5);
     if (defender.ability == "fluffy") {
-        if (move.makesContact) dmgMod = chainMod(dmgMod, 2048);
-        if (moveType == "Fire") dmgMod = chainMod(dmgMod, 8192);
+        if (move.makesContact) dmgMod = chainMod(dmgMod, kMod0p5);
+        if (moveType == "Fire") dmgMod = chainMod(dmgMod, kMod2);
     }
-    if (defender.ability == "punkrock" && move.isSound) dmgMod = chainMod(dmgMod, 2048);
+    if (defender.ability == "punkrock" && move.isSound) dmgMod = chainMod(dmgMod, kMod0p5);
     if ((defender.ability == "filter" || defender.ability == "solidrock" ||
          defender.ability == "prismarmor") &&
         steps > 0) {
-        dmgMod = chainMod(dmgMod, 3072);
+        dmgMod = chainMod(dmgMod, kMod0p75);
     }
     // Multiscale / Shadow Shield halve only the FIRST hit from full HP.
     const bool multiscale =
@@ -1074,8 +1092,8 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
         for (int i = 0; i > steps; --i) d = tr(d / 2.0);
         if (burned) d = tr(d / 2.0);
         int mod = dmgMod;
-        if (multiscale && firstHit) mod = chainMod(mod, 2048);
-        if (mod != 4096) d = modify4096(static_cast<int>(d), mod);
+        if (multiscale && firstHit) mod = chainMod(mod, kMod0p5);
+        if (mod != kUnit) d = modify4096(static_cast<int>(d), mod);
         return d > 0.0 ? d : 1.0;
     };
     const double hits = std::max(1.0, expectedHits);
@@ -1145,10 +1163,12 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     ++g_estimateCalls;
     // Status moves never reach the pipeline: skip the hash for the free path.
     if (move.category == data::MoveCategory::Status) return {};
+#ifdef BOT_BENCH
     // CALC_MEMO_OFF: benchmarking switch so before/after A/Bs run on one
     // binary (MCTS_ITER_LOG + CALC_PROFILE against the same scenario).
     static const bool memoOff = std::getenv("CALC_MEMO_OFF") != nullptr;
     if (memoOff) return computeDamage(attacker, defender, move, dex, ctx);
+#endif
     const uint64_t key = damageKey(attacker, defender, move, ctx);
     const auto it = g_damageMemo.find(key);
     if (it != g_damageMemo.end()) {

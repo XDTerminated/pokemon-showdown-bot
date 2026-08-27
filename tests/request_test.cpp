@@ -61,7 +61,7 @@ int main() {
         auto req = battle::Request::parse(withSide(active + "}]"));
         CHECK(req.has_value());
         CHECK(req->moves.size() == 2);
-        CHECK(req->moves[0].id == "thunderbolt" && req->moves[0].name == "Thunderbolt");
+        CHECK(req->moves[0].id == "thunderbolt");
         CHECK(req->moves[0].pp == 24 && !req->moves[0].disabled);
         CHECK(req->moves[1].pp == 0 && req->moves[1].disabled);
         CHECK(!req->trapped);

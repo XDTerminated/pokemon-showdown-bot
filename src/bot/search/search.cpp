@@ -140,7 +140,7 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
             }
         };
         if (active.mustRecharge) {
-            actions.push_back({Action::Move, "", 0, false});  // the turn is lost
+            actions.push_back(Action::noop());  // the turn is lost
         } else {
             std::vector<std::string> pool = active.moves;
             // Hard locks, strongest first (search_internal.h lockedClick —
@@ -537,7 +537,7 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
     if (ours.empty()) return result;
     dropUselessMoves(ours, s, true, dex, ctx);
     dropUselessMoves(theirs, s, false, dex, ctx);
-    if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
+    if (theirs.empty()) theirs.push_back(Action::noop());
 
     if (depth > 1) {
         pruneActions(ours, s, true, root ? 10 : 6, dex);
@@ -641,17 +641,11 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
 double searchValue(const SimState& s, const data::Dex& dex, int depth, const RootContext& ctx) {
     // Terminal: someone is out of mons. Deeper remaining depth = sooner = better
     // (or worse) — the search prefers faster wins and slower losses.
-    const auto alive = [](const SimSide& side) {
-        for (const auto& m : side.mons) {
-            if (!m.fainted()) return true;
-        }
-        return false;
-    };
     // Capped at +-2500 (not +-10000): simulated "wins" rest on predicted sets
     // and expected rolls, so saturation just destroys move discrimination
     // (a claimed forced win preceded 5 real losses last session).
-    if (!alive(s.us)) return -2500 - 25.0 * depth + evaluate(s, dex, ctx);
-    if (!alive(s.them) && s.them.hiddenCount == 0) {
+    if (!sideAlive(s.us)) return -2500 - 25.0 * depth + evaluate(s, dex, ctx);
+    if (themDefeated(s)) {
         return 2500 + 25.0 * depth + evaluate(s, dex, ctx);
     }
     return maximin(s, dex, depth, false, nullptr, ctx).value;

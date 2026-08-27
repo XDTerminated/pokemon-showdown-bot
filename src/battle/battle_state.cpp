@@ -21,21 +21,6 @@ std::string nicknameOf(const std::string& identArg) {
     return identArg.substr(nameStart);
 }
 
-std::string speciesFromDetails(const std::string& details) {
-    size_t comma = details.find(',');
-    return comma == std::string::npos ? details : details.substr(0, comma);
-}
-
-// "45/100 par" -> "par"; "100/100" and "0 fnt" -> "". The status token rides
-// on every condition the server sends, so each HP line is also a status read
-// (a missed |-status|/|-curestatus| self-heals on the next one).
-std::string statusFromCondition(const std::string& condition) {
-    size_t space = condition.find(' ');
-    if (space == std::string::npos) return "";
-    std::string tok = condition.substr(space + 1);
-    return tok == "fnt" ? "" : tok;
-}
-
 // The arg carrying "[of] p2a: X", or nullptr.
 const std::string* ofTag(const std::vector<std::string>& args) {
     for (const auto& a : args) {
@@ -240,9 +225,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             ourActiveAbility_.clear();
             if (args.size() > 1) {  // -transform snapshots these
                 ourActiveSpecies_ = speciesFromDetails(args[1]);
-                size_t pos = args[1].find(", L");
-                ourActiveLevel_ =
-                    pos == std::string::npos ? 100 : std::atoi(args[1].c_str() + pos + 3);
+                ourActiveLevel_ = levelFromDetails(args[1]);
             }
         }
     }
@@ -386,8 +369,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // forme — what an Impostor would copy from now on (LOW list).
         if ((msg.type == "replace" || msg.type == "detailschange") && args.size() > 1) {
             ourActiveSpecies_ = speciesFromDetails(args[1]);
-            size_t pos = args[1].find(", L");
-            ourActiveLevel_ = pos == std::string::npos ? 100 : std::atoi(args[1].c_str() + pos + 3);
+            ourActiveLevel_ = levelFromDetails(args[1]);
         }
         if (msg.type == "-damage" && args.size() > 1 && protocol::fromTag(args, 2) == nullptr) {
             ++ourTimesAttacked_[nicknameOf(args[0])];  // Rage Fist, our side
@@ -628,9 +610,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // |[silent]|[from] move: Trick (they tricked it away and got nothing).
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
             const std::string id = util::toId(args[1]);
-            mon->lastItem = id;
-            if (!mon->itemSwapped && mon->originalItem.empty()) mon->originalItem = id;
-            mon->item.clear();
+            mon->noteItemConsumed(id);
             if (id == "boosterenergy") mon->boosterPoppedThisStay = true;
             const std::string* from = protocol::fromTag(args, 2);
             if (from && (from->find("Trick") != std::string::npos ||
@@ -730,11 +710,7 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
     if (outgoing && (fromItem || fromAbility)) {
         const std::string named = util::toId(from->substr(from->find(':') + 1));
         if (fromItem) {
-            outgoing->lastItem = named;  // Eject Button/Pack are consumed
-            if (!outgoing->itemSwapped && outgoing->originalItem.empty()) {
-                outgoing->originalItem = named;
-            }
-            outgoing->item.clear();
+            outgoing->noteItemConsumed(named);  // Eject Button/Pack are consumed
         } else {
             outgoing->ability = named;
         }
@@ -788,10 +764,8 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
     // this (see handleReplace).
     if (ObservedPokemon* existing = findOpponent(args[0])) {
         preSwitchSnapshot_ = *existing;
-        preSwitchExisted_ = true;
     } else {
         preSwitchSnapshot_.reset();
-        preSwitchExisted_ = false;
     }
     ObservedPokemon* mon = upsertOpponent(args[0], args.size() > 1 ? args[1] : "");
     if (args.size() > 2) {
@@ -851,7 +825,7 @@ void BattleState::handleReplace(const std::vector<std::string>& args) {
     const ObservedPokemon evidence = opponents_[disguiseIdx];
     // Restore the disguise entry (pristine if this switch created it).
     ObservedPokemon base;
-    if (preSwitchExisted_ && preSwitchSnapshot_) {
+    if (preSwitchSnapshot_) {
         base = *preSwitchSnapshot_;
     } else {
         base.species = evidence.species;
@@ -922,7 +896,6 @@ void BattleState::handleReplace(const std::vector<std::string>& args) {
         real.moveUsesPressured[idx] += std::max(0, pressured);
     }
     preSwitchSnapshot_.reset();
-    preSwitchExisted_ = false;
 }
 
 void BattleState::harvestSourceTags(const protocol::Message& msg) {
@@ -942,11 +915,7 @@ void BattleState::harvestSourceTags(const protocol::Message& msg) {
                     bool consumed = false;
                     for (const auto& a : args) consumed = consumed || a == "[consumed]";
                     if (consumed) {
-                        mon->lastItem = id;
-                        if (!mon->itemSwapped && mon->originalItem.empty()) {
-                            mon->originalItem = id;
-                        }
-                        mon->item.clear();
+                        mon->noteItemConsumed(id);
                     } else {
                         noteItem(*mon, id);
                     }

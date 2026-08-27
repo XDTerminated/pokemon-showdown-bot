@@ -85,10 +85,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
             Combatant cand = ourCombatant(slot, state, false);
             applyStickyWebOnEntry(cand, state.ourConditions());  // it arrives at -1 Spe
             const Combatant oppC = opponentCombatant(*opp, state, predicted);
-            if (battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind, state.weather(),
-                                             state.terrain()) >
-                battle::calc::effectiveSpeed(oppC, state.opponentConditions().tailwind,
-                                             state.weather(), state.terrain())) {
+            if (outspeedsAtRoot(cand, oppC, state)) {
                 score += 30;
                 outspeeds = true;
             }
@@ -163,86 +160,45 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
                 if (!hold || c.survivalMargin > hold->survivalMargin) hold = &c;
             }
             turnsSinceSwitch_ = 0;
-            readout_.stage = Stage::SackHold;
-            readout_.reason = "hold vs unbreakable";
+            readout_.decide(Stage::SackHold);
             readout_.threatTypical = hold->thrTypical;
             readout_.threatMax = hold->thrMax;
             return "switch " + std::to_string(hold->index + 1);
         }
-        // Sack policy: the LOWEST-HP mon that still chips goes; a chipper must
-        // SURVIVE TO MOVE (outspeed or live the arrival hit) — a slow mon that
-        // dies before acting chips nothing; never a >=90%-HP mon while any
-        // alternative exists; never a mon 4x weak to their revealed STAB while
-        // an alternative exists; revenge killers are preserved for the free
-        // turn after the sack (unless forced).
-        const auto hp = [&](const Candidate& c) { return slotHpPercent(req.team[c.index]); };
-        const auto survivesToMove = [](const Candidate& c) {
-            return c.outspeeds || c.survivalMargin > 0;
-        };
-        const auto betterSack = [&](const Candidate& a, const Candidate& b) {
-            if (a.fourXWeak != b.fourXWeak) return !a.fourXWeak;  // never feed 4x-weak first
-            const bool aFresh = hp(a) >= 90, bFresh = hp(b) >= 90;
-            if (aFresh != bFresh) return !aFresh;  // never sack a healthy mon first
-            const bool aChips = a.chip > 0 && survivesToMove(a);
-            const bool bChips = b.chip > 0 && survivesToMove(b);
-            if (aChips != bChips) return aChips;  // prefer a sack that still chips
-            return hp(a) < hp(b);                 // lowest HP goes
-        };
-        // Never sack the ONLY mon whose best attack covers >=90% of the
-        // win-condition's HP: it is the answer, everything else is fodder.
-        const double oppHpNow = opp->hpPercent();
-        int answers = 0;
+        // Sack policy (sack.h): a chipper must SURVIVE TO MOVE — outspeed or
+        // live the arrival hit; a slow mon that dies before acting chips
+        // nothing. Sack memory: after ONE feed to this same enemy mon the next
+        // candidate must EARN the turn or the feeding stops (audit: 4
+        // consecutive sacks fed 4 mons to one Salazzle).
+        std::vector<SackCandidate> sc;
+        sc.reserve(cands.size());
         for (const auto& c : cands) {
-            if (c.chip >= 0.9 * oppHpNow) ++answers;
+            sc.push_back(SackCandidate{.index = c.index,
+                                       .hp = slotHpPercent(req.team[c.index]),
+                                       .chip = c.chip,
+                                       .revenge = c.revenge,
+                                       .outspeeds = c.outspeeds,
+                                       .fourXWeak = c.fourXWeak,
+                                       .survivesToMove = c.outspeeds || c.survivalMargin > 0});
         }
-        const auto isOnlyAnswer = [&](const Candidate& c) {
-            return answers == 1 && c.chip >= 0.9 * oppHpNow;
-        };
-        // Sack memory: after ONE feed to this same enemy mon, the next
-        // candidate must EARN the turn — chip >= 15% or outspeed-and-
-        // threaten — or the feeding stops (audit: 4 consecutive sacks fed
-        // 4 mons to one Salazzle).
         const std::string oppId = util::toId(opp->species);
         const auto sbIt = sacksAgainst_.find(oppId);
         const bool sackedBefore = sbIt != sacksAgainst_.end() && sbIt->second >= 1;
-        const auto earns = [](const Candidate& c) {
-            return c.chip >= 15.0 || (c.outspeeds && c.chip > 0);
-        };
+        const SackPick picked = pickSackCandidate(sc, opp->hpPercent(), sackedBefore);
         const Candidate* sack = nullptr;
         for (const auto& c : cands) {
-            if (c.revenge > 0) continue;                        // preserve: it can KO them later
-            if (cands.size() > 1 && isOnlyAnswer(c)) continue;  // preserve the answer
-            if (sackedBefore && !earns(c)) continue;
-            if (!sack || betterSack(c, *sack)) sack = &c;
+            if (c.index == picked.pick->index) sack = &c;
         }
-        if (!sack && !sackedBefore) {  // every candidate revenges: least valuable one goes
-            for (const auto& c : cands) {
-                if (cands.size() > 1 && isOnlyAnswer(c)) continue;
-                if (!sack || betterSack(c, *sack)) sack = &c;
-            }
-        }
-        if (!sack) {
+        turnsSinceSwitch_ = 0;
+        if (picked.revengeFallback) {
             // Sack cap reached and nobody earns the feed: the best revenge
             // candidate goes, even if doomed — it at least threatens a KO
             // instead of donating another free turn.
-            const Candidate* rev = nullptr;
-            for (const auto& c : cands) {
-                if (!rev || c.revenge > rev->revenge ||
-                    (c.revenge == rev->revenge && c.chip > rev->chip)) {
-                    rev = &c;
-                }
-            }
-            turnsSinceSwitch_ = 0;
-            readout_.stage = Stage::SackRevenge;
-            readout_.reason = "switch-revenge after sack cap";
-            readout_.threatTypical = rev->thrTypical;
-            readout_.threatMax = rev->thrMax;
-            return "switch " + std::to_string(rev->index + 1);
+            readout_.decide(Stage::SackRevenge);
+        } else {
+            ++sacksAgainst_[oppId];
+            readout_.decide(Stage::Sack);
         }
-        ++sacksAgainst_[oppId];
-        turnsSinceSwitch_ = 0;
-        readout_.stage = Stage::Sack;
-        readout_.reason = "switch-sack lowest-hp chipper vs sweeper";
         readout_.threatTypical = sack->thrTypical;
         readout_.threatMax = sack->thrMax;
         return "switch " + std::to_string(sack->index + 1);

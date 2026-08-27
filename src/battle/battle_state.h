@@ -82,6 +82,15 @@ struct ObservedPokemon {
     // about the swapped-in item and must not be read as the generated one.
     bool itemSwapped = false;
     std::string lastItem;  // item id that was consumed/knocked off
+
+    // The item `id` left this mon (eaten, knocked off, popped): the ONE
+    // mutation |-enditem|, an Eject Button/Pack switch and a "[consumed]"
+    // reveal all perform. A tricked-in item never becomes set evidence.
+    void noteItemConsumed(const std::string& id) {
+        lastItem = id;
+        if (!itemSwapped && originalItem.empty()) originalItem = id;
+        item.clear();
+    }
     std::string status;    // "par", "brn", ... "" if healthy
     std::string teraType;  // set once it terastallizes
     bool active = false;
@@ -126,10 +135,7 @@ struct ObservedPokemon {
     // 0..100, parsed from condition ("62/100 par" -> 62).
     int hpPercent() const;
 
-    int level() const {  // from details "Great Tusk, L77"
-        size_t pos = details.find(", L");
-        return pos == std::string::npos ? 100 : std::atoi(details.c_str() + pos + 3);
-    }
+    int level() const { return levelFromDetails(details); }
 };
 
 // Stat stages, -6..+6.
@@ -373,7 +379,6 @@ private:
     // to be a disguised Zoroark (|replace|), the entry is put back to exactly
     // this and everything recorded since moves to the real mon.
     std::optional<ObservedPokemon> preSwitchSnapshot_;
-    bool preSwitchExisted_ = false;
     // Their next |switch| is rule-forced, not a read: an Eject Button / Eject
     // Pack popped (|-enditem| precedes the switch) or Emergency Exit / Wimp
     // Out fired. Cleared by |turn| and by any |move| of theirs.

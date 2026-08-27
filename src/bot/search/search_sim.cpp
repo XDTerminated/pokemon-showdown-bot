@@ -397,18 +397,11 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // never reach here asleep — runTurn skips those clicks.)
     double actChance = 1.0;
     bool wakesOnAct = false;
-    if (attacker.c.status == "slp") {
-        actChance = attacker.c.ability == "earlybird" ? 0.65 : 0.45;
-        wakesOnAct = true;
-    } else if (attacker.c.status == "frz") {
-        if (move->defrost) {
-            attacker.c.status.clear();  // Flame Wheel / Scald class: the user thaws first
-        } else {
-            actChance = 0.20;
-            wakesOnAct = true;
-        }
-    } else if (attacker.c.status == "par") {
-        actChance = 0.75;
+    if (attacker.c.status == "frz" && move->defrost) {
+        attacker.c.status.clear();  // Flame Wheel / Scald class: the user thaws first
+    } else {
+        actChance = actChanceOf(attacker);
+        wakesOnAct = attacker.c.status == "slp" || attacker.c.status == "frz";
     }
     if (o.forceAct) {
         if (wakesOnAct) attacker.c.status.clear();
@@ -1876,15 +1869,7 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
             protectorSkips[i] = true;
             continue;
         }
-        double act = 1.0;
-        if (mon.sleepTurns > 0)
-            act = 0.0;
-        else if (mon.c.status == "slp")
-            act = mon.c.ability == "earlybird" ? 0.65 : 0.45;
-        else if (mon.c.status == "frz")
-            act = 0.20;
-        else if (mon.c.status == "par")
-            act = 0.75;
+        double act = mon.sleepTurns > 0 ? 0.0 : actChanceOf(mon);
         if (mon.flinched || mon.mustRecharge) act = 0.0;
         if (forced) {
             const ForcedClick* other = usSide ? theirsF : oursF;

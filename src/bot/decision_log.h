@@ -39,7 +39,7 @@ public:
     void logResult(const std::string& battleId, const std::string& result);
 
 private:
-    void write(const std::string& line, bool flush);
+    void write(const std::string& line);  // appends + flushes (never a torn line)
 
     std::mutex mutex_;
     std::string path_;

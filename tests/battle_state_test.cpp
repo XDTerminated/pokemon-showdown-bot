@@ -1066,8 +1066,8 @@ int main() {
         slot.item = "lightclay";
         slot.moves = {"lightscreen", "seismictoss"};
         req.team.push_back(slot);
-        req.moves.push_back({"lightscreen", "Light Screen", 0, false});
-        req.moves.push_back({"seismictoss", "Seismic Toss", 12, false});
+        req.moves.push_back({"lightscreen", 0, false});
+        req.moves.push_back({"seismictoss", 12, false});
         st.setRequest(req);
         CHECK(st.latestRequest() != nullptr && st.latestRequest()->team.size() == 1);
         CHECK(st.ourKnownPp("p1: Us", "lightscreen") == 0);

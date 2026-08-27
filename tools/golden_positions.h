@@ -134,7 +134,7 @@ inline void buildAgentPosition(Gen& g, const data::Dex& dex, int k, battle::Requ
         if (i == 0) {
             frame += "|switch|p1a: " + p.sp->name + "|" + p.sp->name + ", L" +
                      std::to_string(p.set->level) + "|100/100\n";
-            for (const auto& mid : p.moves) req.moves.push_back({mid, mid, 16, false});
+            for (const auto& mid : p.moves) req.moves.push_back({mid, 16, false});
             if (g.coin(0.4) && !p.sp->types.empty()) req.teraType = p.sp->types[0];
         }
     }

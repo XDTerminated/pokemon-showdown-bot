@@ -275,11 +275,6 @@ private:
     // hidden count, hazard scores — with search value v.
     double contextPWin(const battle::Request& req, const battle::BattleState& state,
                        double v) const;
-    // The logistic calibration, kept for counterfactual DELTAS (sack/churn
-    // gates compare P(v) vs P(v - pen); the value-head net barely responds
-    // to a pure v-shift, which silently disarmed those gates).
-    double contextPWinLogistic(const battle::Request& req, const battle::BattleState& state,
-                               double v) const;
     // Census-implied P(win) cost of the opponent's active sweeping:
     // P(v) - P(v - sweepPenalty) at the current context. > 0.08 replaces the
     // old raw sweepPenalty > 80 trigger for the sack/withdraw branches.

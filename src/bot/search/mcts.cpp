@@ -117,8 +117,8 @@ void initNode(Node& node, const SimState& s, const data::Dex& dex, const RootCon
         search::legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
     search::filterUselessMoves(node.us.actions, s, true, dex, ctx);
     search::filterUselessMoves(node.them.actions, s, false, dex, ctx);
-    if (node.us.actions.empty()) node.us.actions.push_back({Action::Move, "", 0, false});
-    if (node.them.actions.empty()) node.them.actions.push_back({Action::Move, "", 0, false});
+    if (node.us.actions.empty()) node.us.actions.push_back(Action::noop());
+    if (node.them.actions.empty()) node.them.actions.push_back(Action::noop());
     node.us.visits.assign(node.us.actions.size(), 0);
     node.us.total.assign(node.us.actions.size(), 0);
     node.them.visits.assign(node.them.actions.size(), 0);
@@ -134,7 +134,7 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, const RootCo
     // Terminal or depth cap. Their side is tested FIRST so a simultaneous
     // last-mon double KO (Explosion / recoil / Life Orb trades) scores the
     // 0.5 tie the server gives it, not a loss (audit S20).
-    if (!sideAlive(s.them) && s.them.hiddenCount == 0) return sideAlive(s.us) ? 1.0 : 0.5;
+    if (themDefeated(s)) return sideAlive(s.us) ? 1.0 : 0.5;
     if (!sideAlive(s.us)) return 0.0;
     if (depthLeft <= 0) return leafValue(s, dex, ctx, rootEval);
 
@@ -152,8 +152,7 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, const RootCo
     auto child = node.children.find(key);
     if (child == node.children.end()) {
         // Expand: evaluate this sampled outcome as the leaf.
-        value = (!sideAlive(next.them) && next.them.hiddenCount == 0)
-                    ? (sideAlive(next.us) ? 1.0 : 0.5)
+        value = themDefeated(next)    ? (sideAlive(next.us) ? 1.0 : 0.5)
                 : !sideAlive(next.us) ? 0.0
                                       : leafValue(next, dex, ctx, rootEval);
         child = node.children.emplace(key, Child{}).first;
@@ -231,8 +230,10 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
     // Fresh damage memo per search (the memo is also size-capped; this just
     // keeps the CALC_PROFILE hit rate a clean per-search number).
     battle::calc::clearDamageMemo();
+#ifdef BOT_BENCH
     const uint64_t calcCalls0 = battle::calc::estimateDamageCalls();
     const uint64_t calcHits0 = battle::calc::estimateDamageMemoHits();
+#endif
     Node rootNode;
     initNode(rootNode, root, dex, ctx);
     const double rootEval = search::evaluate(root, dex, ctx);
@@ -255,7 +256,8 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
         if (iterations >= 2000000) break;
     }
     if (iterationsOut) *iterationsOut = iterations;
-    // Throughput instrumentation (benchmarks only; off in normal runs).
+#ifdef BOT_BENCH
+    // Throughput instrumentation (-DBOT_BENCH=ON builds only).
     if (std::getenv("MCTS_ITER_LOG")) {
         std::fprintf(stderr, "[mcts] iterations=%d budget=%dms\n", iterations, timeBudgetMs);
     }
@@ -272,6 +274,7 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
                      static_cast<unsigned long long>(hits),
                      calls > 0 ? static_cast<double>(hits) / calls : 0.0);
     }
+#endif
 
     // Root payoff matrix from the joint table (every child of a joint pair,
     // whatever actives it led to). A pair the tree never sampled falls back

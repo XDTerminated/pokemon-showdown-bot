@@ -30,9 +30,11 @@ import os
 import re
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "tools", "audit"))
+from fetch import fetch_bytes  # noqa: E402
 
 REPLAY_BASE = "https://replay.pokemonshowdown.com"
 LADDER_URL = "https://pokemonshowdown.com/ladder/{fmt}.json"
@@ -58,33 +60,13 @@ def _throttle() -> None:
 
 
 def fetch_json(url: str, retries: int = 5):
-    """GET url, parse JSON. Returns None on 404. Retries w/ backoff on 429/5xx."""
-    backoff = 2.0
-    for attempt in range(retries):
-        _throttle()
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        try:
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                return json.loads(resp.read().decode("utf-8", "replace"))
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                return None
-            if e.code in (429, 500, 502, 503, 504) and attempt < retries - 1:
-                print(f"  HTTP {e.code} on {url}, backing off {backoff:.0f}s",
-                      flush=True)
-                time.sleep(backoff)
-                backoff *= 2
-                continue
-            raise
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
-            if attempt < retries - 1:
-                print(f"  {type(e).__name__} on {url}, backing off {backoff:.0f}s",
-                      flush=True)
-                time.sleep(backoff)
-                backoff *= 2
-                continue
-            raise
-    return None
+    """GET url, parse JSON. Returns None on 404. Retries w/ backoff on 429/5xx
+    (tools/audit/fetch.py is the one fetcher; the throttle is this script's)."""
+    decode = lambda b: json.loads(b.decode("utf-8", "replace"))  # noqa: E731
+    body = fetch_bytes(url, retries=retries, timeout=45, user_agent=USER_AGENT,
+                       validate=decode, throttle=_throttle,
+                       log=lambda m: print("  " + m, flush=True))
+    return None if body is None else decode(body)
 
 
 # ----------------------------------------------------------------------------

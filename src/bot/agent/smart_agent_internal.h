@@ -12,6 +12,7 @@
 #include "battle/battle_state.h"
 #include "battle/calc.h"
 #include "battle/request.h"
+#include "bot/agent/sack.h"
 #include "bot/search/search_internal.h"
 #include "data/dex.h"
 
@@ -23,6 +24,17 @@ using battle::calc::DamageEstimate;
 // One definition of the list helpers, shared with the search TUs.
 using search::contains;
 using search::hasType;
+
+// Does `ours` move before `theirs` at the root (each side's Tailwind, the
+// field's weather / terrain)? Ties are NOT outspeeding. Callers apply
+// Sticky Web to a bench arrival before asking.
+inline bool outspeedsAtRoot(const Combatant& ours, const Combatant& theirs,
+                            const battle::BattleState& state) {
+    return battle::calc::effectiveSpeed(ours, state.ourConditions().tailwind, state.weather(),
+                                        state.terrain()) >
+           battle::calc::effectiveSpeed(theirs, state.opponentConditions().tailwind,
+                                        state.weather(), state.terrain());
+}
 
 inline int countRemaining(const std::vector<battle::TeamSlot>& team) {
     int alive = 0;
