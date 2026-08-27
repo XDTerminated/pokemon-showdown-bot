@@ -1,6 +1,7 @@
 // Agent-level regressions: the die-on-arrival switch veto ranking, the
 // guaranteed-KO immune-switch-in guard, and predictSet's guaranteed moves.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -26,23 +27,10 @@
 #include "fixtures.h"
 #include "protocol/message.h"
 
-static battle::TeamSlot makeSlot(const data::Dex& dex, const std::string& species, int level,
-                                 std::vector<std::string> moves, int hpPercent, bool active) {
-    battle::TeamSlot slot;
-    slot.ident = "p1: " + species;
-    slot.details = species + ", L" + std::to_string(level);
-    battle::calc::Stats stats;
-    if (const data::Species* s = dex.species(species)) {
-        stats = battle::calc::estimateRandbatsStats(s->baseStats, level);
-    }
-    slot.stats = {stats.atk, stats.def, stats.spa, stats.spd, stats.spe};
-    const int maxHp = stats.hp > 0 ? stats.hp : 100;
-    slot.condition = hpPercent <= 0
-                         ? "0 fnt"
-                         : std::to_string(maxHp * hpPercent / 100) + "/" + std::to_string(maxHp);
-    slot.active = active;
-    slot.moves = std::move(moves);
-    return slot;
+using fixtures::makeSlot;
+// Per-process temp-file suffix: concurrent ctest runs must not share a log.
+static std::string uniqueSuffix() {
+    return std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
 }
 
 using fixtures::makeSimMon;
@@ -1214,7 +1202,8 @@ int main(int argc, char** argv) {
     // with the position snapshot, one result line per battle. ---
     {
         namespace fs = std::filesystem;
-        const fs::path logPath = fs::temp_directory_path() / "showdown-decision-log-test.jsonl";
+        const fs::path logPath =
+            fs::temp_directory_path() / ("showdown-decision-log-test-" + uniqueSuffix() + ".jsonl");
         std::error_code ec;
         fs::remove(logPath, ec);
         {
@@ -2549,7 +2538,7 @@ int main(int argc, char** argv) {
 
         // Decision log schema 2: a shortcut row logs v/d as null and its
         // stage id; a search row carries the candidate table.
-        const std::string path = "agent-test-decisions.jsonl";
+        const std::string path = "agent-test-decisions-" + uniqueSuffix() + ".jsonl";
         std::remove(path.c_str());
         {
             bot::DecisionLog log(path);

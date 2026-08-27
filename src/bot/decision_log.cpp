@@ -4,6 +4,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "bot/eval/win_prob.h"
+
 namespace bot {
 
 namespace {
@@ -119,6 +121,10 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
     j["hidden"] = hidden;
     j["hazards"] = {{"our", hazardsJson(state.ourConditions())},
                     {"opp", hazardsJson(state.opponentConditions())}};
+    // The calibration feature (win_prob.h hazardScore), emitted here so the
+    // Python side never re-derives it.
+    j["hazOur"] = hazardScore(state.ourConditions());
+    j["hazOpp"] = hazardScore(state.opponentConditions());
     j["weather"] = state.weather();
     j["terrain"] = state.terrain();
     j["choice"] = choice;

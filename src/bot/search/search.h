@@ -396,14 +396,16 @@ struct Action {
 // poke-engine weights from the strategy research (docs/strategy.md). `ctx`
 // carries the root's union threat flags (production passes the sampled
 // world's; kNoRoot = nothing known beyond the concrete sets).
-double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx = kNoRoot);
+[[nodiscard]] double evaluate(const SimState& s, const data::Dex& dex,
+                              const RootContext& ctx = kNoRoot);
 
 // Sweep census of THEIR active vs OUR side (the same fee evaluate() charges).
 // > EvalScale::kFragileCensus marks a fragile position: the root
 // randomization bands (maximin ±8, MCTS visit band / mix) collapse to
 // best-only there — variance in fragile positions handed setup sweepers
 // free turns.
-double activeSweepCensus(const SimState& s, const data::Dex& dex, const RootContext& ctx = kNoRoot);
+[[nodiscard]] double activeSweepCensus(const SimState& s, const data::Dex& dex,
+                                       const RootContext& ctx = kNoRoot);
 
 // Simultaneous-turn resolution: switches first, then moves by priority/speed.
 // Faints trigger a greedy replacement. With rng == nullptr, chance events are
@@ -414,8 +416,8 @@ double activeSweepCensus(const SimState& s, const data::Dex& dex, const RootCont
 // visits prices risk correctly. EV mode read an 80%-accurate lethal hit as a
 // guaranteed sub-lethal one (~46% "expected") — the bot burn-stalled a last-mon
 // endgame it was 80% to lose on the spot instead of racing.
-SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
-                      const data::Dex& dex, std::mt19937* rng = nullptr);
+[[nodiscard]] SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
+                                    const data::Dex& dex, std::mt19937* rng = nullptr);
 
 // One click's PRE-DECIDED dice, for the stochastic 1v1 endgame solver: the
 // solver enumerates act-chance, accuracy and KO-straddle branches itself with
@@ -437,9 +439,10 @@ struct ForcedClick {
 // EV-smeared; Protect success IS enumerated via ForcedClick::blocked.
 // themFirstOnTie flips the deterministic speed-tie order so the solver can
 // branch the tie itself.
-SimState simulateTurnForced(const SimState& s, const Action& ours, const Action& theirs,
-                            const ForcedClick& oursF, const ForcedClick& theirsF,
-                            const data::Dex& dex, bool themFirstOnTie = false);
+[[nodiscard]] SimState simulateTurnForced(const SimState& s, const Action& ours,
+                                          const Action& theirs, const ForcedClick& oursF,
+                                          const ForcedClick& theirsF, const data::Dex& dex,
+                                          bool themFirstOnTie = false);
 
 // The part of a turn that resolves BEFORE any move does: both sides' switches
 // (entry hazards, ability/item entry effects, the volatile/boost reset) and
@@ -448,8 +451,8 @@ SimState simulateTurnForced(const SimState& s, const Action& ours, const Action&
 // state the move will actually resolve INTO — a hit read at the target's
 // pre-turn 100% HP can straddle the KO boundary at its real post-hazard 75%,
 // and a tera retypes the target before the damage is dealt.
-SimState applyTurnPrelude(const SimState& s, const Action& ours, const Action& theirs,
-                          const data::Dex& dex);
+[[nodiscard]] SimState applyTurnPrelude(const SimState& s, const Action& ours, const Action& theirs,
+                                        const data::Dex& dex);
 
 // Depth-limited maximin: our action maximizing the worst case over their
 // actions, recursing `depth` simulated turns. Prunes to the top candidate
@@ -466,16 +469,18 @@ struct SearchResult {
 };
 // `rng` draws the root's anti-exploitation band pick; nullptr = a thread-local
 // generator seeded from random_device (unseeded live play).
-SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth,
-                        std::mt19937* rng = nullptr, const RootContext& ctx = kNoRoot);
+[[nodiscard]] SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth,
+                                      std::mt19937* rng = nullptr,
+                                      const RootContext& ctx = kNoRoot);
 
 // Shared with the MCTS engine and the endgame solvers. `switchVeto` (OUR
 // side only: &ctx.usSwitchVeto) drops the vetoed bench rows; `trapper` is
 // the OTHER side's active, whose trapping ability (Shadow Tag / Arena Trap
 // / Magnet Pull) removes every switch row (search_internal.h isTrappedBy).
-std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex,
-                                    const std::vector<bool>* switchVeto = nullptr,
-                                    const SimMon* trapper = nullptr);
+[[nodiscard]] std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch,
+                                                  const data::Dex& dex,
+                                                  const std::vector<bool>* switchVeto = nullptr,
+                                                  const SimMon* trapper = nullptr);
 void filterUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours,
                         const data::Dex& dex, const RootContext& ctx = kNoRoot);
 

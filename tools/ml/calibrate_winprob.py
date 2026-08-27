@@ -29,7 +29,8 @@ RIDGE = 1e-4
 # ---------------------------------------------------------------- load data
 
 def hazard_score(h):
-    # 2*StealthRock + spikes layers + toxic-spikes layers + web
+    # Fallback for rows logged before the C++ side emitted hazOur/hazOpp
+    # (bot::hazardScore): 2*StealthRock + spikes + toxic-spikes + web.
     h = h or {}
     return (2.0 * bool(h.get("sr")) + (h.get("spikes") or 0)
             + (h.get("tspikes") or 0) + bool(h.get("web")))
@@ -92,8 +93,8 @@ def load(path):
             "ourHp": (j["our"] or {}).get("hp", 0.0),
             "oppHp": (j["opp"] or {}).get("hp", 100.0),
             "hidden": j["hidden"],
-            "hazOur": hazard_score(haz.get("our")),
-            "hazOpp": hazard_score(haz.get("opp")),
+            "hazOur": j.get("hazOur", hazard_score(haz.get("our"))),
+            "hazOpp": j.get("hazOpp", hazard_score(haz.get("opp"))),
             "teraProposed": j.get("teraProposed"),
             "teraClause": j.get("teraClause"),
             "threatTypical": j.get("threatTypical", -1.0),

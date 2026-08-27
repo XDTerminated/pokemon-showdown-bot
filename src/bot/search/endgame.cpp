@@ -49,6 +49,17 @@ struct Hasher {
 // a 1.0. depthLeft is part of the key because depth-capped leaf values differ
 // by remaining horizon, and so is chanceFree: the same position reached
 // through a coin flip may not claim an exact terminal.
+// Field-count tripwire: hashSide below enumerates the
+// fields by hand, so a field added to Combatant / SimMon / SimSide /
+// SideConditions must be added here too. The sizes are this toolchain's
+// (msys2 ucrt64 g++, libstdc++, x64); update them WITH the hash.
+#if defined(__GLIBCXX__) && defined(_WIN64)
+static_assert(sizeof(battle::calc::Combatant) == 280, "Combatant changed: update hashSide");
+static_assert(sizeof(SimMon) == 832, "SimMon changed: update hashSide");
+static_assert(sizeof(SimSide) == 112, "SimSide changed: update hashSide");
+static_assert(sizeof(battle::SideConditions) == 44, "SideConditions changed: update hashSide");
+#endif
+
 void hashSide(Hasher& k, const SimSide& side) {
     k.num(static_cast<int64_t>(side.active));
     k.num((side.teraAvailable << 4) | (side.teraUsed << 3) | (side.healingWishPending << 2));
