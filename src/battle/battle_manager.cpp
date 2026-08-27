@@ -37,7 +37,6 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg, con
       searchDepth_(cfg.search_depth),
       searchTimeMs_(cfg.search_time_ms),
       sampleWorlds_(cfg.sample_worlds),
-      leafNet_(cfg.leaf_net),
       effectiveAgent_(dex) {
     // Choice worker pool: one worker per concurrent battle so no room ever
     // waits behind another room's search (a queued decision would otherwise
@@ -93,9 +92,9 @@ std::shared_ptr<bot::SmartAgent> BattleManager::agentFor(const std::string& room
     auto it = smartAgents_.find(room);
     if (it == smartAgents_.end()) {
         it = smartAgents_
-                 .emplace(room, std::make_shared<bot::SmartAgent>(
-                                    dex_, searchDepth_, agentName_ == "mcts", searchTimeMs_,
-                                    sampleWorlds_, leafNet_))
+                 .emplace(room, std::make_shared<bot::SmartAgent>(dex_, searchDepth_,
+                                                                  agentName_ == "mcts",
+                                                                  searchTimeMs_, sampleWorlds_))
                  .first;
     }
     return it->second;

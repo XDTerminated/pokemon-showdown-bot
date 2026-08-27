@@ -6,7 +6,6 @@
 #include <cstdio>
 #include <string>
 
-#include "bot/eval/win_prob_net.h"
 #include "bot/search/endgame.h"
 #include "check.h"
 #include "data/dex.h"
@@ -2496,17 +2495,6 @@ int main(int argc, char** argv) {
         s.them.mons.push_back(a);
         const EndgameResult tie = endgameSolve1v1(s, dex, 6);
         CHECK(tie.solved && std::abs(tie.bestValue - 0.5) < 0.05);
-    }
-
-    // --- Value-head parity: the exported net reproduces sklearn's outputs on
-    // its embedded reference vectors (guards transpose/scaler export bugs). ---
-    {
-        for (int i = 0; i < 5; ++i) {
-            const double got =
-                bot::vh::winProbabilityNet(&bot::vh::kTestInputs[i * bot::vh::kFeatures]);
-            CHECK(std::abs(got - bot::vh::kTestOutputs[i]) < 1e-6);
-            CHECK(got > 0.0 && got < 1.0);
-        }
     }
 
     // ===== Step 1 simulator group (docs/master-plan-2026-08-26.md) =====

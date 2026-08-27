@@ -5,7 +5,6 @@
 #include <map>
 
 #include "bot/agent/smart_agent_internal.h"
-#include "bot/eval/leaf_eval.h"
 #include "bot/eval/policy_prior.h"
 #include "bot/eval/win_prob.h"
 #include "bot/search/endgame.h"
@@ -20,14 +19,13 @@
 namespace bot {
 
 SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts, int searchTimeMs,
-                       int sampleWorlds, bool leafNet)
+                       int sampleWorlds)
     : dex_(dex),
       rng_(std::random_device{}()),
       searchDepth_(searchDepth),
       useMcts_(useMcts),
       searchTimeMs_(searchTimeMs),
-      sampleWorlds_(std::max(1, sampleWorlds)),
-      leafNet_(leafNet) {}
+      sampleWorlds_(std::max(1, sampleWorlds)) {}
 
 Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::BattleState& state,
                                    bool active) const {
@@ -166,13 +164,8 @@ double SmartAgent::contextPWinLogistic(const battle::Request& req, const battle:
 
 double SmartAgent::contextPWin(const battle::Request& req, const battle::BattleState& state,
                                double v) const {
-    // Value-head v1 REVERTED (2026-08-04): its headline win over the logistic
-    // (AUC 0.741 vs 0.624) was an artifact — pre-S21 rows never logged pwin,
-    // so the baseline feature defaulted to 0.5 on ~15k of 26.6k rows. With
-    // pwin_old recomputed from the fitted formula, the logistic scores 0.774
-    // (old era) / 0.796 (session 25) and the net never beats it. The net
-    // (win_prob_net.h) stays out of the decision path until a candidate beats
-    // the RECOMPUTED baseline on grouped held-out data.
+    // The logistic calibration is the one live P(win) model (a value-head net
+    // was tried and reverted 2026-08-04; branch archive/leaf-lane keeps it).
     return contextPWinLogistic(req, state, v);
 }
 
@@ -1218,12 +1211,6 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // Illusion bookkeeping) must not go negative and silently disable the
     // hiddenCount == 0 solver gates.
     sim.them.hiddenCount = std::max(0, static_cast<int>(6 - state.opponentTeam().size()));
-    // Frozen root-information features for the leaf net: sampled worlds
-    // materialize hidden mons (hiddenCount drops to 0 there), but the net was
-    // trained on root-observed rows where `hidden` measured what we did NOT
-    // know. leafNet itself gates the net at MCTS leaves (config leaf_net).
-    sim.rootHidden = sim.them.hiddenCount;
-    sim.leafNet = leafNet_;
 
     // Live opponent profile: their logged decisions -> tendency rates the
     // policy prior reweights toward (how THIS opponent actually plays, not
@@ -1486,10 +1473,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // avg below is sigmoid-of-(leaf - THAT root), so mapping it back
             // through a rootEval from a DIFFERENT evaluator mis-centers every
             // downstream eval-unit consumer (pwin, tera gates, anti-churn) by
-            // the two evaluators' disagreement — the fix10 scale-mixing, one
-            // call site over from where the leafEval helper guards it.
-            rootEvalSum +=
-                world.leafNet ? leafeval::leafNetValue(world, dex_) : search::evaluate(world, dex_);
+            // the two evaluators' disagreement — the fix10 scale-mixing.
+            rootEvalSum += search::evaluate(world, dex_);
             for (const auto& e : mcts::runSearch(world, dex_, budget)) {
                 const std::string key = e.action.kind == search::Action::Switch
                                             ? "s" + std::to_string(e.action.switchTo)

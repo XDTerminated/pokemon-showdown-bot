@@ -18,8 +18,6 @@
 #include "battle/request.h"
 #include "bot/agent/smart_agent.h"
 #include "bot/decision_log.h"
-#include "bot/eval/leaf_eval.h"
-#include "bot/eval/leaf_net.h"
 #include "bot/eval/win_prob.h"
 #include "bot/search/search.h"
 #include "check.h"
@@ -708,45 +706,6 @@ int main(int argc, char** argv) {
         pr.moveUsesPressured = {0, bp->maxPp() / 2 - 1};
         p = battle::predictSet(pr, dex);
         CHECK(has(p, "bodypress"));
-    }
-
-    // --- Leaf net: exported forward pass reproduces the training pipeline's
-    // reference vectors bit-for-bit (weight export / matrix-order parity), and
-    // the leafNet flag actually changes what a leaf is worth. ---
-    {
-        for (int k = 0; k < 5; ++k) {
-            const double got =
-                bot::leafnet::forward(&bot::leafnet::kTestIn[k * bot::leafnet::kFeatures]);
-            CHECK(std::abs(got - bot::leafnet::kTestOut[k]) < 1e-9);
-        }
-
-        bot::search::SimState s;
-        auto mk = [&](const char* sp) {
-            bot::search::SimMon m;
-            const data::Species* d = dex.species(sp);
-            m.c.species = sp;
-            m.c.level = 80;
-            if (d) {
-                m.c.types = d->types;
-                m.c.stats = battle::calc::estimateRandbatsStats(d->baseStats, 80);
-            }
-            return m;
-        };
-        s.us.mons.push_back(mk("Garchomp"));
-        s.them.mons.push_back(mk("Heatran"));
-        s.turn = 8;
-        s.rootHidden = 3;
-        double f[bot::leafnet::kFeatures];
-        bot::leafeval::buildFeatures(s, dex, f);
-        CHECK(std::abs(f[13] - 3.0 / 6.0) < 1e-12);   // rootHidden rides through
-        CHECK(std::abs(f[16] - 8.0 / 40.0) < 1e-12);  // turn
-        CHECK(std::abs(f[19] - 4.0 / 4.0) < 1e-12);   // Ground into Heatran: 4x
-        // The net's leaf value is a real correction, not a passthrough of the
-        // eval feature (they may agree in sign but must not be identical).
-        const double ev = bot::search::evaluate(s, dex);
-        const double nv = bot::leafeval::leafNetValue(s, dex);
-        CHECK(std::abs(nv - ev) > 1e-6);
-        CHECK(std::abs(nv) <= 600.0);
     }
 
     // --- Finish rule for MOVES: opponent under 15% and a damaging move's

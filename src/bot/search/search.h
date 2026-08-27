@@ -271,14 +271,6 @@ struct SimState {
     // reweight: P(they switch) varies 7x across this streak (S33, 8052
     // opponent decisions) and no net feature captures it.
     int themStayStreak = 0;
-    // Their unrevealed-mon count AS OBSERVED AT THE ROOT, frozen: sampled
-    // worlds materialize hidden mons (them.hiddenCount becomes 0), but the
-    // leaf net was trained on root-observed rows where `hidden` measured
-    // information, not phantoms. Copied unchanged through simulation.
-    int rootHidden = 0;
-    // Use the distilled leaf net (bot/leaf_eval.h) instead of raw evaluate()
-    // for MCTS leaf values. Set from config at the root; copied through.
-    bool leafNet = false;
     // Their live profile: set at the root when enough decisions are logged,
     // copied unchanged through sampling/simulation.
     OpponentProfile themProfile;

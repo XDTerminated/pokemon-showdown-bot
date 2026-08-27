@@ -70,15 +70,15 @@ src/bot/search/ search.cpp             evaluation, action gen/filter, maximin
 src/bot/eval/   policy_prior   imitation-net prior over THEIR actions
                 policy_net.h   exported 47-feature MLP (im2 pipeline)
                 win_prob       logistic v->P(win) calibration (AUC .77)
-                leaf_eval/.._net  distilled leaf net — config-gated OFF (closed)
+                (the closed leaf-net lane was removed from the tree in
+                Step 2; branch archive/leaf-lane 5083d61 keeps it)
 src/bot/        decision_log   decisions.jsonl writer
 src/data/       dex loader for data/*.json (pokedex, moves, randbats, ...)
 src/util/       config (json), id normalization
 tools/          replay_extract + sim_fidelity + policy_featurize (C++, built
                 by CMake); audit/ (session.py library, audit.py + paired.py
                 CLIs); ml/ (train_policy.py + export_policy_net.py for the
-                policy net; distill_leaf.py + export_leaf_net.py for the
-                closed leaf lane) — see tools/README.md
+                policy net) — see tools/README.md
 ab/             run-ab.ps1 local A/B harness + vendored Showdown server + bin/
 ml/             replay corpus (5000 games), imitation rows
 tests/          the 9 suites (+ check.h / fixtures.h shared plumbing)
@@ -192,7 +192,7 @@ Order matters; earlier stages preempt later ones.
 ## Validation methodology (hard-won; do not regress)
 
 - **Local pool** (`ab/run-ab.ps1 -BinaryA .. -BinaryB .. -Games 60
-  -Concurrent 3 [-LeafNetB 1]`): fast gate. Standard gauntlet = 2 legs vs
+  -Concurrent 3`): fast gate. Standard gauntlet = 2 legs vs
   recent champions; losing a leg blocks ladder. 60 games resolve ~±12%; a
   feature touching a small game-fraction will read even — add a **conditional
   analysis** (e.g. record in games reaching 1v1, entry-pwin calibration)
@@ -221,7 +221,8 @@ Details in auto-memory (`~/.claude/.../memory/`): compute scaling (think-time
 and worlds saturated), static position->P(win) eval (3 attempts), **leaf
 distillation** (net+eval tracks search values at sd 60 vs 93 offline, null in
 play — the correction a net learns from root values is what search adds by
-depth; code stays in-tree gated `leaf_net: false`), the randbats item-rule
+depth; REMOVED from the tree in Step 2 of the 2026-08-26 plan — branch
+`archive/leaf-lane` 5083d6134a3e553637a09e223ce6d1e634deaa42), the randbats item-rule
 port (measurement bug), adaptive time, 12s/16-world/24-world budgets. Damage
 model measured healthy: envelope containment 0.886, median error 2.3pp
 (tools/sim-fidelity — beware its past artifacts, all fixed in-tree).
@@ -233,7 +234,7 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
   "agent": "mcts", "search_time_ms": 6000, "sample_worlds": 8,
   "max_battles": 400, "ladder": true, "concurrent_battles": 2-5,
   "data_dir": "C:/ProgramFolder/pokemon-showdown-bot/data", "set_timer":
-  true, "leaf_net": false}`. Each bot instance needs its own working
+  true}`. Each bot instance needs its own working
   directory (decisions.jsonl and stop.grind live in cwd).
 - Rating API (`pokemonshowdown.com/users/<name>.json`) has been 404ing for
   these accounts; ratings come from replay `|player|`/`|raw|` lines instead

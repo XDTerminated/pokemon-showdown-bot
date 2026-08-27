@@ -167,7 +167,6 @@ private:
     int searchDepth_;        // SmartAgent ctor args, kept for per-room creation
     int searchTimeMs_;
     int sampleWorlds_;
-    bool leafNet_;  // distilled leaf-eval net at MCTS leaves
 
     bot::RandomAgent randomAgent_;
     bot::EffectiveAgent effectiveAgent_;

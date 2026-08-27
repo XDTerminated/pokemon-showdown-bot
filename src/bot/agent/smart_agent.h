@@ -32,7 +32,7 @@ public:
     // useMcts: decide via MCTS over sampled opponent worlds (the production
     // engine); otherwise depth-limited maximin (tests, "smart" agent).
     SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts = false, int searchTimeMs = 2500,
-               int sampleWorlds = 4, bool leafNet = false);
+               int sampleWorlds = 4);
 
     // Reseed the agent's own RNG (world sampling, root ties): tests use it to
     // make a decision reproducible. The search TUs keep thread-local
@@ -266,7 +266,6 @@ private:
     bool useMcts_;
     int searchTimeMs_;
     int sampleWorlds_;
-    bool leafNet_;  // distilled leaf-eval net at MCTS leaves (config leaf_net)
     int turnsSinceSwitch_ = 99;
     std::string lastDecision_;
     double lastSearchValue_ = 0;

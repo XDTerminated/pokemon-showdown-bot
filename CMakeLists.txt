@@ -38,7 +38,6 @@ add_library(bot_core STATIC
     src/bot/agent/smart_agent_threat.cpp
     src/bot/agent/smart_agent_worlds.cpp
     src/bot/decision_log.cpp
-    src/bot/eval/leaf_eval.cpp
     src/bot/eval/policy_features.cpp
     src/bot/eval/policy_prior.cpp
     src/bot/search/endgame.cpp

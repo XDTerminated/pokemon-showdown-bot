@@ -106,7 +106,6 @@ All keys (defaults from `src/util/config.h`):
 | `concurrent_battles` | `1` | Ladder games kept running at once (the per-IP limit is ~12 battle starts per 3 min). |
 | `ladder` | `true` | Search the ladder. `false` = idle and accept incoming challenges. |
 | `set_timer` | `true` | Send `/timer on` at battle start (turn off for friendlies). |
-| `leaf_net` | `false` | Distilled leaf-eval net at MCTS leaves; closed by measurement, keep off. |
 | `log_protocol` | `false` | Print every raw protocol line (noisy; great for debugging). |
 | `insecure_tls` | `false` | Disable TLS verification (last resort). |
 | `local` | `false` | Local `--no-security` server: log in without an assertion (what `ab/run-ab.ps1` uses). |

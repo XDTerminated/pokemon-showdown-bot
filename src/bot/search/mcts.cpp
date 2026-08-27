@@ -11,7 +11,6 @@
 #include <random>
 #include <tuple>
 
-#include "bot/eval/leaf_eval.h"
 #include "bot/eval/policy_prior.h"
 #include "bot/search/search_internal.h"
 
@@ -24,12 +23,11 @@ using search::leafSigmoid;
 using search::sideAlive;
 using search::SimState;
 
-// Leaf value in eval units: the distilled net correction when the root opted
-// in (SimState::leafNet), the raw hand-crafted eval otherwise. Root and leaves
-// MUST use the same one — the sigmoid squashes their DIFFERENCE, and mixing
-// scales here is precisely the fix10 failure mode.
+// Leaf value in eval units. Root and leaves MUST use the same evaluator —
+// the sigmoid squashes their DIFFERENCE, and mixing scales here is precisely
+// the fix10 failure mode.
 double leafEval(const SimState& s, const data::Dex& dex) {
-    return s.leafNet ? leafeval::leafNetValue(s, dex) : search::evaluate(s, dex);
+    return search::evaluate(s, dex);
 }
 
 struct SideStats {
