@@ -820,5 +820,66 @@ int main() {
         CHECK(fresh.item == "choicescarf" && fresh.originalItem == "choicescarf");
     }
 
+    // --- Audit M1: gen 9 announces snow as |-weather|Snowscape; the calc and
+    // the sim key every snow effect on "Snow", so ingestion aliases it (legacy
+    // "Snow" logs and "Hail" too). Upkeep repeats keep it; none clears it. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-7\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Abomasnow, L85|100/100\n";
+        auto feed = [&](const std::string& extra) {
+            battle::BattleState st;
+            for (const auto& msg : protocol::parseFrame(base + extra)) {
+                st.observe(msg, "ourbot");
+            }
+            return st;
+        };
+        battle::BattleState st =
+            feed("|-weather|Snowscape|[from] ability: Snow Warning|[of] p2a: Foe\n");
+        CHECK(st.weather() == "Snow");
+        CHECK(st.opponentTeam()[0].ability == "snowwarning");  // source tag still harvested
+        st = feed("|-weather|Snowscape\n|turn|1\n|-weather|Snowscape|[upkeep]\n");
+        CHECK(st.weather() == "Snow");
+        st = feed("|-weather|Snow\n");
+        CHECK(st.weather() == "Snow");
+        st = feed("|-weather|Snowscape\n|-weather|none\n");
+        CHECK(st.weather().empty());
+        st = feed("|-weather|RainDance\n");
+        CHECK(st.weather() == "RainDance");  // other tokens pass through verbatim
+    }
+
+    // --- Our own side's typechange (Protean / Libero, Soak): the request
+    // never states our types, so the |-start| line is tracked for us too and
+    // reverts when our active leaves the field. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-8\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Greninja, L80|100/100\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100\n";
+        auto feed = [&](const std::string& extra) {
+            battle::BattleState st;
+            for (const auto& msg : protocol::parseFrame(base + extra)) {
+                st.observe(msg, "ourbot");
+            }
+            return st;
+        };
+        battle::BattleState st = feed("");
+        CHECK(st.ourTypesOverride().empty());
+        st = feed(
+            "|move|p1a: Us|Ice Beam|p2a: Foe\n"
+            "|-start|p1a: Us|typechange|Ice|[from] ability: Protean\n");
+        CHECK(st.ourTypesOverride() == std::vector<std::string>{"Ice"});
+        CHECK(st.opponentTeam()[0].typesOverride.empty());  // ours, not theirs
+        st = feed("|-start|p1a: Us|typechange|Water/Flying|[from] move: Soak\n");
+        CHECK(st.ourTypesOverride() == (std::vector<std::string>{"Water", "Flying"}));
+        st = feed(
+            "|-start|p1a: Us|typechange|Ice|[from] ability: Protean\n"
+            "|switch|p1a: Us|Corviknight, L80|100/100\n");
+        CHECK(st.ourTypesOverride().empty());  // reverts on switch-out
+    }
+
     return finishSuite("battle-state");
 }

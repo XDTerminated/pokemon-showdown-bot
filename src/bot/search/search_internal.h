@@ -132,6 +132,16 @@ inline bool sideAlive(const SimSide& side) {
     return false;
 }
 
+// Fainted mons on a side (Supreme Overlord's `fallen`, DamageContext::
+// attackerFallen). Hidden opponent mons are alive by definition.
+inline int fallenCount(const SimSide& side) {
+    int n = 0;
+    for (const auto& m : side.mons) {
+        if (m.fainted()) ++n;
+    }
+    return n;
+}
+
 // The one squash every [0,1]-valued consumer shares (MCTS leaves, both
 // endgame solvers' depth-capped leaves, the agent's inverse mapping):
 // ~200 eval points is a near-certain win (poke-engine mcts.rs).

@@ -23,7 +23,19 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
     ctx.terrain = state.terrain();
     const battle::SideConditions& ourSide = state.ourConditions();
     ctx.defenderSide = &ourSide;
-    ctx.defenderSwitchedIn = targetSwitchingIn;  // Stakeout hits switch-ins for 2x
+    ctx.defenderSwitchedIn = targetSwitchingIn;              // Stakeout hits switch-ins for 2x
+    ctx.attackerFallen = fallenCount(state.opponentTeam());  // Supreme Overlord
+    // Worst case on turn order too: their click is the turn's last action
+    // when it lands on a switch-in, or whenever we are not faster (ties
+    // included) — Analytic / Payback / Avalanche priced boosted.
+    {
+        const double atkSpe = battle::calc::effectiveSpeed(
+            baseAttacker, state.opponentConditions().tailwind, state.weather(), state.terrain());
+        const double defSpe = battle::calc::effectiveSpeed(defender, ourSide.tailwind,
+                                                           state.weather(), state.terrain());
+        const bool weFaster = state.trickRoom() ? defSpe < atkSpe : defSpe > atkSpe;
+        ctx.movesLast = targetSwitchingIn || !weFaster;
+    }
 
     // Worst case over the offensive items they might still hold.
     std::vector<std::string> itemCandidates{baseAttacker.item};

@@ -300,6 +300,9 @@ Dex Dex::load(const std::string& dataDir) {
         AbilityData ability;
         ability.name = entry.value("name", id);
         ability.shortDesc = entry.value("shortDesc", entry.value("desc", ""));
+        if (entry.contains("flags") && entry["flags"].is_object()) {
+            ability.breakable = entry["flags"].value("breakable", 0) != 0;
+        }
         dex.abilities_.emplace(id, std::move(ability));
     }
 

@@ -104,6 +104,10 @@ struct ItemData {
 struct AbilityData {
     std::string name;  // "Intimidate"
     std::string shortDesc;
+    // flags.breakable: Mold Breaker / Teravolt / Turboblaze and ignoreAbility
+    // moves (Sunsteel Strike class) suppress ONLY these. The Ruin auras,
+    // Shadow Shield, Prism Armor and Full Metal Body are not breakable.
+    bool breakable = false;
 };
 
 struct RandbatsRole {

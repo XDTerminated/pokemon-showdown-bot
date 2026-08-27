@@ -213,8 +213,11 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
     if (set) {
         bool firstRole = true;
         bool anyNonFourPool = false;
+        bool anyRole = false, anyRoleWithItems = false;
         for (const auto& role : set->roles) {
             if (!roleCompatible(role, mon)) continue;
+            anyRole = true;
+            if (!role.items.empty()) anyRoleWithItems = true;
             for (const auto& m : role.moves) addUnique(predicted.possibleMoves, m);
             // role.items is COMPLETE, despite looking like a mere fallback
             // pool next to the generator's getItem/getPriorityItem chain: the
@@ -249,6 +252,9 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
         // running a draw we can't pin anything from: no certainty at all.
         // (Revealed moves are seeded separately by the world sampler.)
         if (anyNonFourPool) predicted.guaranteedMoves.clear();
+        // An EMPTY item list on every surviving role is the generator saying
+        // "no item" (Jumpluff), not "unknown": known itemless.
+        predicted.knownItemless = anyRole && !anyRoleWithItems;
     }
 
     // Every role got filtered out (stale data / unusual set) or species unknown:

@@ -56,6 +56,15 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::B
     c.itemGone = slot.item.empty();
     // Disguise approximation: any HP loss means the disguise is gone.
     if (slot.maxHp() > 0 && slot.currentHp() < slot.maxHp()) c.disguiseBusted = true;
+    // Our active's live typechange (Protean / Libero, Soak): the request
+    // never states types, so battle_state tracks the server's |-start|
+    // typechange line for our side too. A standing change means the
+    // once-per-stay Protean fire is burned — the calc must not STAB the next
+    // move as if it were fresh.
+    if (active && !state.ourTypesOverride().empty()) {
+        c.types = state.ourTypesOverride();
+        c.proteanUsed = true;
+    }
     return c;
 }
 
@@ -87,6 +96,10 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     // unknown item is still an item (every randbats set carries one), so an
     // unpinned c.item must not read as "no item" to Knock Off.
     c.itemGone = mon.item.empty() && !mon.lastItem.empty();
+    // ...except the sets the generator gives NO item (Jumpluff: an EMPTY
+    // role item list is "known itemless", not "unknown item"): Acrobatics
+    // reads 110 and Knock Off gains nothing.
+    if (mon.item.empty() && mon.lastItem.empty() && predicted.knownItemless) c.itemGone = true;
     // A Booster Energy popped on entry keeps its Protosynthesis / Quark Drive
     // boost until the mon leaves the field.
     if (mon.active && mon.lastItem == "boosterenergy") c.boosterActivated = true;
@@ -112,6 +125,9 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     // above — including a Transform copy, since the typechange message
     // arrived after the copy took its types.
     if (!mon.typesOverride.empty()) c.types = mon.typesOverride;
+    // A live typechange means the once-per-stay Protean / Libero change is
+    // already burned: the calc STABs only the typing it sees.
+    c.proteanUsed = !mon.typesOverride.empty();
     return c;
 }
 
@@ -529,6 +545,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         prioCtx.terrain = state.terrain();
         const battle::SideConditions& ourSide = state.ourConditions();
         prioCtx.defenderSide = &ourSide;
+        prioCtx.attackerFallen = fallenCount(state.opponentTeam());  // Supreme Overlord
         for (const auto& moveId : predicted.possibleMoves) {
             const data::MoveData* pm = dex_.move(moveId);
             if (!pm || pm->category == data::MoveCategory::Status) continue;
@@ -567,6 +584,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         inCtx.terrain = state.terrain();
         const battle::SideConditions& ourSide = state.ourConditions();
         inCtx.defenderSide = &ourSide;
+        inCtx.attackerFallen = fallenCount(state.opponentTeam());
+        // Incoming worst case: unless we provably outspeed, their click lands
+        // last (Analytic / Payback / Avalanche boosted).
+        inCtx.movesLast = !outspeedMaybe;
         Combatant teraUs = us;
         teraUs.teraType = req.teraType;
         double incNow = 0, incTera = 0;
@@ -745,6 +766,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 teraCtx.weather = state.weather();
                 teraCtx.terrain = state.terrain();
                 teraCtx.defenderSide = &oppCond;
+                teraCtx.attackerFallen = fallenCount(req.team);
                 for (const auto& t : predicted.possibleTeraTypes) {
                     const double eff = dex_.effectiveness(e.data->type, {t});
                     if (eff < 1.0) cand.teraSafe = false;
@@ -874,6 +896,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         m.swordShieldFired = state.ourSwordShieldFired(slot.ident);
         if (slot.active) {
             activeIdx = i;
+            // A standing typechange on our active (Protean burned this stay)
+            // ends when it leaves: give the sim the base typing to restore.
+            if (!state.ourTypesOverride().empty()) {
+                if (const data::Species* base = dex_.species(slot.speciesName());
+                    base && !base->types.empty()) {
+                    m.baseTypes = base->types;
+                }
+            }
             for (const auto& e : evals) m.moves.push_back(e.option->id);
             // Once-per-stay moves already spent this stay fail in the sim too.
             for (const auto& usedOnce : usedOnceThisStay_) {
@@ -1105,8 +1135,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         m.c = opponentCombatant(mon, state, p);
         if (mon.fainted) m.c.hpPercent = 0;
         // A live typechange means the once-per-stay Protean/Libero change is
-        // already burned this stay — the sim must not fire it again.
-        m.proteanUsed = !mon.typesOverride.empty();
+        // already burned this stay (opponentCombatant set c.proteanUsed) —
+        // the sim must not fire it again...
         m.swordShieldFired = mon.swordShieldFired;  // the once-per-battle +1 is spent
         // ...and the retype ENDS when its user leaves the field, so the search
         // needs the pre-retype typing to put back. applyMove only fills

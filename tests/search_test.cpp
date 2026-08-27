@@ -1416,6 +1416,75 @@ int main(int argc, char** argv) {
         CHECK(withSP > withoutSP * 1.5);  // scale 1.0 vs 0.45, damage identical
     }
 
+    // --- step1/calc wiring into the simulator: Ice Face busts on the first
+    // PHYSICAL hit that connects (the calc prices that hit at zero, so the
+    // sim cannot key the bust on damage) and special hits leave it intact;
+    // Analytic reads the real turn order (ctx.movesLast); Supreme Overlord
+    // reads the attacker's fainted teammates (ctx.attackerFallen). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "dracometeor"}));
+        SimMon eiscue = makeMon(dex, "Eiscue", 80, {"splash"});
+        eiscue.c.ability = "iceface";
+        s.them.mons.push_back(eiscue);
+        const Action eq{Action::Move, "earthquake", 0, false};
+        const Action draco{Action::Move, "dracometeor", 0, false};
+        const Action splash{Action::Move, "splash", 0, false};
+        const SimState afterEq = simulateTurn(s, eq, splash, dex);
+        CHECK(afterEq.them.mons[0].c.hpPercent == 100);  // the face ate it...
+        CHECK(afterEq.them.mons[0].c.disguiseBusted);    // ...and is gone
+        const SimState afterEq2 = simulateTurn(afterEq, eq, splash, dex);
+        CHECK(afterEq2.them.mons[0].c.hpPercent < 100);  // the second EQ lands
+        const SimState afterDraco = simulateTurn(s, draco, splash, dex);
+        CHECK(afterDraco.them.mons[0].c.hpPercent < 100);  // special: lands...
+        CHECK(!afterDraco.them.mons[0].c.disguiseBusted);  // ...face intact
+        const SimState afterDracoEq = simulateTurn(afterDraco, eq, splash, dex);
+        CHECK(afterDracoEq.them.mons[0].c.hpPercent == afterDraco.them.mons[0].c.hpPercent);
+
+        // Analytic: Magnezone (slower) moves after Garchomp -> 1.3x; the
+        // same click with Magnet Pull is the reference.
+        SimState a;
+        a.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"splash"}));
+        SimMon zone = makeMon(dex, "Magnezone", 80, {"flashcannon"});
+        zone.c.ability = "analytic";
+        a.them.mons.push_back(zone);
+        const Action cannon{Action::Move, "flashcannon", 0, false};
+        const double dealtAnalytic =
+            100 - simulateTurn(a, splash, cannon, dex).us.mons[0].c.hpPercent;
+        SimState aRef = a;
+        aRef.them.mons[0].c.ability = "magnetpull";
+        const double dealtRef =
+            100 - simulateTurn(aRef, splash, cannon, dex).us.mons[0].c.hpPercent;
+        CHECK(dealtRef > 0);
+        CHECK(dealtAnalytic > 1.2 * dealtRef && dealtAnalytic < 1.4 * dealtRef);
+        // ...and NOT when Magnezone moves first (Garchomp paralysed to -6 Spe).
+        SimState aFirst = a;
+        aFirst.us.mons[0].c.boosts.spe = -6;
+        const double dealtFirst =
+            100 - simulateTurn(aFirst, splash, cannon, dex).us.mons[0].c.hpPercent;
+        CHECK(dealtFirst == dealtRef);
+
+        // Supreme Overlord: two fainted teammates -> 1.2x.
+        SimState k;
+        k.us.mons.push_back(makeMon(dex, "Toxapex", 80, {"splash"}));
+        SimMon gambit = makeMon(dex, "Kingambit", 80, {"kowtowcleave"});
+        gambit.c.ability = "supremeoverlord";
+        k.them.mons.push_back(gambit);
+        const Action kowtow{Action::Move, "kowtowcleave", 0, false};
+        const double dealtNoFallen =
+            100 - simulateTurn(k, splash, kowtow, dex).us.mons[0].c.hpPercent;
+        SimState k2 = k;
+        for (int i = 0; i < 2; ++i) {
+            SimMon dead = makeMon(dex, "Corviknight", 80, {"splash"});
+            dead.c.hpPercent = 0;
+            k2.them.mons.push_back(dead);
+        }
+        const double dealtFallen =
+            100 - simulateTurn(k2, splash, kowtow, dex).us.mons[0].c.hpPercent;
+        CHECK(dealtNoFallen > 0);
+        CHECK(dealtFallen > 1.1 * dealtNoFallen && dealtFallen < 1.3 * dealtNoFallen);
+    }
+
     // --- Protean: the user becomes the move's type as it uses it — fresh
     // STAB (~1.5x) on a non-native-type move — but only ONCE per switch-in:
     // a later different-type move does NOT re-change the typing. Switching
@@ -1442,7 +1511,7 @@ int main(int argc, char** argv) {
         CHECK(dealtProtean > 1.35 * dealtPlain);  // STAB happened...
         CHECK(dealtProtean < 1.65 * dealtPlain);  // ...and ONLY STAB
         CHECK(t1.us.mons[0].c.types.size() == 1 && t1.us.mons[0].c.types[0] == "Ice");
-        CHECK(t1.us.mons[0].proteanUsed);
+        CHECK(t1.us.mons[0].c.proteanUsed);
 
         // Once per switch-in: the Low Kick click must NOT re-change the typing.
         const SimState t2 = simulateTurn(t1, kick, none, dex);
@@ -1453,7 +1522,7 @@ int main(int argc, char** argv) {
         // search (Stealth Rock 2x vs 0.5x, Spikes grounding, Toxic Spikes
         // absorption all read off it), and the endgame memo keys on it.
         const SimState t3 = simulateTurn(t2, {Action::Switch, "", 1, false}, none, dex);
-        CHECK(!t3.us.mons[0].proteanUsed);
+        CHECK(!t3.us.mons[0].c.proteanUsed);
         CHECK(t3.us.mons[0].c.types == dex.species("Greninja")->types);
         CHECK(t3.us.mons[0].baseTypes.empty());  // nothing left to restore
 
@@ -1469,7 +1538,7 @@ int main(int argc, char** argv) {
         CHECK(t4.us.active == 1);  // Corviknight replaced it
         CHECK(t4.us.mons[0].c.types == dex.species("Greninja")->types);
         CHECK(t4.us.mons[0].baseTypes.empty());
-        CHECK(!t4.us.mons[0].proteanUsed);
+        CHECK(!t4.us.mons[0].c.proteanUsed);
     }
 
     // --- Endgame solver: 1v1 heal-race where the guaranteed win exists ONLY
