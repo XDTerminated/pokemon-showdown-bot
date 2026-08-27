@@ -34,6 +34,7 @@ add_library(bot_core STATIC
     src/battle/battle_state.cpp
     src/battle/calc.cpp
     src/battle/opponent_belief.cpp
+    src/battle/belief_tracker.cpp
     src/battle/opponent_model.cpp
     src/battle/request.cpp
     src/bot/agent/effective_agent.cpp
@@ -160,3 +161,7 @@ target_link_libraries(think-calibration PRIVATE bot_core)
 # reveals of the replay corpus (docs/belief-state-2026-08-27.md).
 add_executable(belief-eval tools/belief_eval.cpp)
 target_link_libraries(belief-eval PRIVATE bot_core)
+# Step 7 live half: the decision-flip metric of the belief's world weights on
+# corpus positions (pre-registered band 3-25%).
+add_executable(belief-flip tools/belief_flip.cpp)
+target_link_libraries(belief-flip PRIVATE bot_core)

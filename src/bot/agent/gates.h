@@ -23,6 +23,13 @@ struct Gates {
                                    // add or strip the tera the search chose
     bool withdrawBlock = true;     // gate_withdraw_block: never withdraw the only answer to
                                    // a live win-condition
+    // gate_belief (Step 7, default FALSE = shipped): sampled worlds draw
+    // each revealed mon's (role, item, ability) from the live OpponentBelief
+    // (reveals, hazards, damage bands, turn order) instead of uniformly over
+    // the compatible roles, and the root's item / ability pins (pessimistic
+    // item, single-candidate pin, the Scarf read) come from the belief's
+    // support and marginals. Off = every world and pin exactly as before.
+    bool belief = false;
 };
 
 }  // namespace bot

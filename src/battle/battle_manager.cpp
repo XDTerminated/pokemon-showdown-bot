@@ -248,6 +248,9 @@ void BattleManager::handleMessageLocked(const protocol::Message& msg) {
 void BattleManager::handleBattleMessage(const protocol::Message& msg) {
     if (closedRooms_.count(msg.room)) return;  // tombstoned: left after the result
     auto& state = battles_[msg.room];
+    // gate_belief: the room's state keeps a live belief per opponent mon
+    // (needs the dex; idempotent). Off = the state never builds one.
+    if (agentOptions_.gates.belief) state.state.setDex(&dex_);
     if (state.over) {
         // The |deinit| that answers our /leave is the last message a finished
         // room ever sends: drop its state and tombstone the name.
@@ -475,6 +478,10 @@ void BattleManager::observeTurnOrder(ActiveBattle& state, const protocol::Messag
     // terrain-sourced speed and Grassy Glide priority): skip the read. The
     // predicate lives in opponent_model so it is unit-tested (S12).
     if (battle::speedExplainedWithoutScarf(state.state, *opp, state.firstMoveId, dex_)) return;
+    // gate_belief: the read is the belief's turn-order channel (a soft
+    // factor per hypothesis against our exact speed, BeliefTracker), and the
+    // root pins Scarf from P(Scarf) — no hard item write.
+    if (agentOptions_.gates.belief) return;
     const battle::PredictedSet predicted = battle::predictSet(*opp, dex_);
 
     const data::Species* species = dex_.species(opp->species);

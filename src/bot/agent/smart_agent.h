@@ -17,6 +17,10 @@
 #include "bot/search/search.h"
 #include "data/dex.h"
 
+namespace battle {
+class OpponentBelief;
+}
+
 namespace bot {
 
 // The decision agent: the per-turn pipeline CLAUDE.md documents (forced
@@ -268,6 +272,11 @@ private:
     // reveals): the union/roles feed every threat helper, the root import
     // and every sampled world.
     const battle::PredictedSet& predictFor(const battle::ObservedPokemon& mon) const;
+    // The live belief of `mon` (a member of state.opponentTeam()) when
+    // gate_belief is on and the state carries one; nullptr otherwise, which
+    // every consumer treats as "the pre-Step-7 path".
+    const battle::OpponentBelief* beliefOf(const battle::ObservedPokemon& mon,
+                                           const battle::BattleState& state) const;
     std::string pickSwitch(const battle::Request& req, const battle::BattleState& state);
     // Calibrated P(win) (win_prob.h) at the CURRENT decision context — alive
     // counts (opponent side includes hidden slots), both actives' HP %, turn,
@@ -296,6 +305,10 @@ private:
         battle::PredictedSet set;
     };
     mutable std::vector<PredictCacheEntry> predictCache_;
+    // Per sampled world (index = world), the concrete set each revealed
+    // opponent mon was drawn with — filled by sampleWorld, copied into the
+    // readout's worldSets by choose() (log-only, flag-independent).
+    std::vector<std::vector<DecisionReadout::WorldSet>> worldSets_;
     // No-progress detector: the last few decisions' {our last move, opp HP,
     // our HP, opp positive boost stages, opp species}. When the last 3+ turns
     // repeated the same move while opp HP didn't fall and EITHER ours did OR

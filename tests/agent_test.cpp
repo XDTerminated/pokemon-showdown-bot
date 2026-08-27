@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include "battle/battle_state.h"
+#include "battle/belief_tracker.h"
 #include "battle/calc.h"
 #include "battle/opponent_model.h"
 #include "battle/request.h"
@@ -2864,6 +2865,256 @@ int main(int argc, char** argv) {
                                                        "|turn|2\n");
         const battle::PredictedSet pg = battle::predictSet(grounded.opponentTeam()[1], dex);
         CHECK(pg.possibleItems == std::vector<std::string>{"heavydutyboots"});
+    }
+
+    // --- Step 7 / gate_belief: the live belief drives the sampled worlds
+    // and the root pins ONLY behind the flag. (a) flag off: a state carrying
+    // beliefs samples the same worlds as one without; (b) flag on: a Frisked
+    // item pins every world, a damage observation that excludes the Band
+    // shifts the item marginal (and the worlds), (c) a benched mon's belief
+    // survives switches and the manager's snapshot copy. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-belief\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Garchomp|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Chien-Pao, L72|100/100\n"
+            "|turn|1\n";
+        battle::Request req;
+        req.moves.push_back({"earthquake", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird"}, 100, false));
+        const int ourMaxHp = req.team[0].maxHp();
+        // A state with the dex attached (the live path) and the request set
+        // BEFORE the frame, like the manager (the defender must be known when
+        // their move lands).
+        const auto beliefState = [&](const std::string& frame) {
+            battle::BattleState s;
+            s.setDex(&dex);
+            s.setRequest(req);
+            for (const auto& msg : protocol::parseFrame(frame)) s.observe(msg, "ourbot");
+            return s;
+        };
+        const auto describe = [](const bot::search::SimState& w) {
+            std::string out;
+            for (const auto& m : w.them.mons) {
+                out += m.c.species.str() + "/" + m.c.item.str() + "/" + m.c.ability.str() + "/";
+                for (const auto& mv : m.moves) out += mv.str() + ",";
+                out += m.itemPessimistic ? "P;" : ";";
+            }
+            return out;
+        };
+        const std::string frame =
+            base + "|move|p2a: Foe|Sacred Sword|p1a: Garchomp\n|-damage|p1a: Garchomp|" +
+            std::to_string(ourMaxHp * 60 / 100) + "/" + std::to_string(ourMaxHp) + "\n|turn|2\n";
+
+        // (a) flag off: byte-identical worlds and root with or without beliefs.
+        {
+            const battle::BattleState plain = makeState(frame);
+            const battle::BattleState withBeliefs = beliefState(frame);
+            CHECK(withBeliefs.beliefs().beliefAt(0) != nullptr);
+            CHECK(withBeliefs.beliefs().damageEvents() == 1);  // the tracker saw the hit...
+            bot::SmartAgent a(dex, 2), b(dex, 2);
+            a.seed(11);
+            b.seed(11);
+            a.choose(req, plain);
+            b.choose(req, withBeliefs);
+            const bot::search::SimState rootA = a.buildRootSim(req, plain);
+            const bot::search::SimState rootB = b.buildRootSim(req, withBeliefs);
+            CHECK(describe(rootA) == describe(rootB));
+            int same = 0;
+            for (int w = 0; w < 12; ++w) {
+                if (describe(a.sampleWorld(rootA, plain, w)) ==
+                    describe(b.sampleWorld(rootB, withBeliefs, w))) {
+                    ++same;
+                }
+            }
+            CHECK(same == 12);  // ...and the flag-off sampler never reads it
+        }
+
+        bot::SmartAgentOptions on;
+        on.searchDepth = 2;
+        on.gates.belief = true;
+
+        // (b1) a Frisk-revealed Band pins every world (hard reveal).
+        {
+            const battle::BattleState revealed =
+                beliefState(base +
+                            "|-item|p2a: Foe|Choice Band|[from] ability: Frisk|[of] p1a: Garchomp\n"
+                            "|move|p2a: Foe|Sacred Sword|p1a: Garchomp\n|-damage|p1a: Garchomp|" +
+                            std::to_string(ourMaxHp * 60 / 100) + "/" + std::to_string(ourMaxHp) +
+                            "\n|turn|2\n");
+            const auto marg = revealed.beliefs().beliefAt(0)->marginals();
+            CHECK(std::fabs(marg.item.at("choiceband") - 1.0) < 1e-9);
+            bot::SmartAgent agent(dex, on);
+            agent.seed(5);
+            agent.choose(req, revealed);
+            const bot::search::SimState root = agent.buildRootSim(req, revealed);
+            CHECK(root.them.mons[root.them.active].c.item == "choiceband");
+            CHECK(!root.them.mons[root.them.active].itemPessimistic);
+            for (int w = 2; w < 20; ++w) {
+                const bot::search::SimState world = agent.sampleWorld(root, revealed, w);
+                CHECK(world.them.mons[world.them.active].c.item == "choiceband");
+                CHECK(world.them.mons[world.them.active].choiceLock == "sacredsword");
+            }
+            // worldSets is logged on every MCTS decision, flag-independently:
+            // species / role / item / ability per revealed mon per world.
+            for (const bool flag : {false, true}) {
+                bot::SmartAgentOptions mctsOpts;
+                mctsOpts.useMcts = true;
+                mctsOpts.sampleWorlds = 3;
+                mctsOpts.searchIterations = 60;
+                mctsOpts.searchThreads = 1;
+                mctsOpts.gates.belief = flag;
+                bot::SmartAgent mctsAgent(dex, mctsOpts);
+                mctsAgent.choose(req, revealed);
+                const auto& ws = mctsAgent.readout().worldSets;
+                CHECK(ws.size() == 3);
+                for (const auto& world : ws) {
+                    CHECK(world.size() == 1);
+                    if (world.empty()) continue;
+                    CHECK(world[0].species == "Chien-Pao");
+                    CHECK(world[0].item == "choiceband");
+                    CHECK(!world[0].role.empty());
+                }
+            }
+        }
+
+        // (b2) a damage observation that excludes the Band. Chien-Pao's
+        // Wallbreaker role holds the Band, its Setup role Boots, both carry
+        // Sacred Sword (neutral into Garchomp, so no hit is a KO clip): a hit
+        // in the Boots band (1x) and outside the Band band (1.5x) moves the item
+        // marginal to Boots, and the flag-on worlds follow. Mutation guard:
+        // a hit in the Band band moves it the other way.
+        {
+            const battle::BattleState fresh = makeState(base);
+            const battle::ObservedPokemon& foe0 = fresh.opponentTeam()[0];
+            battle::calc::Combatant atk = battle::observedCombatant(foe0, battle::Boosts{}, dex);
+            atk.ability = "swordofruin";  // both roles' only ability (the belief prices it)
+            battle::calc::Combatant def;
+            def.level = 80;
+            def.species = "Garchomp";
+            def.stats = {ourMaxHp,
+                         req.team[0].stats.atk,
+                         req.team[0].stats.def,
+                         req.team[0].stats.spa,
+                         req.team[0].stats.spd,
+                         req.team[0].stats.spe};
+            def.types = dex.species("Garchomp")->types;
+            def.itemGone = true;
+            const data::MoveData& crash = *dex.move("sacredsword");
+            const auto bandOf = [&](const char* item) {
+                atk.item = item;
+                // Both roles' EV spreads price the same for a physical hit
+                // (the belief unions them per hypothesis anyway).
+                return battle::calc::estimateDamage(atk, def, crash, dex);
+            };
+            const battle::calc::DamageEstimate boots = bandOf("heavydutyboots");
+            const battle::calc::DamageEstimate band = bandOf("choiceband");
+            CHECK(band.minPercent > boots.maxPercent + 2);  // the bands are disjoint
+            const auto withHit = [&](double pct) {
+                const int hpAfter = static_cast<int>(std::lround(ourMaxHp * (100.0 - pct) / 100));
+                return beliefState(base + "|move|p2a: Foe|Sacred Sword|p1a: Garchomp\n" +
+                                   "|-damage|p1a: Garchomp|" + std::to_string(hpAfter) + "/" +
+                                   std::to_string(ourMaxHp) + "\n|turn|2\n");
+            };
+            const battle::BattleState bootsHit = withHit((boots.minPercent + boots.maxPercent) / 2);
+            const battle::BattleState bandHit = withHit((band.minPercent + band.maxPercent) / 2);
+            const auto pBand = [](const battle::BattleState& s) {
+                const auto m = s.beliefs().beliefAt(0)->marginals();
+                const auto it = m.item.find("choiceband");
+                return it == m.item.end() ? 0.0 : it->second;
+            };
+            std::printf("belief: P(Band) after a Boots-band hit %.3f, after a Band-band hit %.3f\n",
+                        pBand(bootsHit), pBand(bandHit));
+            CHECK(pBand(bootsHit) < 0.25);
+            CHECK(pBand(bandHit) > 0.75);
+
+            const auto countBand = [&](const battle::BattleState& s) {
+                bot::SmartAgent agent(dex, on);
+                agent.seed(3);
+                agent.choose(req, s);
+                const bot::search::SimState root = agent.buildRootSim(req, s);
+                int locked = 0;
+                for (int w = 2; w < 62; ++w) {
+                    const bot::search::SimState world = agent.sampleWorld(root, s, w);
+                    const auto& foe = world.them.mons[world.them.active];
+                    CHECK(!foe.itemPessimistic);
+                    if (foe.c.item == "choiceband") {
+                        CHECK(foe.choiceLock == "sacredsword");
+                        ++locked;
+                    } else {
+                        CHECK(foe.c.item == "heavydutyboots");
+                    }
+                }
+                return locked;
+            };
+            const int lockedBoots = countBand(bootsHit);
+            const int lockedBand = countBand(bandHit);
+            std::printf(
+                "belief worlds: Band drawn in %d/60 (Boots-band hit) vs %d/60 (Band-band hit)\n",
+                lockedBoots, lockedBand);
+            CHECK(lockedBoots < 18);
+            CHECK(lockedBand > 42);
+            // The root still prices the Band pessimistically while it is
+            // possible (S1): the pin is the worlds' job, not the root's.
+            bot::SmartAgent agent(dex, on);
+            agent.choose(req, bootsHit);
+            const bot::search::SimState root = agent.buildRootSim(req, bootsHit);
+            CHECK(root.them.mons[root.them.active].c.item == "choiceband");
+            CHECK(root.them.mons[root.them.active].itemPessimistic);
+
+            // (c) the benched mon's belief survives their switches and the
+            // per-decision snapshot copy.
+            battle::BattleState later = bootsHit;
+            for (const auto& msg : protocol::parseFrame(
+                     "|switch|p2a: Foe2|Kingambit, L78|100/100\n|turn|3\n"
+                     "|move|p1a: Garchomp|Earthquake|p2a: Foe2\n|-damage|p2a: Foe2|60/100\n"
+                     "|switch|p2a: Foe|Chien-Pao, L72|100/100\n|turn|4\n")) {
+                later.observe(msg, "ourbot");
+            }
+            CHECK(later.opponentTeam().size() == 2);
+            CHECK(later.opponentActive()->species == "Chien-Pao");
+            CHECK(pBand(later) < 0.25);
+            CHECK(later.beliefs().beliefAt(1) != nullptr);  // Kingambit has one too
+            const battle::BattleState snapshot = later;     // the manager's copy
+            CHECK(pBand(snapshot) < 0.25);
+            CHECK(snapshot.beliefs().damageEvents() == 1);
+        }
+
+        // The per-message cost of the tracker and its copy (the manager
+        // snapshots the state once per decision).
+        {
+            const std::vector<protocol::Message> msgs = protocol::parseFrame(frame);
+            const auto time = [&](bool withDex) {
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int i = 0; i < 200; ++i) {
+                    battle::BattleState s;
+                    if (withDex) s.setDex(&dex);
+                    s.setRequest(req);
+                    for (const auto& msg : msgs) s.observe(msg, "ourbot");
+                }
+                return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() -
+                                                                 t0)
+                           .count() /
+                       (200.0 * msgs.size());
+            };
+            const double plainUs = time(false), beliefUs = time(true);
+            battle::BattleState s = beliefState(frame);
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int i = 0; i < 1000; ++i) {
+                battle::BattleState copy = s;
+                (void)copy;
+            }
+            const double copyUs =
+                std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0)
+                    .count() /
+                1000.0;
+            std::printf(
+                "belief tracker: %.1f us/line without dex, %.1f us/line with (%zu lines, "
+                "1 damage band); snapshot copy %.1f us; sizeof(OpponentBelief)=%zu\n",
+                plainUs, beliefUs, msgs.size(), copyUs, sizeof(battle::OpponentBelief));
+        }
     }
 
     // --- Step 3 / S9: the Zoroark world respects the family clause, is

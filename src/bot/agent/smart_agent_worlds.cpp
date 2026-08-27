@@ -3,6 +3,7 @@
 
 #include <utility>
 
+#include "battle/belief_tracker.h"
 #include "battle/opponent_model.h"
 #include "bot/agent/smart_agent.h"
 #include "bot/agent/smart_agent_internal.h"
@@ -16,8 +17,13 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
                                          search::RootContext* ctx) {
     search::SimState world = sim;
     double weight = 1.0;  // product of the revealed mons' draw likelihoods
+    // What this world drew per revealed mon (log-only: DecisionReadout::worldSets).
+    std::vector<DecisionReadout::WorldSet> sets;
+    if (worldSets_.size() <= static_cast<size_t>(w)) worldSets_.resize(w + 1);
     for (size_t i = 0; i < world.them.mons.size() && i < state.opponentTeam().size(); ++i) {
         const auto& obs = state.opponentTeam()[i];
+        sets.push_back(
+            {obs.species, "", world.them.mons[i].c.item.str(), world.them.mons[i].c.ability.str()});
         // A transformed mon (Imposter Ditto) IS our copied mon: the root sim
         // already carries the copied moveset, stats and item override.
         // Resampling from its own randbats role here — Ditto's sole pool is
@@ -31,7 +37,24 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         // generator's order); a knocked-off / consumed item is never
         // re-issued (mon.c.itemGone — the root builder's contract).
         const battle::TeamDetails team = battle::teamDetailsOf(state.opponentTeam(), &obs);
-        const battle::SampledRevealed drawn = battle::sampleRevealedSet(obs, dex_, rng_, &team);
+        battle::SampledRevealed drawn;
+        if (const battle::OpponentBelief* belief = beliefOf(obs, state)) {
+            // gate_belief: the (role, item, ability) hypothesis comes from
+            // the live belief (reveals x hazards x damage bands x turn
+            // order), the moves from the generator's builder for that role.
+            // The belief IS the proposal, so the importance weight is 1 —
+            // the worlds are averaged uniformly (Step 3's likelihood weight
+            // corrected the uniform-over-roles proposal, which is gone).
+            const battle::BeliefHypothesis& h = belief->hypotheses()[belief->sample(rng_)];
+            const data::RandbatsRole& role = belief->roleOf(h);
+            drawn.role = role.name;
+            drawn.item = obs.item.empty() ? h.item : obs.item;
+            drawn.ability = obs.ability.empty() ? h.ability : obs.ability;
+            drawn.moves = battle::sampleRoleMoves(obs, role, dex_, rng_, &team);
+            drawn.likelihood = 1.0;
+        } else {
+            drawn = battle::sampleRevealedSet(obs, dex_, rng_, &team);
+        }
         weight *= drawn.likelihood;
         if (!drawn.moves.empty()) mon.moves = drawn.moves;  // PP-filtered at the source
         if (mon.c.ability.empty() && !drawn.ability.empty()) mon.c.ability = drawn.ability;
@@ -51,6 +74,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             !obs.lastMove.empty()) {
             mon.choiceLock = obs.lastMove;
         }
+        sets.back() = {obs.species, drawn.role, mon.c.item.str(), mon.c.ability.str()};
 
         // Opponent tera: model their un-spent tera in AT MOST one of
         // the K sampled worlds, on the active mon only, so their real
@@ -180,6 +204,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         world.them.hiddenCount -= static_cast<int>(hidden.size());
     }
     if (ctx) ctx->worldWeight = weight;
+    worldSets_[w] = std::move(sets);
     return world;
 }
 

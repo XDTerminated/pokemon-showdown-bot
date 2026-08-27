@@ -1013,6 +1013,16 @@ SampledRevealed sampleRevealedSet(const ObservedPokemon& mon, const data::Dex& d
     return out;
 }
 
+std::vector<std::string> sampleRoleMoves(const ObservedPokemon& mon, const data::RandbatsRole& role,
+                                         const data::Dex& dex, std::mt19937& rng,
+                                         const TeamDetails* team) {
+    const TeamDetails none;
+    std::vector<std::string> moves =
+        drawRoleMoves(mon.species, role, mon.moves, mon.teraType, team ? *team : none, dex, rng);
+    dropExhaustedMoves(moves, mon, dex);
+    return moves;
+}
+
 std::vector<std::string> sampleMoveset(const ObservedPokemon& mon, const data::Dex& dex,
                                        std::mt19937& rng) {
     return sampleRevealedSet(mon, dex, rng).moves;

@@ -60,12 +60,24 @@ int main(int argc, char** argv) {
         return 2;
     }
     int positions = 300, agentPositions = 120, iters = 1500, benchThreads = 0, benchPos = 7;
-    for (int i = 3; i + 1 < argc; i += 2) {
+    bool belief = false;  // --belief: gate_belief on for the agent positions (Step 7 pin)
+    int seedOffset = 0;
+    for (int i = 3; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--belief")) {
+            belief = true;
+            continue;  // a bare flag
+        }
+        if (i + 1 >= argc) break;
         if (!std::strcmp(argv[i], "--positions")) positions = std::atoi(argv[i + 1]);
         if (!std::strcmp(argv[i], "--agent")) agentPositions = std::atoi(argv[i + 1]);
         if (!std::strcmp(argv[i], "--iters")) iters = std::atoi(argv[i + 1]);
         if (!std::strcmp(argv[i], "--bench")) benchThreads = std::atoi(argv[i + 1]);
         if (!std::strcmp(argv[i], "--benchpos")) benchPos = std::atoi(argv[i + 1]);
+        // --seedoff N: shift the agent seeds (a same-model noise control for
+        // the decision-flip metric: how many top rows change from the RNG
+        // stream alone).
+        if (!std::strcmp(argv[i], "--seedoff")) seedOffset = std::atoi(argv[i + 1]);
+        ++i;
     }
     if (benchThreads > 0) positions = 0;  // --bench: only the one agent position
     data::Dex dex = data::Dex::load(argv[1]);
@@ -117,13 +129,20 @@ int main(int argc, char** argv) {
         battle::Request req;
         battle::BattleState state;
         golden::buildAgentPosition(g, dex, k, req, state);
+        if (belief) {
+            // gate_belief dump (Step 7): the state carries the live beliefs
+            // (rebuilt from the same frame) and the agent samples from them.
+            state.setDex(&dex);
+            state.setRequest(req);
+        }
 
         SmartAgentOptions ao;
+        ao.gates.belief = belief;
         ao.useMcts = true;
         ao.sampleWorlds = 2;
         ao.searchIterations = std::max(200, iters / 3);
         ao.searchThreads = 1;
-        ao.seed = 900u + static_cast<unsigned>(k);
+        ao.seed = 900u + static_cast<unsigned>(k + seedOffset);
         if (benchThreads > 0 && k < benchPos) continue;
         if (benchThreads > 0) {
             // --bench T [--benchpos K]: one production-budget decision (6 s,

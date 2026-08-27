@@ -261,6 +261,150 @@ into the belief (the belief already REPRODUCES the Boots read and prices
 speed per hypothesis, so those two become deletions once it is live);
 `worldSets` population.
 
+## Live wiring (branch `step7/live`, on fix34, 2026-08-27)
+
+The live half, behind the config gate **`gate_belief`** (default `false`;
+docs/gates.md). Everything below is byte-identical with the flag off — the
+golden-replay dump (300 positions, 120 agent positions) matched the
+pre-change dump after every commit — and the flag-on dump
+(`golden-replay data out.txt --belief`) is the experiment's pin.
+
+### The tracker
+
+`battle::BeliefTracker` (src/battle/belief_tracker.{h,cpp}) is owned by
+`BattleState` (a deep-copied box, so the manager's per-decision snapshot
+carries its own copy) and fed by `observe()` around the state's own
+processing: `beforeObserve` reads the pre-event state, `afterObserve` the
+post-event one. It is inert until `BattleState::setDex` attaches the dex —
+the manager does that only when the gate is on, so the shipped binary never
+builds a belief; tests and offline tools that never attach one see exactly
+the pre-Step-7 state. One `OpponentBelief` per `opponentTeam()` entry,
+rebuilt when the entry's species changes (forme change, an Illusion
+re-attribution), otherwise persisting across their switches:
+
+- **reveals + hazards** (idempotent) are recomputed for every living mon at
+  every `|turn|` and at every `setRequest` — the decision always reads a
+  belief that matches the entry's reveals;
+- **damage**: their `|move|` into our active opens a pending observation
+  (attacker = the observed mon at its live boosts / status / HP / tera /
+  typechange; defender = OUR active from the stored request: exact stats,
+  item, ability, our live boosts, typechange, tera, live HP tracked from
+  every condition the server prints on our slot; screens, weather, terrain,
+  Stakeout / Analytic / Supreme Overlord context), closed by the `|-damage|`
+  on our slot (no `[from]`) and dropped on a `-crit`, `-miss`, `-immune`,
+  `-fail`, a Substitute, a Disguise / Ice Face still up, a transformed mon
+  on either side, or a move the offline half skips (status, fixed damage,
+  variable multi-hit, always-crit). A KO clips as offline;
+- **turn order**: the second `|move|` of an untainted turn (no switch /
+  drag / replace / `|cant|`), the movers on opposite sides, equal dex
+  priority with the offline half's exclusions (status / Flying / heal /
+  drain moves, Grassy Glide under terrain, Trick Room), against our EXACT
+  effective speed (the request's stat, our boosts, status, item, ability,
+  Tailwind, weather, terrain) — the same evidence the manager's Scarf read
+  uses;
+- the **click term is not applied** (the pre-registered rule: neutral-to-
+  negative on roles offline).
+
+Cost (agent-test, this box): observe() runs at ~0.6 us/line without the
+dex and ~1.6 us/line with it on a 7-line frame carrying one damage band
+(the calc is the cost); a full-state snapshot copy is ~2.6 us;
+`sizeof(OpponentBelief)` = 192 bytes plus its hypothesis table (a few
+hundred bytes per mon). Nothing here is visible next to a 6 s search.
+
+### What the flag changes
+
+- `SmartAgent::sampleWorld`: for every revealed, non-transformed mon with a
+  belief, the (role, item, ability) hypothesis is `OpponentBelief::sample`,
+  the moves come from `battle::sampleRoleMoves` (the generator's builder
+  for THAT role, seeded with the reveals, PP-filtered). The belief is the
+  proposal, so the world's importance weight is 1 and the K worlds are
+  averaged uniformly — Step 3's `SampledRevealed::likelihood` weight
+  corrected the uniform-over-roles proposal, which this replaces. The tera
+  world (w = 0), the Zoroark world (w = 1) and the phantom bench are
+  unchanged.
+- `opponentCombatant` / `buildRootSim`: the single-candidate item and
+  ability pins read the belief's support (non-zero mass) instead of
+  `predictSet`'s lists — a revealed item, the Boots read and a known-
+  itemless set collapse it the same way; the pessimistic Band / Specs /
+  Life Orb guess runs over the belief-supported items; and the manager's
+  turn-order Choice Scarf write (`noteItem`, a hard reveal) is replaced by
+  a soft pin: `c.item = choicescarf` once P(Scarf) >= 0.5, flagged
+  `itemPessimistic` so every world re-draws it. Ditto (Transform) is left
+  exactly as before: a transformed entry is never sampled from its belief.
+- The S1 / S12 / S13 pins of tests/agent_test.cpp are unchanged with the
+  flag off; the new "Step 7 / gate_belief" block pins the flag-on
+  behaviour: (a) flag off, a state carrying beliefs samples byte-identical
+  worlds and root to one without; (b) a Frisk-revealed Band pins every
+  world; a Sacred Sword hit inside the Boots band and outside the Band band
+  moves Chien-Pao's P(Band) 0.5 -> 0.09 (the mirror hit: -> 0.91) and the
+  flag-on worlds follow (Band in 8/60 vs 58/60), while the root still
+  prices the Band pessimistically (S1); (c) the benched mon's belief and
+  its damage evidence survive their switches and the snapshot copy.
+  Mutation-tested: the flag ignored (a fails), the belief never consulted
+  (b's world counts fail), the damage channel removed (6 checks fail).
+
+### `worldSets`
+
+Logged on every MCTS decision, flag-independent (log-only; the golden dump
+does not print it): `[[{species, role, item, ability} per revealed mon] per
+world]`, in the opponent team's reveal order, with the item / ability the
+world ENDED with (a pinned root item stays, a knocked-off item stays gone).
+`tools/ml/candidate_table.py --flip` can now reconstruct the belief weights
+of a paired run's logs.
+
+### The decision-flip metric, measured now
+
+`build/release/belief-flip data ml/corpus --limit N --iters I --worlds K`
+(tools/belief_flip.cpp): corpus replays from both players' perspectives
+with the tracker attached, a request for our side rebuilt from what the
+replay reveals of it, the shipped (flag-off) root at K worlds x I
+iterations at every `|turn|` >= 3, then every decision's per-world mixes
+re-averaged by
+
+    w_k = prod over revealed mons of P_belief(role, item, ability) /
+                                    P_sampler(role, item, ability)
+
+(P_sampler = the reveal-only belief, what `sampleRevealedSet` draws; a
+drawn set the belief puts at ~0 gets the 1e-3 floor), normalized to mean 1,
+and the top row compared to the uniform average. The golden-replay
+positions cannot measure this: they carry no damage or turn-order lines
+(the belief equals the sampler there) and at 2 worlds x 500 iterations a
+seed change alone flips 31% of top rows (300 agent positions: flag on vs
+off 30.5%, seed +7 vs base 30.9%) — the resampling comparison is at the
+RNG noise floor by construction, which is why the metric is a REWEIGHTING
+of the same search, as pre-registered.
+
+```
+replays 40, mcts decisions 1869 (K=8, 300 iterations)
+belief reweight vs uniform: top row flips on 61/1869 = 3.3%
+  decisions with any belief evidence (weights != 1): 540/1869 = 28.9%, flips there 61 = 11.3%
+  weight spread on evidence decisions: mean ln(max/min) 2.954, max 9998.9x, spread > 3x on 426
+  worlds scored 57481, drawn sets the belief puts at ~0: 12 (0.0%)
+Dirichlet(8) noise control: 111/1869 = 5.9% flips
+```
+
+Reading: 40 replays, 1,869 flag-off MCTS decisions at K = 8 x 300
+iterations. The belief's weights flip **3.3%** of top rows overall — the
+LOWER edge of the pre-registered 3-25% band — and **11.3%** of the 28.9% of
+decisions where any belief evidence exists (a damage band or a speed read
+on a revealed mon), against a Dirichlet(8) noise floor of 5.9% on the same
+decisions. The weights are sharp where they exist (mean ln(max/min) 2.95,
+426 of 540 evidence decisions spread > 3x) and identity elsewhere, so the
+effect is concentrated: the belief cannot change play on ~70% of turns and
+changes it on roughly one in nine of the rest. Two corpus replays were
+skipped (a FixedVec capacity overflow in the POD sim on a long game — a
+separate step6 finding, not touched here). Rule (3) is met at its floor;
+the paired-run logs (worldSets on both accounts) re-measure it against the
+logged baseline.
+
+### Next
+
+Per the pre-registered rule: (4) pool gauntlet `gate_belief: true` vs
+fix34 (2 legs, must not lose one); (5) paired ladder run #2 vs fix33 /
+fix34 with the CI rule, `worldSets` logged on both accounts, the flip
+metric re-run on those logs against the logged baseline, and the
+conditionals of docs/gates.md experiment 4.
+
 ## Re-running
 
 ```
@@ -268,5 +412,7 @@ cmake --build build/release --target belief-eval belief-test
 build/release/belief-test data
 build/release/belief-eval data ml/corpus [--limit 1000] [--json out.json]
     [--no-hazards] [--no-clicks] [--no-damage] [--no-turnorder]
+build/release/belief-flip data ml/corpus [--limit 40] [--iters 300] [--worlds 8] [--turn-from 3]
+build/release/golden-replay data out-on.txt --belief      # the flag-on pin
 python tools/ml/candidate_table.py --decisions <decisions.jsonl> --out t.csv --flip
 ```

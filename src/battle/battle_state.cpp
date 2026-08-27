@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <utility>
 
+#include "battle/belief_tracker.h"
 #include "battle/request.h"
 #include "util/ids.h"
 #include "util/parse.h"
@@ -47,6 +48,12 @@ void BattleState::noteItem(ObservedPokemon& mon, const std::string& itemId) {
 }
 
 void BattleState::observe(const protocol::Message& msg, const std::string& ourUserId) {
+    beliefs_.get().beforeObserve(msg, *this);  // reads the pre-event state
+    observeLine(msg, ourUserId);
+    beliefs_.get().afterObserve(msg, *this);
+}
+
+void BattleState::observeLine(const protocol::Message& msg, const std::string& ourUserId) {
     const auto& args = msg.args;
 
     if (observeFieldLine(msg, ourUserId)) return;
@@ -57,6 +64,16 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         return;
     }
     observeOpponentLine(msg);
+}
+
+void BattleState::reset() {
+    const data::Dex* dex = beliefs_.get().dex();
+    *this = BattleState{};
+    beliefs_.get().setDex(dex);
+}
+
+void BattleState::setDex(const data::Dex* dex) {
+    beliefs_.get().setDex(dex);
 }
 
 // Battle-wide lines that carry no side: player mapping, turn, weather,
@@ -1180,6 +1197,7 @@ void BattleState::setRequest(const Request& req) {
         auto& ledger = ourPp_[nicknameOf(slot.ident)];
         for (const auto& option : req.moves) ledger[option.id] = option.pp;
     }
+    beliefs_.get().onRequest(*this);
 }
 
 int BattleState::ourKnownPp(const std::string& ident, const std::string& moveId) const {

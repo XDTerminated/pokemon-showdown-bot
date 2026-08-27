@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 
+#include "battle/belief_tracker.h"
 #include "bot/agent/smart_agent_internal.h"
 #include "bot/eval/policy_prior.h"
 #include "bot/eval/win_prob.h"
@@ -118,6 +119,40 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::B
     return c;
 }
 
+const battle::OpponentBelief* SmartAgent::beliefOf(const battle::ObservedPokemon& mon,
+                                                   const battle::BattleState& state) const {
+    if (!gates_.belief) return nullptr;
+    const auto& team = state.opponentTeam();
+    if (&mon < team.data() || &mon >= team.data() + team.size()) return nullptr;
+    return state.beliefs().beliefAt(static_cast<size_t>(&mon - team.data()));
+}
+
+namespace {
+
+// What the belief still allows: the items / abilities with non-zero mass and
+// P(Choice Scarf). The gate_belief replacement for predictSet's possibleItems
+// / possibleAbilities in the root pins.
+struct BeliefSupport {
+    std::vector<std::string> items;  // "" = the known-itemless hypothesis
+    std::vector<std::string> abilities;
+    double pScarf = 0;
+};
+BeliefSupport beliefSupportOf(const battle::OpponentBelief& belief) {
+    BeliefSupport s;
+    const auto m = belief.marginals();
+    for (const auto& [k, v] : m.item) {
+        if (v > 1e-9) s.items.push_back(k);
+    }
+    for (const auto& [k, v] : m.ability) {
+        if (v > 1e-9) s.abilities.push_back(k);
+    }
+    const auto it = m.item.find("choicescarf");
+    if (it != m.item.end()) s.pScarf = it->second;
+    return s;
+}
+
+}  // namespace
+
 Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
                                         const battle::BattleState& state,
                                         const battle::PredictedSet& predicted) const {
@@ -157,6 +192,19 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     c.item = !mon.item.empty()                                      ? mon.item
              : (!c.itemGone && predicted.possibleItems.size() == 1) ? predicted.possibleItems[0]
                                                                     : "";
+    // gate_belief: the same two pins read the belief's support instead of
+    // predictSet's lists (a revealed item / ability, the Boots read and a
+    // known-itemless set all collapse it to one entry), plus the Scarf read
+    // the manager used to write as a hard reveal: a soft pin once the
+    // turn-order channel puts P(Scarf) at 0.5 or above (the root prices the
+    // speed; the worlds re-draw it, buildRootSim flags it pessimistic).
+    if (const battle::OpponentBelief* belief = beliefOf(mon, state)) {
+        const BeliefSupport s = beliefSupportOf(*belief);
+        if (mon.ability.empty()) c.ability = s.abilities.size() == 1 ? s.abilities[0] : "";
+        if (mon.item.empty() && !c.itemGone) {
+            c.item = s.items.size() == 1 ? s.items[0] : s.pScarf >= 0.5 ? "choicescarf" : "";
+        }
+    }
     // A Booster Energy popped THIS stay keeps its Protosynthesis / Quark
     // Drive boost until the mon leaves the field; a re-entry has no booster
     // to pop (S6 — lastItem alone re-armed it on every stay).
@@ -423,14 +471,19 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         // Flagged as a GUESS: sampleWorld re-draws it per world, and the
         // Choice lock below never reads it (S1 — a guessed Band locked every
         // world into the first click, Setup roles included).
+        const battle::OpponentBelief* belief = beliefOf(mon, state);
+        std::vector<std::string> itemSupport = p.possibleItems;
+        if (belief) itemSupport = beliefSupportOf(*belief).items;
         if (m.c.item.empty()) {
             for (const char* offensive : {"choiceband", "choicespecs", "lifeorb"}) {
-                if (contains(p.possibleItems, offensive)) {
+                if (contains(itemSupport, offensive)) {
                     m.c.item = offensive;
                     m.itemPessimistic = true;
                     break;
                 }
             }
+        } else if (belief && mon.item.empty() && !m.c.itemGone && itemSupport.size() > 1) {
+            m.itemPessimistic = true;  // the belief's soft Scarf pin: a guess, re-drawn per world
         }
         m.moves = p.possibleMoves;  // PP-filtered at the source (predictSet)
         // A transformed Ditto's real moves are OUR copied mon's moves, not
@@ -634,6 +687,7 @@ void fillMctsTable(DecisionReadout& out,
 
 std::string SmartAgent::choose(const battle::Request& req, const battle::BattleState& state) {
     predictCache_.clear();
+    worldSets_.clear();
     readout_ = DecisionReadout{};
     if (req.wait) {
         readout_.decide(Stage::Wait);
@@ -1696,6 +1750,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
         }
         fillMctsTable(readout_, policies, worldSeeds, worldIterations, worldWeights);
+        readout_.worldSets.assign(
+            worldSets_.begin(),
+            worldSets_.begin() +
+                std::min(worldSets_.size(), static_cast<size_t>(std::max(0, sampleWorlds_))));
         rootEval = rootEvalSum / sampleWorlds_;
         // The visit-best row (first in key order on ties).
         const Agg* top = nullptr;
