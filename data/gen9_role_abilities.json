@@ -1,0 +1,275 @@
+{
+ "ariados": {
+  "Fast Support": {
+   "Insomnia": 0.4821,
+   "Swarm": 0.5179
+  }
+ },
+ "banette": {
+  "Wallbreaker": {
+   "Cursed Body": 0.497,
+   "Insomnia": 0.503
+  }
+ },
+ "beartic": {
+  "Wallbreaker": {
+   "Slush Rush": 0.7051,
+   "Swift Swim": 0.2949
+  }
+ },
+ "carbink": {
+  "Fast Bulky Setup": {
+   "Clear Body": 0.4839,
+   "Sturdy": 0.5161
+  }
+ },
+ "cetitan": {
+  "Bulky Setup": {
+   "Slush Rush": 0.0048,
+   "Thick Fat": 0.9952
+  }
+ },
+ "chandelure": {
+  "Fast Bulky Setup": {
+   "Flame Body": 0.3732,
+   "Flash Fire": 0.6268
+  }
+ },
+ "clefable": {
+  "Bulky Setup": {
+   "Magic Guard": 0.5043,
+   "Unaware": 0.4957
+  },
+  "Bulky Support": {
+   "Magic Guard": 0.4251,
+   "Unaware": 0.5749
+  }
+ },
+ "clodsire": {
+  "Bulky Attacker": {
+   "Unaware": 0.5112,
+   "Water Absorb": 0.4888
+  },
+  "Bulky Support": {
+   "Unaware": 0.4513,
+   "Water Absorb": 0.5487
+  }
+ },
+ "corviknight": {
+  "Bulky Support": {
+   "Mirror Armor": 0.5072,
+   "Pressure": 0.4928
+  }
+ },
+ "delibird": {
+  "Fast Support": {
+   "Insomnia": 0.4783,
+   "Vital Spirit": 0.5217
+  }
+ },
+ "dragapult": {
+  "Fast Support": {
+   "Cursed Body": 0.46,
+   "Infiltrator": 0.54
+  }
+ },
+ "drednaw": {
+  "Fast Bulky Setup": {
+   "Shell Armor": 0.994,
+   "Swift Swim": 0.006
+  }
+ },
+ "drifblim": {
+  "Bulky Attacker": {
+   "Aftermath": 0.4171,
+   "Unburden": 0.5829
+  }
+ },
+ "dugtrioalola": {
+  "Fast Attacker": {
+   "Sand Force": 0.0085,
+   "Tangling Hair": 0.9915
+  }
+ },
+ "electrode": {
+  "Fast Support": {
+   "Aftermath": 0.322,
+   "Soundproof": 0.322,
+   "Static": 0.3559
+  },
+  "Tera Blast user": {
+   "Aftermath": 0.3333,
+   "Soundproof": 0.3056,
+   "Static": 0.3611
+  }
+ },
+ "electrodehisui": {
+  "Fast Attacker": {
+   "Aftermath": 0.2889,
+   "Soundproof": 0.3667,
+   "Static": 0.3444
+  }
+ },
+ "excadrill": {
+  "AV Pivot": {
+   "Mold Breaker": 0.9953,
+   "Sand Rush": 0.0047
+  },
+  "Bulky Setup": {
+   "Mold Breaker": 0.9944,
+   "Sand Rush": 0.0056
+  }
+ },
+ "golduck": {
+  "Bulky Setup": {
+   "Cloud Nine": 0.9702,
+   "Swift Swim": 0.0298
+  },
+  "Fast Attacker": {
+   "Cloud Nine": 0.9801,
+   "Swift Swim": 0.0199
+  }
+ },
+ "gumshoos": {
+  "Fast Attacker": {
+   "Adaptability": 0.5236,
+   "Stakeout": 0.4764
+  }
+ },
+ "gyarados": {
+  "Setup Sweeper": {
+   "Intimidate": 0.5,
+   "Moxie": 0.5
+  },
+  "Tera Blast user": {
+   "Intimidate": 0.4667,
+   "Moxie": 0.5333
+  }
+ },
+ "infernape": {
+  "Fast Attacker": {
+   "Blaze": 0.8244,
+   "Iron Fist": 0.1756
+  },
+  "Fast Support": {
+   "Blaze": 0.8138,
+   "Iron Fist": 0.1862
+  }
+ },
+ "kingdra": {
+  "Setup Sweeper": {
+   "Sniper": 0.9926,
+   "Swift Swim": 0.0074
+  }
+ },
+ "leavanny": {
+  "Fast Support": {
+   "Chlorophyll": 0.0155,
+   "Swarm": 0.9845
+  }
+ },
+ "magnezone": {
+  "AV Pivot": {
+   "Analytic": 0.5124,
+   "Magnet Pull": 0.4876
+  },
+  "Bulky Setup": {
+   "Analytic": 0.521,
+   "Magnet Pull": 0.479
+  },
+  "Fast Attacker": {
+   "Analytic": 0.5833,
+   "Magnet Pull": 0.4167
+  }
+ },
+ "mewtwo": {
+  "Setup Sweeper": {
+   "Pressure": 0.5132,
+   "Unnerve": 0.4868
+  }
+ },
+ "oinkolognef": {
+  "Bulky Support": {
+   "Aroma Veil": 0.4636,
+   "Thick Fat": 0.5364
+  }
+ },
+ "porygonz": {
+  "Fast Attacker": {
+   "Adaptability": 0.5021,
+   "Download": 0.4979
+  }
+ },
+ "salamence": {
+  "Setup Sweeper": {
+   "Intimidate": 0.4988,
+   "Moxie": 0.5012
+  }
+ },
+ "seviper": {
+  "Bulky Setup": {
+   "Infiltrator": 0.4784,
+   "Shed Skin": 0.5216
+  }
+ },
+ "swampert": {
+  "Bulky Support": {
+   "Damp": 0.4289,
+   "Torrent": 0.5711
+  }
+ },
+ "talonflame": {
+  "Tera Blast user": {
+   "Flame Body": 0.5363,
+   "Gale Wings": 0.4637
+  }
+ },
+ "thundurus": {
+  "Fast Attacker": {
+   "Defiant": 0.1846,
+   "Prankster": 0.8154
+  },
+  "Wallbreaker": {
+   "Defiant": 0.4459,
+   "Prankster": 0.5541
+  }
+ },
+ "tornadus": {
+  "Fast Attacker": {
+   "Defiant": 0.403,
+   "Prankster": 0.597
+  }
+ },
+ "toucannon": {
+  "Bulky Support": {
+   "Keen Eye": 0.6813,
+   "Skill Link": 0.3187
+  }
+ },
+ "typhlosion": {
+  "Fast Attacker": {
+   "Blaze": 0.5333,
+   "Flash Fire": 0.4667
+  }
+ },
+ "venusaur": {
+  "Bulky Attacker": {
+   "Chlorophyll": 0.5804,
+   "Overgrow": 0.4196
+  },
+  "Bulky Support": {
+   "Chlorophyll": 0.514,
+   "Overgrow": 0.486
+  }
+ },
+ "volcarona": {
+  "Fast Bulky Setup": {
+   "Flame Body": 0.6654,
+   "Swarm": 0.3346
+  },
+  "Tera Blast user": {
+   "Flame Body": 0.7249,
+   "Swarm": 0.2751
+  }
+ }
+}
