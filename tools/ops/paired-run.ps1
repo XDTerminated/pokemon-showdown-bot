@@ -42,11 +42,12 @@ param(
     [double]$StopWR = 0.40,
     [double]$DeadlineHours = 16,
     [switch]$Sprt,
-    [string]$Ledger = (Join-Path $PSScriptRoot '..\..\docs\paired-runs.md'),
+    [string]$Ledger = '',   # default <repo>\docs\paired-runs.md, resolved below
     [string]$Label = '',
     [switch]$WhatIf
 )
 if (-not $BinDir) { $BinDir = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) '..\..\ab\bin' }
+if (-not $Ledger) { $Ledger = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) '..\..\docs\paired-runs.md' }
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
