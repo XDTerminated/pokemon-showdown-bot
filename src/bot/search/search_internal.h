@@ -193,6 +193,23 @@ inline bool sideAlive(const SimSide& side) {
     return false;
 }
 
+// Terminal test for THEIR side: every revealed mon fainted and nothing
+// hidden left to come. (Our side has no hidden slots: !sideAlive(s.us).)
+inline bool themDefeated(const SimState& s) {
+    return !sideAlive(s.them) && s.them.hiddenCount == 0;
+}
+
+// The chance a statused mon gets its click off: sleep 0.45 (0.65 with Early
+// Bird — the legacy wake-on-act model for a sleep of unknown length),
+// freeze 0.20, paralysis 0.75; 1.0 otherwise. The ONE table applyMove, the
+// Protect gate in runTurn and the stochastic solver's click branches read.
+inline double actChanceOf(const SimMon& m) {
+    if (m.c.status == "slp") return m.c.ability == "earlybird" ? 0.65 : 0.45;
+    if (m.c.status == "frz") return 0.20;
+    if (m.c.status == "par") return 0.75;
+    return 1.0;
+}
+
 // Fainted mons on a side (Supreme Overlord's `fallen`, DamageContext::
 // attackerFallen). Hidden opponent mons are alive by definition.
 inline int fallenCount(const SimSide& side) {

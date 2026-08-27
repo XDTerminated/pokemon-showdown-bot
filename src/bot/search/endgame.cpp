@@ -357,7 +357,7 @@ struct Solver : SolverBase {
     // simultaneous last-mon double KO is a tie (0.5), as the server scores it.
     double value(const SimState& s, int depthLeft, bool chanceFree) {
         const bool usDead = !sideAlive(s.us);
-        const bool themDead = !sideAlive(s.them) && s.them.hiddenCount == 0;
+        const bool themDead = themDefeated(s);
         if (usDead && themDead) return chanceFree ? 0.5 : leaf(s);
         if (usDead) return chanceFree ? 0.0 : leaf(s);
         if (themDead) return chanceFree ? 1.0 : leaf(s);
@@ -433,13 +433,7 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk, 
         out.push_back({1.0, {false, -1}});
         return out;
     }
-    double actP = 1.0;
-    if (user.c.status == "slp")
-        actP = user.c.ability == "earlybird" ? 0.65 : 0.45;
-    else if (user.c.status == "frz")
-        actP = 0.20;
-    else if (user.c.status == "par")
-        actP = 0.75;
+    double actP = actChanceOf(user);
     if (user.c.status == "slp" && user.sleepTurns > 0) actP = 1.0;  // Sleep Talk
 
     const SimMon& target = def.mons[def.active];
@@ -631,7 +625,7 @@ struct Solver1v1 : SolverBase {
 
     double value(const SimState& s, int depthLeft) {
         const bool usDead = !sideAlive(s.us);
-        const bool themDead = !sideAlive(s.them) && s.them.hiddenCount == 0;
+        const bool themDead = themDefeated(s);
         // Genuine terminals: every branch is a real state, so faints are real.
         if (usDead && themDead) return 0.5;
         if (usDead) return 0.0;

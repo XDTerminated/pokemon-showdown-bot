@@ -134,7 +134,7 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, const RootCo
     // Terminal or depth cap. Their side is tested FIRST so a simultaneous
     // last-mon double KO (Explosion / recoil / Life Orb trades) scores the
     // 0.5 tie the server gives it, not a loss (audit S20).
-    if (!sideAlive(s.them) && s.them.hiddenCount == 0) return sideAlive(s.us) ? 1.0 : 0.5;
+    if (themDefeated(s)) return sideAlive(s.us) ? 1.0 : 0.5;
     if (!sideAlive(s.us)) return 0.0;
     if (depthLeft <= 0) return leafValue(s, dex, ctx, rootEval);
 
@@ -152,8 +152,7 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, const RootCo
     auto child = node.children.find(key);
     if (child == node.children.end()) {
         // Expand: evaluate this sampled outcome as the leaf.
-        value = (!sideAlive(next.them) && next.them.hiddenCount == 0)
-                    ? (sideAlive(next.us) ? 1.0 : 0.5)
+        value = themDefeated(next)    ? (sideAlive(next.us) ? 1.0 : 0.5)
                 : !sideAlive(next.us) ? 0.0
                                       : leafValue(next, dex, ctx, rootEval);
         child = node.children.emplace(key, Child{}).first;

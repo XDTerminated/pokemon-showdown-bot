@@ -21,21 +21,6 @@ std::string nicknameOf(const std::string& identArg) {
     return identArg.substr(nameStart);
 }
 
-std::string speciesFromDetails(const std::string& details) {
-    size_t comma = details.find(',');
-    return comma == std::string::npos ? details : details.substr(0, comma);
-}
-
-// "45/100 par" -> "par"; "100/100" and "0 fnt" -> "". The status token rides
-// on every condition the server sends, so each HP line is also a status read
-// (a missed |-status|/|-curestatus| self-heals on the next one).
-std::string statusFromCondition(const std::string& condition) {
-    size_t space = condition.find(' ');
-    if (space == std::string::npos) return "";
-    std::string tok = condition.substr(space + 1);
-    return tok == "fnt" ? "" : tok;
-}
-
 // The arg carrying "[of] p2a: X", or nullptr.
 const std::string* ofTag(const std::vector<std::string>& args) {
     for (const auto& a : args) {
@@ -240,9 +225,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             ourActiveAbility_.clear();
             if (args.size() > 1) {  // -transform snapshots these
                 ourActiveSpecies_ = speciesFromDetails(args[1]);
-                size_t pos = args[1].find(", L");
-                ourActiveLevel_ =
-                    pos == std::string::npos ? 100 : std::atoi(args[1].c_str() + pos + 3);
+                ourActiveLevel_ = levelFromDetails(args[1]);
             }
         }
     }
@@ -386,8 +369,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // forme — what an Impostor would copy from now on (LOW list).
         if ((msg.type == "replace" || msg.type == "detailschange") && args.size() > 1) {
             ourActiveSpecies_ = speciesFromDetails(args[1]);
-            size_t pos = args[1].find(", L");
-            ourActiveLevel_ = pos == std::string::npos ? 100 : std::atoi(args[1].c_str() + pos + 3);
+            ourActiveLevel_ = levelFromDetails(args[1]);
         }
         if (msg.type == "-damage" && args.size() > 1 && protocol::fromTag(args, 2) == nullptr) {
             ++ourTimesAttacked_[nicknameOf(args[0])];  // Rage Fist, our side

@@ -126,10 +126,7 @@ struct ObservedPokemon {
     // 0..100, parsed from condition ("62/100 par" -> 62).
     int hpPercent() const;
 
-    int level() const {  // from details "Great Tusk, L77"
-        size_t pos = details.find(", L");
-        return pos == std::string::npos ? 100 : std::atoi(details.c_str() + pos + 3);
-    }
+    int level() const { return levelFromDetails(details); }
 };
 
 // Stat stages, -6..+6.

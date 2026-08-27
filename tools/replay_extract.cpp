@@ -49,11 +49,6 @@ struct Totals {
     long ratingRows = 0;  // rows with a nonzero rating
 };
 
-std::string speciesFromDetails(const std::string& details) {
-    size_t comma = details.find(',');
-    return comma == std::string::npos ? details : details.substr(0, comma);
-}
-
 int positiveBoostSum(const battle::Boosts& b) {
     int s = 0;
     for (int v : {b.atk, b.def, b.spa, b.spd, b.spe}) s += std::max(0, v);
@@ -137,7 +132,7 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
         const auto& a2 = msg.args;
         if (a2.size() < 2 || a2[0].size() < 2 || a2[0][0] != 'p') continue;
         if (a2[0][1] != '1' && a2[0][1] != '2') continue;
-        roster[a2[0][1] == '1' ? 0 : 1].insert(speciesFromDetails(a2[1]));
+        roster[a2[0][1] == '1' ? 0 : 1].insert(battle::speciesFromDetails(a2[1]));
     }
 
     // A |switch| that replaces the actor's OWN just-fainted mon is compelled by
@@ -205,7 +200,8 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
                     // Same forced-click definition the live BattleState uses.
                     if (protocol::fromTag(args, 2) != nullptr) action["forced"] = true;
                 } else {
-                    action = {{"kind", "switch"}, {"id", util::toId(speciesFromDetails(args[1]))}};
+                    action = {{"kind", "switch"},
+                              {"id", util::toId(battle::speciesFromDetails(args[1]))}};
                     if (awaitingReplacement[args[0][1] == '1' ? 0 : 1]) {
                         action["forced"] = true;
                     }
