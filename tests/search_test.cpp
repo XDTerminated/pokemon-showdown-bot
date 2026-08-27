@@ -7,6 +7,7 @@
 #include <string>
 
 #include "bot/search/endgame.h"
+#include "bot/search/search_internal.h"
 #include "check.h"
 #include "data/dex.h"
 #include "fixtures.h"
@@ -3226,6 +3227,82 @@ int main(int argc, char** argv) {
         bool hasSr = false;
         for (const auto& a : acts) hasSr = hasSr || a.moveId == "stealthrock";
         CHECK(!hasSr);
+    }
+
+    // --- S21: Imposter is stay-scoped. Ditto in vs Garchomp copies it; out
+    // to the bench it is a Ditto again (own moves / ability / types); back
+    // in vs a Blissey it copies THAT. A subbed target blocks the transform. ---
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        SimState s;
+        SimMon lead = makeMon(dex, "Corviknight", 80, {"splash"});
+        s.us.mons.push_back(lead);
+        SimMon ditto = makeMon(dex, "Ditto", 80, {"transform"});
+        ditto.c.ability = "imposter";
+        s.us.mons.push_back(ditto);
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "dragonclaw"}));
+        s.them.mons[0].c.ability = "roughskin";
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss", "softboiled"}));
+        s.them.mons[1].c.ability = "naturalcure";
+        const SimState in1 = simulateTurn(s, {Action::Switch, "", 1}, kNoopMove, dex);
+        CHECK(in1.us.mons[1].transformed && in1.us.mons[1].c.ability == "roughskin" &&
+              contains(in1.us.mons[1].moves, "earthquake"));
+        CHECK(in1.us.mons[1].c.stats.hp == s.us.mons[1].c.stats.hp);
+        const SimState out1 = simulateTurn(in1, {Action::Switch, "", 0}, kNoopMove, dex);
+        CHECK(!out1.us.mons[1].transformed && out1.us.mons[1].c.ability == "imposter" &&
+              out1.us.mons[1].moves == std::vector<std::string>{"transform"} &&
+              out1.us.mons[1].c.types == std::vector<std::string>{"Normal"} &&
+              out1.us.mons[1].c.stats.atk == s.us.mons[1].c.stats.atk);
+        // They bring Blissey; Ditto re-enters and copies Blissey this time.
+        const SimState swapped = simulateTurn(out1, kNoopMove, {Action::Switch, "", 1}, dex);
+        const SimState in2 = simulateTurn(swapped, {Action::Switch, "", 1}, kNoopMove, dex);
+        CHECK(in2.us.mons[1].transformed && contains(in2.us.mons[1].moves, "seismictoss") &&
+              in2.us.mons[1].c.ability == "naturalcure");
+        // Into a Substitute: no transform.
+        SimState subbed = s;
+        subbed.them.mons[0].substitute = true;
+        subbed.them.mons[0].subHpLeft = 25;
+        const SimState blocked = simulateTurn(subbed, {Action::Switch, "", 1}, kNoopMove, dex);
+        CHECK(!blocked.us.mons[1].transformed && blocked.us.mons[1].c.ability == "imposter");
+    }
+    // --- Baton Pass: +2 Atk, Leech Seed and Heal Block ride along (Salt
+    // Cure is noCopy and stays; Taunt would too, but a taunted mon cannot
+    // click Baton Pass at all); the arrival's Sticky Web drop still lands
+    // on top (+2 Atk / -1 Spe). ---
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        SimState s;
+        SimMon passer = makeMon(dex, "Scolipede", 80, {"batonpass"});
+        passer.c.boosts.atk = 2;
+        passer.leechSeed = true;
+        passer.healBlockTurns = 2;
+        passer.saltCure = true;
+        s.us.mons.push_back(passer);
+        s.us.mons.push_back(makeMon(dex, "Great Tusk", 80, {"headlongrush"}));
+        s.us.cond.stickyWeb = true;
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState passed = simulateTurn(s, {Action::Move, "batonpass", 0}, kNoopMove, dex);
+        CHECK(passed.us.active == 1);
+        CHECK(passed.us.mons[1].c.boosts.atk == 2 && passed.us.mons[1].c.boosts.spe == -1);
+        CHECK(passed.us.mons[1].leechSeed);
+        CHECK(passed.us.mons[1].healBlockTurns > 0);
+        CHECK(!passed.us.mons[1].saltCure);
+    }
+    // --- hpUncertainty resets on a heal to full (and only then). ---
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"dragonclaw"}));
+        SimMon pex = makeMon(dex, "Toxapex", 80, {"recover", "splash"});
+        s.them.mons.push_back(pex);
+        const SimState hit = simulateTurn(s, {Action::Move, "dragonclaw", 0}, kNoopMove, dex);
+        CHECK(hit.them.mons[0].hpUncertainty > 0);
+        const SimState healed = simulateTurn(hit, kNoopMove, {Action::Move, "recover", 0}, dex);
+        CHECK(healed.them.mons[0].c.hpPercent == 100 && healed.them.mons[0].hpUncertainty == 0);
+        SimState low = hit;
+        low.them.mons[0].c.hpPercent = 20;  // Recover cannot reach full
+        const SimState partial = simulateTurn(low, kNoopMove, {Action::Move, "recover", 0}, dex);
+        CHECK(partial.them.mons[0].c.hpPercent < 100 && partial.them.mons[0].hpUncertainty > 0);
     }
 
     return finishSuite("search");

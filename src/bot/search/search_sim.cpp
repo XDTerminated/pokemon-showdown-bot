@@ -62,6 +62,10 @@ void consumeItem(SimMon& m) {
 void healPercent(SimMon& m, int amount) {
     if (amount <= 0 || m.healBlockTurns > 0) return;
     m.c.hpPercent = std::min(100, m.c.hpPercent + amount);
+    // A heal to FULL pins the HP again: the roll slack of earlier smeared
+    // hits no longer straddles anything (audit LOW: hpUncertainty never
+    // reset, so the chance-free gate degraded after ~4 hits for good).
+    if (m.c.hpPercent >= 100) m.hpUncertainty = 0;
 }
 
 // --- stat stages ------------------------------------------------------------
@@ -243,12 +247,55 @@ void pivotOut(SimState& st, bool ours, bool passBoosts, bool passSub, const data
     const SimSide& other = ours ? st.them : st.us;
     const size_t to = bestReplacement(side, other, st, dex);
     if (to == side.active) return;  // nobody to pivot to
-    const battle::Boosts boosts = side.mons[side.active].c.boosts;
-    const bool sub = side.mons[side.active].substitute;
-    const int subHp = side.mons[side.active].subHp();
+    const SimMon& outgoing = side.mons[side.active];
+    const battle::Boosts boosts = outgoing.c.boosts;
+    const bool sub = outgoing.substitute;
+    const int subHp = outgoing.subHp();
+    // Baton Pass (server copyVolatileFrom: every volatile without noCopy).
+    // Of the ones the sim tracks that means Leech Seed, confusion, Taunt,
+    // Yawn, Heal Block, Throat Chop and partial trapping; NOT Encore, Salt
+    // Cure or a Choice lock (noCopy), and a rampage / charge never reaches
+    // a Baton Pass click. Server volatiles the sim does not track at all
+    // (Aqua Ring, Ingrain, Curse, Perish count, Focus Energy, Magnet Rise,
+    // Lock-On, Embargo, Telekinesis, Power Trick) are listed in
+    // docs/known-gaps.md.
+    const bool leech = outgoing.leechSeed;
+    const bool conf = outgoing.confused;
+    const int confTurns = outgoing.confusedTurns;
+    const int taunt = outgoing.tauntTurns;
+    const int yawn = outgoing.yawnTurns;
+    const int healBlock = outgoing.healBlockTurns;
+    const int throatChop = outgoing.throatChopTurns;
+    const int trapTurns = outgoing.partialTrapTurns;
+    const int trapDiv = outgoing.partialTrapDivisor;
+    const int trapBy = outgoing.partialTrapBy;
     applySwitch(st, ours, to, dex);
     SimMon& in = side.mons[side.active];
-    if (passBoosts) in.c.boosts = boosts;
+    if (passBoosts) {
+        // The passed stages arrive FIRST (copyVolatileFrom runs at switch-in,
+        // before hazards); the arrival's own Sticky Web drop / Intimidate
+        // then apply on top — they used to be overwritten by the copy.
+        const battle::Boosts entry = in.c.boosts;
+        in.c.boosts.atk = clampStage(boosts.atk + entry.atk);
+        in.c.boosts.def = clampStage(boosts.def + entry.def);
+        in.c.boosts.spa = clampStage(boosts.spa + entry.spa);
+        in.c.boosts.spd = clampStage(boosts.spd + entry.spd);
+        in.c.boosts.spe = clampStage(boosts.spe + entry.spe);
+        in.leechSeed = leech || in.leechSeed;
+        if (conf) {
+            in.confused = true;
+            in.confusedTurns = confTurns;
+        }
+        in.tauntTurns = std::max(in.tauntTurns, taunt);
+        in.yawnTurns = std::max(in.yawnTurns, yawn);
+        in.healBlockTurns = std::max(in.healBlockTurns, healBlock);
+        in.throatChopTurns = std::max(in.throatChopTurns, throatChop);
+        if (trapTurns > 0) {
+            in.partialTrapTurns = trapTurns;
+            in.partialTrapDivisor = trapDiv;
+            in.partialTrapBy = trapBy;
+        }
+    }
     if (passSub) {
         // Baton Pass hands over the sub AS IT STANDS; Shed Tail makes a
         // fresh 25% one (its user paid half its HP for it).
@@ -1154,6 +1201,7 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
     m.truantNext = false;  // a fresh switch-in acts on its first turn
     if (side.healingWishPending) {
         m.c.hpPercent = 100;
+        m.hpUncertainty = 0;
         m.c.status.clear();
         m.sleepTurns = 0;
         side.healingWishPending = false;
@@ -1196,7 +1244,14 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
     // stats (not HP), types, CURRENT boosts, moves, ability. Without this the
     // search boosted freely with a revealed Ditto waiting to clone the sweep.
     SimMon& mirror = otherSide.mons[otherSide.active];
-    if (m.c.ability == "imposter" && !mirror.fainted()) {
+    // Imposter fails into a target behind a Substitute (server: Transform's
+    // onTryHit) and never re-transforms an already transformed mon.
+    if (m.c.ability == "imposter" && !m.transformed && !mirror.fainted() && !mirror.substitute) {
+        m.transformed = true;  // S21: leaveField restores the snapshot
+        m.preTransformStats = m.c.stats;
+        m.preTransformTypes = m.c.types;
+        m.preTransformMoves = m.moves;
+        m.preTransformAbility = m.c.ability;
         const int hpStat = m.c.stats.hp;  // Transform keeps the user's HP
         m.c.stats = mirror.c.stats;
         m.c.stats.hp = hpStat;
@@ -1286,6 +1341,20 @@ void leaveField(SimMon& out) {
         out.roostTypes.clear();
     }
     out.c.proteanUsed = false;  // Protean/Libero re-arms for the next stay
+    // S21: a Transform ends with the stay — the Ditto goes back to being a
+    // Ditto (its own HP stat was never overwritten).
+    if (out.transformed) {
+        const int hpStat = out.c.stats.hp;
+        out.c.stats = out.preTransformStats;
+        out.c.stats.hp = hpStat;
+        out.c.types = out.preTransformTypes;
+        out.moves = out.preTransformMoves;
+        out.c.ability = out.preTransformAbility;
+        out.transformed = false;
+        out.preTransformTypes.clear();
+        out.preTransformMoves.clear();
+        out.preTransformAbility.clear();
+    }
     out.c.boosterActivated = false;
     out.truantNext = false;
     out.slowStartTurns = 0;  // Slow Start restarts its 5 turns on re-entry

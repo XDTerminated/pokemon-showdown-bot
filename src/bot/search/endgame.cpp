@@ -88,6 +88,7 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(m.partialTrapDivisor);
         k.num(m.partialTrapBy);
         k.str(m.chargingMove);
+        k.num(m.transformed);  // the snapshot itself is implied by the species
         k.num(m.sleepTurns);
         k.num(m.protectCount);
         k.num(m.turnsOnField);

@@ -208,6 +208,16 @@ struct SimMon {
     // Force) are NOT modeled as invulnerability — the user just spends the
     // turn.
     std::string chargingMove;
+    // --- S21: an Imposter transform is a STAY-scoped overwrite of stats /
+    // types / moves / ability. entryEffects snapshots the originals here and
+    // leaveField puts them back, so a re-entering Ditto copies whatever is
+    // in front of it THEN (the old sim kept the first copy forever and the
+    // copied ability then blocked every later transform). ---
+    bool transformed = false;
+    battle::calc::Stats preTransformStats;
+    std::vector<std::string> preTransformTypes;
+    std::vector<std::string> preTransformMoves;
+    std::string preTransformAbility;
     bool fainted() const { return c.hpPercent <= 0; }
 };
 
