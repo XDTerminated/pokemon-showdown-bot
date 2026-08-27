@@ -280,6 +280,8 @@ struct Tree {
     std::vector<World> worlds;
     bool interiorRm = false;
     SearchStats stats;
+    // The root's joint pick of the current iteration (tripwire above).
+    Action lastRootUs, lastRootThem;
 };
 
 // One MCTS iteration in world `w`: descend by decoupled UCB1 / PUCT (or the
@@ -311,6 +313,10 @@ double iterate(Node& node, const SimState& s, const World& w, Tree& t, int depth
         ++t.stats.interiorRmPicks;
     }
 
+    if (depthLeft == 12) {  // the root
+        t.lastRootUs = node.us.actions[ui];
+        t.lastRootThem = node.them.actions[ti];
+    }
     SimState next;
     int childDepth = depthLeft - 1;
     if (node.replacement) {
@@ -549,6 +555,18 @@ RootTable runReplica(Tree& t, const std::vector<SimState>& roots, const SearchOp
             const WorldView& v = rootNode.views[w];
             t.stats.illegalSkips += static_cast<int>(rootNode.them.actions.size() - v.them.size()) +
                                     static_cast<int>(rootNode.us.actions.size() - v.us.size());
+            // Tripwire: the root pick this iteration made must be a click the
+            // drawn world's actives can actually make.
+            const auto canMake = [](const Action& a, const search::SimSide& side) {
+                const search::SimMon& m = side.mons[side.active];
+                if (a.kind == Action::Switch) {
+                    return a.switchTo < side.mons.size() && !side.mons[a.switchTo].fainted();
+                }
+                return a.moveId.empty() || search::contains(m.moves, a.moveId);
+            };
+            if (!canMake(t.lastRootUs, roots[w].us) || !canMake(t.lastRootThem, roots[w].them)) {
+                ++t.stats.illegalPicks;
+            }
         }
         if (maxIterations > 0 && iterations >= maxIterations) break;
         if (timeBudgetMs > 0 && iterations % 256 == 0) {
@@ -661,7 +679,7 @@ std::vector<PolicyEntry> runSharedSearch(const std::vector<const SimState*>& roo
     const int perReplica =
         opts.maxIterations > 0 ? (opts.maxIterations + threads - 1) / threads : 0;
     util::parallelFor(threads, threads, [&](int r) {
-        Tree t{dex, worlds, opts.interiorRm, SearchStats{}};
+        Tree t{dex, worlds, opts.interiorRm, SearchStats{}, Action{}, Action{}};
         std::optional<unsigned> seed;
         if (opts.seed) seed = *opts.seed + 0x9E3779B1u * static_cast<unsigned>(r);
         tables[r] = runReplica(t, roots, opts, seed, perReplica, &iters[r]);
@@ -680,6 +698,7 @@ std::vector<PolicyEntry> runSharedSearch(const std::vector<const SimState*>& roo
         sum.iterations += stats[r].iterations;
         sum.replacementNodes += stats[r].replacementNodes;
         sum.illegalSkips += stats[r].illegalSkips;
+        sum.illegalPicks += stats[r].illegalPicks;
         sum.interiorRmPicks += stats[r].interiorRmPicks;
     }
     if (iterationsOut) *iterationsOut = total;

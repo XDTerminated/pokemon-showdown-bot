@@ -51,6 +51,9 @@ struct SearchStats {
     // Shared tree: root-union actions that were illegal in the drawn world
     // and therefore skipped for that iteration (summed over iterations).
     int illegalSkips = 0;
+    // Root picks that were NOT legal in the drawn world — always 0; a
+    // non-zero count is a bug in the per-world views (tripwire).
+    int illegalPicks = 0;
     // Iterations that used a regret-matching strategy at some interior node.
     int interiorRmPicks = 0;
 };

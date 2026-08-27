@@ -219,9 +219,12 @@ int main(int argc, char** argv) {
         search::SimState a;
         a.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "dragonclaw"}));
         a.us.mons.push_back(makeMon(dex, "Slowbro", 80, {"scald"}));
-        a.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm", "earthpower"}));
+        a.them.mons.push_back(makeMon(dex, "Heatran", 80, {"earthpower"}));
         search::SimState b = a;
-        b.them.mons[0].moves = {"earthpower", "flashcannon"};
+        // Disjoint sets: every union row is illegal in one world — and world
+        // B's own click is the weak one, so a tree that ignored legality
+        // would reach for world A's Earth Power there.
+        b.them.mons[0].moves = {"flashcannon"};
         // Keys: a move by symbol (+ tera), a switch by the slot's species.
         CHECK(mcts::canonicalActionKey(search::Action::move("earthpower"), a.them) ==
               mcts::canonicalActionKey(search::Action::move("earthpower"), b.them));
@@ -243,9 +246,10 @@ int main(int argc, char** argv) {
         int iters = 0;
         const auto p1 = mcts::runSharedSearch({&a, &b}, {&ca, &cb}, dex, o, &iters);
         CHECK(iters == 400 && st.iterations == 400);
-        // Their union at the root has three moves; each world sees two —
-        // the odd one out is skipped for that world's iterations.
+        // Their union at the root has both moves; each world sees one —
+        // the other is skipped for that world's iterations.
         CHECK(st.illegalSkips > 0);
+        CHECK(st.illegalPicks == 0);  // never a pick the drawn world cannot make
         double weight = 0, mix = 0;
         for (const auto& e : p1) {
             weight += e.weight;
