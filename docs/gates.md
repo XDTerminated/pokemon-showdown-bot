@@ -20,6 +20,7 @@ switch, default `true` = the shipped behaviour (`bot::Gates`,
 | `gate_anti_churn` | 8, emission | A repeat switch (turnsSinceSwitch <= 1) is played whenever the search chose it; no calibrated-edge test. |
 | `gate_tera_rewrite` | 8, emission | The search's tera decision stands as chosen: no teraDiscipline clause chain, no sweep-denial forcing (clause logged as `search`). Shortcut/fallback paths (`withTera`) are unchanged — they have no search answer to rewrite. |
 | `gate_withdraw_block` | 8, emission | A search-chosen switch is never refused for giving up the only answer to a win-condition. |
+| `gate_belief` (default **false**) | 7, world sampling + root import | **`true`** (Step 7 live half, docs/belief-state-2026-08-27.md): the battle state keeps one live `OpponentBelief` per opponent mon (`BeliefTracker`: reveals, the Boots read, damage bands from their hits into our known active, turn order against our exact speed — never the click term); `sampleWorld` draws each revealed mon's (role, item, ability) from it instead of uniformly over the compatible roles (importance weight 1: the belief is the proposal, so Step 3's likelihood world weights read 1), and the root's item / ability pins read the belief's support — the single-candidate pin, the pessimistic Band / Specs / Life Orb guess over the belief-supported items, and the manager's Choice Scarf read replaced by a soft pin at P(Scarf) >= 0.5 (flagged `itemPessimistic`, re-drawn per world). `false` = the shipped behaviour, byte-identical (golden-replay dump unchanged; the state never builds a belief). `worldSets` is logged either way. |
 
 Gates change nothing about what is logged: the `reason` string and the
 `stage` id of the decision log say which stage actually decided, so a gated
@@ -51,6 +52,19 @@ result at p > 0.05 does not ship.
    pre-fix28 root statistics and never re-measured after the equilibrium
    mix changed them. Conditional: repeat-switch rate and win rate in games
    with >= 3 switches in 5 turns.
+
+4. **`gate_belief: true`** (the Step 7 experiment; the only gate whose
+   shipped value is `false`). Pre-registered in
+   docs/belief-state-2026-08-27.md: (i) the decision-flip rate of the
+   belief's world weights on logged / corpus positions must sit in the
+   3-25% band above the Dirichlet(8) noise floor; (ii) pool gauntlet
+   fix34+belief (`gate_belief: true`) vs fix34, 2 legs x 60, must not lose
+   a leg; (iii) paired ladder run #2 (~400/side) vs fix33 / fix34, promote
+   only on a positive difference whose bootstrap 95% CI excludes -20 Elo
+   with the endgame conditionals not regressing. Conditionals: win rate in
+   games where a damage observation moved an item marginal before the item
+   was revealed (the tracker's `damageEvents`), and the item top-1 of the
+   sampled worlds against the eventual reveal.
 
 Later candidates, in no fixed order: `gate_tera_rewrite` (the played action
 is not the evaluated one), `gate_withdraw_block`, `gate_scored_sack`,
