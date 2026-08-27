@@ -519,9 +519,13 @@ As of 2026-08-11:
    gate flags (docs/gates.md), RootContext/EvalScale, leaf lane removed
    (archive/leaf-lane), seed key + golden-replay tool. **fix31 =
    ab/bin/botFix31.exe (b3143f4, SHA256 F829BEC96E54)**. Gauntlet leg 1
-   vs fix30 (ab/logs/run-20260826-212338) was 22-29 at the session pause
-   (the harness wrapper died with the session; the bots kept playing —
-   tally botA-out.log for the final 60). **Step 3 (fix32) STARTED
+   vs fix30: run-20260826-212338 26-34, extension run-20260827-005231
+   27-33 — **pooled 53-67 (44.2%, two-sided p=0.24)**: under the
+   pre-declared 45% line, so fix31 is NOT cleared for the ladder on its
+   own (not significant either; endgame conditionals identical to fix30:
+   2v1-ahead 82%/82%, 1v1 50%/50%). fix32 supersedes it — judge fix32's
+   gauntlet; if that also reads negative, bisect fix31 (S1 world-local
+   Choice lock first, then the M2/M3 calc chains, then the data refresh). **Step 3 (fix32) STARTED
    2026-08-26 as WIP**: three worktree agents on branches step3/state
    (S7/S10/S16-S18 tracking + root import), step3/evidence (S5/S6/S8/S9/
    S13/S14, M9 generator port, weighted worlds, sampler validation),
