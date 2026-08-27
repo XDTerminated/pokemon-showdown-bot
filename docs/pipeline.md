@@ -230,7 +230,11 @@ sheet ≥ 0.5 — its sub-0.5 sheets are usually EV artifacts.
   Lum / Chesto, Focus Sash, Air Balloon, Weakness Policy, White Herb,
   Throat Spray, Booster Energy (not consumed under active sun/terrain).
   Pivots bring in the greedy replacement (`bestReplacement`); post-faint
-  replacement is likewise greedy inside the tree (a Phase 3 item). Damage
+  replacement is likewise greedy inside the tree — unless
+  `gate_tree_replacement` is on (Step 7, docs/gates.md): then
+  `SimState::deferReplacement` leaves the fainted active in place and the
+  tree (MCTS forced-choice nodes, the solvers' max/min enumeration) picks
+  the replacement and the pivot target (`Action::pivotTo`). Damage
   is floored to whole percent.
 - Still NOT modeled: the delayed landing of Future Sight / Doom Desire
   (the re-click lock is), Perish Song, Destiny Bond, semi-invulnerable
