@@ -581,3 +581,9 @@ As of 2026-08-11:
    9/9 suites warning-free. Deliberate non-coverage in
    `docs/known-gaps.md`. Merge order per the master plan is state -> sim
    -> evidence, then the fix32 gauntlet + paired run vs fix30.
+   **fix32 BUILT 2026-08-27 = ab/bin/botFix32.exe (67ff798, SHA256
+   20D46AE0906A)**: fix31 + all of Step 3 (branches step3/state 4f2da80,
+   step3/evidence 1a25993, step3/sim 67ff798) + Step 8 (e1cba18). Gauntlet
+   leg 1 vs fix30 started (run-ab, 60 games); sim-fidelity re-run pending.
+   Step 4 (quality, golden-pinned) and Step 5 (docs) started as worktree
+   agents on branches step4/quality and step5/docs.
