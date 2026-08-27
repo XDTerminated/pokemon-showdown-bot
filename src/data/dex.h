@@ -140,8 +140,20 @@ public:
     size_t randbatsCount() const { return randbats_.size(); }
     size_t itemCount() const { return items_.size(); }
     size_t abilityCount() const { return abilities_.size(); }
+    // Cosmetic-forme entries (no types in the client dex) whose base species
+    // was resolved once at load (architecture review F1: the prefix walk used
+    // to re-run on every lookup of such a forme).
+    size_t speciesAliasCount() const { return speciesBase_.size(); }
 
 private:
+    // The longest typed base-species prefix of `id` (species_.end() if none).
+    std::unordered_map<std::string, Species>::const_iterator walkToTypedBase(
+        const std::string& id) const;
+    // The species() prefix walk for a typeless entry, memoized at load:
+    // typeless forme id -> id of the longest typed base-species prefix. Only
+    // formes that HAVE such a base appear here; a typeless entry without one
+    // is returned as-is by species(), exactly as before.
+    std::unordered_map<std::string, std::string> speciesBase_;
     std::unordered_map<std::string, Species> species_;
     std::unordered_map<std::string, MoveData> moves_;
     std::unordered_map<std::string, RandbatsSet> randbats_;

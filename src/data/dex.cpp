@@ -305,21 +305,44 @@ Dex Dex::load(const std::string& dataDir) {
         }
     }
 
+    // Memoize the typeless-forme prefix walk (F1): every cosmetic forme that
+    // has a typed base-species prefix resolves to it once, here, instead of
+    // on every species() call from the search. Same walk, same answer.
+    for (const auto& [id, sp] : dex.species_) {
+        if (!sp.types.empty()) continue;
+        auto base = dex.walkToTypedBase(id);
+        if (base != dex.species_.end()) dex.speciesBase_.emplace(id, base->first);
+    }
+
     return dex;
+}
+
+std::unordered_map<std::string, Species>::const_iterator Dex::walkToTypedBase(
+    const std::string& id) const {
+    if (id.empty()) return species_.end();  // else `id.size() - 1` underflows to SIZE_MAX
+    for (size_t len = id.size() - 1; len >= 4; --len) {
+        auto base = species_.find(id.substr(0, len));
+        if (base != species_.end() && !base->second.types.empty()) return base;
+    }
+    return species_.end();
 }
 
 const Species* Dex::species(const std::string& nameOrId) const {
     const std::string id = util::toId(nameOrId);
-    if (id.empty()) return nullptr;  // else the prefix walk below underflows to SIZE_MAX
+    if (id.empty()) return nullptr;
     auto it = species_.find(id);
-    // Cosmetic formes (miniorgreen, gastrodoneast...) ship without types in the
-    // client dex; fall back to the longest base-species prefix that has them.
     if (it != species_.end() && !it->second.types.empty()) return &it->second;
-    for (size_t len = id.size() - 1; len >= 4; --len) {
-        auto base = species_.find(id.substr(0, len));
-        if (base != species_.end() && !base->second.types.empty()) return &base->second;
+    // Cosmetic formes (miniorgreen, gastrodoneast...) ship without types in the
+    // client dex; fall back to the longest base-species prefix that has them —
+    // resolved at load for known formes (speciesBase_), walked here only for
+    // ids the dex does not carry at all.
+    if (it != species_.end()) {
+        auto alias = speciesBase_.find(id);
+        if (alias != speciesBase_.end()) return &species_.find(alias->second)->second;
+        return &it->second;
     }
-    return it == species_.end() ? nullptr : &it->second;
+    auto base = walkToTypedBase(id);
+    return base == species_.end() ? nullptr : &base->second;
 }
 
 const MoveData* Dex::move(const std::string& nameOrId) const {
