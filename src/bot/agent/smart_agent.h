@@ -87,13 +87,17 @@ public:
     // "search mix" decision tag; audited at 5-15% of decisions).
     bool lastMixedPick() const { return lastMixedPick_; }
 
-    // The finished search-root SimState the most recent decision was built
-    // from (public for tests). The root import is where live observations turn
-    // into search-side state, and parts of it are invisible from the outside
-    // otherwise — the base typing a live Protean retype has to revert to on
-    // switch-out, for one. Default-constructed until the first decision that
-    // reaches the search.
-    const search::SimState& lastRootSim() const { return lastRootSim_; }
+    // The search-root import (public for tests): live observations turned
+    // into search-side state — our full team with the active's usable moves
+    // (every non-disabled request move here; choose() passes its filtered
+    // list), their revealed mons with predicted sets, pessimistic items and
+    // Choice locks, the hidden count, and the live opponent profile. The
+    // agent's root switch vetoes are NOT part of it (choose() applies them
+    // on top). Parts of the import are invisible from the outside otherwise
+    // — the base typing a live Protean retype reverts to on switch-out, for
+    // one.
+    search::SimState buildRootSim(const battle::Request& req,
+                                  const battle::BattleState& state) const;
 
     // One sampled opponent world from the root sim (public for tests):
     // concrete item/ability/moveset draws for revealed mons, their pending
@@ -262,6 +266,13 @@ private:
                           const battle::BattleState& state,
                           const battle::Request* req = nullptr) const;
     double hazardEntryCost(const battle::TeamSlot& slot, const battle::BattleState& state) const;
+    search::SimState buildRootSim(const battle::Request& req, const battle::BattleState& state,
+                                  const std::vector<std::string>& activeMoves) const;
+    // predictSet, computed once per opponent mon per decision (the cache is
+    // cleared at every choose()/pickSwitch entry and validated on the mon's
+    // reveals): the union/roles feed every threat helper, the root import
+    // and every sampled world.
+    const battle::PredictedSet& predictFor(const battle::ObservedPokemon& mon) const;
     std::string pickSwitch(const battle::Request& req, const battle::BattleState& state);
     // Calibrated P(win) (win_prob.h) at the CURRENT decision context — alive
     // counts (opponent side includes hidden slots), both actives' HP %, turn,
@@ -295,7 +306,12 @@ private:
     double lastThreatTypical_ = -1;
     double lastThreatMax_ = -1;
     double lastPWin_ = -1;
-    search::SimState lastRootSim_;
+    struct PredictCacheEntry {
+        const battle::ObservedPokemon* key;
+        battle::ObservedPokemon reveals;
+        battle::PredictedSet set;
+    };
+    mutable std::vector<PredictCacheEntry> predictCache_;
     // No-progress detector: the last few decisions' {our last move, opp HP,
     // our HP, opp positive boost stages, opp species}. When the last 3+ turns
     // repeated the same move while opp HP didn't fall and EITHER ours did OR

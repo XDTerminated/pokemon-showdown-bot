@@ -38,6 +38,28 @@ SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts, int 
           return o;
       }()) {}
 
+namespace {
+// The reveals predictSet reads: a cache hit must match on all of them, so a
+// stale pointer (a temporary reused for a different mon, a test's fresh
+// state at a recycled address) can never return the wrong set.
+bool sameReveals(const battle::ObservedPokemon& a, const battle::ObservedPokemon& b) {
+    return a.species == b.species && a.moves == b.moves && a.moveUses == b.moveUses &&
+           a.moveUsesPressured == b.moveUsesPressured && a.ability == b.ability &&
+           a.item == b.item && a.originalItem == b.originalItem && a.itemSwapped == b.itemSwapped &&
+           a.lastItem == b.lastItem && a.teraType == b.teraType &&
+           a.transformedInto == b.transformedInto && a.active == b.active && a.fainted == b.fainted;
+}
+}  // namespace
+
+const battle::PredictedSet& SmartAgent::predictFor(const battle::ObservedPokemon& mon) const {
+    for (const auto& e : predictCache_) {
+        if (e.key == &mon && sameReveals(e.reveals, mon)) return e.set;
+    }
+    if (predictCache_.size() >= 32) predictCache_.clear();  // helper-only callers (tests)
+    predictCache_.push_back({&mon, mon, battle::predictSet(mon, dex_)});
+    return predictCache_.back().set;
+}
+
 Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::BattleState& state,
                                    bool active) const {
     Combatant c;
@@ -201,7 +223,256 @@ int SmartAgent::pickEndgameRow(const std::vector<std::pair<search::Action, doubl
     return best;
 }
 
+search::SimState SmartAgent::buildRootSim(const battle::Request& req,
+                                          const battle::BattleState& state) const {
+    std::vector<std::string> ids;
+    for (const auto& option : req.moves) {
+        if (!option.disabled && option.pp > 0) ids.push_back(option.id);
+    }
+    return buildRootSim(req, state, ids);
+}
+
+search::SimState SmartAgent::buildRootSim(const battle::Request& req,
+                                          const battle::BattleState& state,
+                                          const std::vector<std::string>& activeMoves) const {
+    const battle::ObservedPokemon* opp = state.opponentActive();
+    const bool teraAvailable = !req.teraType.empty();
+    search::SimState sim;
+    sim.turn = state.turn();
+    sim.weather = state.weather();
+    sim.terrain = state.terrain();
+    sim.trickRoomTurns = state.trickRoom() ? 3 : 0;
+    sim.us.cond = state.ourConditions();
+    sim.them.cond = state.opponentConditions();
+
+    // Our side: the full team; the active mon only gets its currently-usable moves.
+    size_t activeIdx = 0;
+    for (size_t i = 0; i < req.team.size(); ++i) {
+        const auto& slot = req.team[i];
+        search::SimMon m;
+        m.c = ourCombatant(slot, state, slot.active);
+        m.pendingTeraType = slot.teraType;
+        m.swordShieldFired = state.ourSwordShieldFired(slot.ident);
+        if (slot.active) {
+            activeIdx = i;
+            // A standing typechange on our active (Protean burned this stay)
+            // ends when it leaves: give the sim the base typing to restore.
+            if (!state.ourTypesOverride().empty()) {
+                if (const data::Species* base = dex_.species(slot.speciesName());
+                    base && !base->types.empty()) {
+                    m.baseTypes = base->types;
+                }
+            }
+            m.moves = activeMoves;
+            // Once-per-stay moves already spent this stay fail in the sim too.
+            for (const auto& usedOnce : usedOnceThisStay_) {
+                m.usedOnceMoves.push_back(usedOnce);
+            }
+            m.substitute = state.ourSubstitute();
+            m.leechSeed = state.ourLeechSeed();
+            m.confused = state.ourConfused();
+            m.encored = state.ourEncored();
+            m.lastMove = state.ourLastMove();
+            // 1 = first turn out on the protocol's count; the sim's counter is
+            // full turns already served (Fake Out / Speed Boost read it).
+            m.turnsOnField = std::max(0, state.ourActiveTurnsOnField() - 1);
+            search::seedFieldCounters(m);
+            if (search::isChoiceItem(m.c.item) && !state.ourLastMove().empty()) {
+                m.choiceLock = state.ourLastMove();
+            }
+        } else {
+            m.moves = slot.moves;
+        }
+        if (slot.terastallized) sim.us.teraUsed = true;
+        sim.us.mons.push_back(std::move(m));
+    }
+    sim.us.active = activeIdx;
+    sim.us.teraAvailable = teraAvailable && !sim.us.teraUsed;
+    // Delayed-move locks observed from the protocol: the sim's uselessMove
+    // veto drops the illegal re-click at the root, not just in lookahead.
+    sim.us.futureSightPending = state.ourFutureSightPending();
+    sim.us.wishPending = state.ourWishPending();
+
+    // Their side: revealed mons with predicted movesets; hidden ones count in eval.
+    size_t oppIdx = 0;
+    for (size_t i = 0; i < state.opponentTeam().size(); ++i) {
+        const auto& mon = state.opponentTeam()[i];
+        const battle::PredictedSet p = predictFor(mon);
+        search::SimMon m;
+        m.c = opponentCombatant(mon, state, p);
+        if (mon.fainted) m.c.hpPercent = 0;
+        // A live typechange means the once-per-stay Protean/Libero change is
+        // already burned this stay (opponentCombatant set c.proteanUsed) —
+        // the sim must not fire it again...
+        m.swordShieldFired = mon.swordShieldFired;  // the once-per-battle +1 is spent
+        // ...and the retype ENDS when its user leaves the field, so the search
+        // needs the pre-retype typing to put back. applyMove only fills
+        // baseTypes for retypes it fires ITSELF; a mon that entered the search
+        // already retyped has none, and without this the phantom single typing
+        // followed it onto the bench for the rest of the search (Stealth Rock
+        // multiplier, Spikes grounding, Toxic Spikes absorption all read it).
+        if (!mon.typesOverride.empty() && !mon.species.empty()) {
+            if (const data::Species* base = dex_.species(mon.species);
+                base && !base->types.empty()) {
+                m.baseTypes = base->types;
+            }
+        }
+        // Pessimism: give an unknown-item attacker its scariest possible item.
+        // Flagged as a GUESS: sampleWorld re-draws it per world, and the
+        // Choice lock below never reads it (S1 — a guessed Band locked every
+        // world into the first click, Setup roles included).
+        if (m.c.item.empty()) {
+            for (const char* offensive : {"choiceband", "choicespecs", "lifeorb"}) {
+                if (contains(p.possibleItems, offensive)) {
+                    m.c.item = offensive;
+                    m.itemPessimistic = true;
+                    break;
+                }
+            }
+        }
+        m.moves = p.possibleMoves;  // PP-filtered at the source (predictSet)
+        // A transformed Ditto's real moves are OUR copied mon's moves, not
+        // its predicted set ({transform}). Matched by species off our team.
+        if (!mon.transformedInto.empty()) {
+            for (const auto& slot : req.team) {
+                const std::string slotSpecies = slot.details.substr(0, slot.details.find(','));
+                if (slotSpecies == mon.transformedInto) {
+                    m.moves = slot.moves;
+                    break;
+                }
+            }
+        }
+        // From the possible-move UNION: survives world sampling replacing m.moves
+        // with a concrete 4-move set (evaluate() fears Def stages either way).
+        m.bodyPressThreat = contains(p.possibleMoves, "bodypress");
+        // Drain-as-recovery: their ACTIVE's live boosts make union drain
+        // moves Roost-pace recovery (the evaluator re-checks concrete sets
+        // per sim state; this flag covers worlds that sample the drain out).
+        const battle::Boosts liveBoosts = mon.active ? state.opponentBoosts() : battle::Boosts{};
+        const int liveOffStages = std::max(0, liveBoosts.atk) + std::max(0, liveBoosts.spa);
+        for (const auto& mid : p.possibleMoves) {
+            if (search::isPhazeMove(mid)) m.phazeThreat = true;  // boost stacking stays vetoed
+            if (mid == "painsplit") m.painSplitThreat = true;    // race term's 25-pt proxy
+            // No-progress term sees union recovery — allowlist (sustained:
+            // Wish counts), not md->heals (drain moves are damage, not
+            // recovery) — plus drain moves once the user is >=2 stages up.
+            if (search::isSustainedRecoveryId(mid) && mid != "painsplit") {
+                m.healThreat = true;
+            }
+            if (search::isDrainSustainedRecovery(dex_.move(mid), liveOffStages)) {
+                m.healThreat = true;
+            }
+            if (search::isSetupMoveId(mid)) m.setupThreat = true;  // Rest stays vetoed everywhere
+        }
+        m.substitute = mon.substitute;
+        m.leechSeed = mon.leechSeed;
+        m.confused = mon.confused;
+        m.encored = mon.encored;
+        m.lastMove = mon.lastMove;
+        // A REVEALED Choice item (mon.item, from the log) locks them into
+        // their last move until they leave the field; legalActions honours
+        // it in every world. A pinned or pessimistic c.item is not evidence
+        // of a lock — worlds that draw a Choice item lock themselves (S1).
+        if (mon.active && search::isChoiceItem(mon.item) && !mon.lastMove.empty()) {
+            m.choiceLock = mon.lastMove;
+        }
+        if (!mon.teraType.empty()) sim.them.teraUsed = true;
+        if (&mon == opp) oppIdx = i;
+        sim.them.mons.push_back(std::move(m));
+    }
+    sim.them.active = oppIdx;
+    // max(0, ...) like contextPWinLogistic: a 7th observed entry (forme/
+    // Illusion bookkeeping) must not go negative and silently disable the
+    // hiddenCount == 0 solver gates.
+    sim.them.hiddenCount = std::max(0, static_cast<int>(6 - state.opponentTeam().size()));
+
+    // Live opponent profile: their logged decisions -> tendency rates the
+    // policy prior reweights toward (how THIS opponent actually plays, not
+    // the population average). Post-faint switches are rule-forced, never a
+    // read. Setup and status are exclusive classes (Swords Dance is setup,
+    // not status — matching the prior's reweight classification). Under 5
+    // decisions the profile stays at its -1 unknowns: too few observations.
+    {
+        const auto& log = state.oppActionLog();
+        // Decisions = records where someone CHOSE something. A called record
+        // (Sleep Talk callee, locked continuation, Struggle) is not one:
+        // counting them doubled the denominator on Rest-Talk turns and
+        // depressed pivotRate ~20% against such teams.
+        int decisions = 0;
+        for (const auto& rec : log) {
+            if (!rec.called) ++decisions;
+        }
+        // Stay streak: trailing run of non-switch records, counted as DISTINCT
+        // TURNS — a Rest-Talk turn emits two |move| lines but is one stay (the
+        // double-count marched a resting mon to the 0.31 deep-commit
+        // multiplier in half the real turns). Called records DO count here:
+        // a locked Outrage continuation is still a turn they held the field.
+        // A switch record (voluntary OR post-faint) restarts the run. Unlike
+        // the rates below this is a POPULATION regularity, not an estimate of
+        // this opponent — no minimum evidence needed.
+        {
+            int streak = 0;
+            int prevTurn = -1;
+            for (auto it = log.rbegin(); it != log.rend(); ++it) {
+                if (it->isSwitch) break;
+                if (it->turn != prevTurn) {
+                    ++streak;
+                    prevTurn = it->turn;
+                }
+            }
+            sim.themStayStreak = streak;
+            // Full turns their active has served (Fake Out / Speed Boost).
+            if (oppIdx < sim.them.mons.size()) {
+                sim.them.mons[oppIdx].turnsOnField = streak;
+                search::seedFieldCounters(sim.them.mons[oppIdx]);
+            }
+        }
+        if (decisions >= 5) {
+            int voluntarySwitches = 0, moveCount = 0, setupMoves = 0, statusMoves = 0;
+            int threatDecisions = 0, threatPivots = 0;
+            for (const auto& rec : log) {
+                if (rec.called) continue;  // stays, not decisions: rates skip them
+                // Conditional context: was THEIR active type-threatened by
+                // ours when they decided? Both species must have been known
+                // (post-faint replacements log no outgoing active). Same
+                // speciesThreatens definition the prior's threatened-context
+                // check uses — type pressure only, HP was never logged.
+                if (!rec.ourActiveSpecies.empty() && !rec.theirActiveSpecies.empty() &&
+                    policy::speciesThreatens(rec.ourActiveSpecies, rec.theirActiveSpecies, dex_)) {
+                    ++threatDecisions;
+                    if (rec.isSwitch && !rec.afterOwnFaint) ++threatPivots;
+                }
+                if (rec.isSwitch) {
+                    if (!rec.afterOwnFaint) ++voluntarySwitches;
+                    continue;
+                }
+                ++moveCount;
+                const data::MoveData* md = dex_.move(rec.moveId);
+                if (!md) continue;
+                if (search::isSetupMoveId(rec.moveId))
+                    ++setupMoves;
+                else if (md->category == data::MoveCategory::Status)
+                    ++statusMoves;
+            }
+            sim.themProfile.decisions = decisions;
+            sim.themProfile.moveDecisions = moveCount;
+            sim.themProfile.pivotRate = voluntarySwitches / double(std::max(1, decisions));
+            sim.themProfile.setupRate = setupMoves / double(std::max(1, moveCount));
+            sim.themProfile.statusRate = statusMoves / double(std::max(1, moveCount));
+            // The conditional rate needs its own evidence bar: 3 threatened
+            // decisions before the prior may condition on it.
+            if (threatDecisions >= 3) {
+                sim.themProfile.threatDecisions = threatDecisions;
+                sim.themProfile.threatPivotRate = threatPivots / double(threatDecisions);
+            }
+        }
+    }
+
+    return sim;
+}
+
 std::string SmartAgent::choose(const battle::Request& req, const battle::BattleState& state) {
+    predictCache_.clear();
     lastSearchValue_ = 0;
     lastSearchDelta_ = 0;
     lastTeraProposed_ = false;
@@ -277,7 +548,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         return "default";
     }
 
-    const battle::PredictedSet predicted = battle::predictSet(*opp, dex_);
+    const battle::PredictedSet predicted = predictFor(*opp);
     const Combatant us = ourCombatant(*activeSlot, state, true);
     const Combatant them = opponentCombatant(*opp, state, predicted);
     const int oppHp = opp->hpPercent();
@@ -715,7 +986,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         for (const auto& mon : state.opponentTeam()) {
             if (mon.fainted) --oppAlive;
             if (mon.fainted || &mon == opp || benchSetupRisk) continue;
-            const battle::PredictedSet bp = battle::predictSet(mon, dex_);
+            const battle::PredictedSet bp = predictFor(mon);
             for (const auto& mid : bp.possibleMoves) {
                 if (search::isSetupMoveId(mid)) {
                     benchSetupRisk = true;
@@ -814,7 +1085,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             benchCtx.terrain = state.terrain();
             for (const auto& mon : state.opponentTeam()) {
                 if (mon.fainted || mon.active) continue;
-                const battle::PredictedSet benchPredicted = battle::predictSet(mon, dex_);
+                const battle::PredictedSet benchPredicted = predictFor(mon);
                 const Combatant bench = opponentCombatant(mon, state, benchPredicted);
                 if (battle::calc::estimateDamage(us, bench, *bestKO.e->data, dex_, benchCtx)
                         .maxDamage != 0) {
@@ -882,61 +1153,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // is off). Durations the protocol does not expose (weather / screen /
     // Tailwind turns) stay 0 = "unknown, does not expire in the search";
     // Trick Room is read as ~3 turns left. ---
-    search::SimState sim;
-    sim.turn = state.turn();
-    sim.weather = state.weather();
-    sim.terrain = state.terrain();
-    sim.trickRoomTurns = state.trickRoom() ? 3 : 0;
-    sim.us.cond = state.ourConditions();
-    sim.them.cond = state.opponentConditions();
-
-    // Our side: the full team; the active mon only gets its currently-usable moves.
-    size_t activeIdx = 0;
-    for (size_t i = 0; i < req.team.size(); ++i) {
-        const auto& slot = req.team[i];
-        search::SimMon m;
-        m.c = ourCombatant(slot, state, slot.active);
-        m.pendingTeraType = slot.teraType;
-        m.swordShieldFired = state.ourSwordShieldFired(slot.ident);
-        if (slot.active) {
-            activeIdx = i;
-            // A standing typechange on our active (Protean burned this stay)
-            // ends when it leaves: give the sim the base typing to restore.
-            if (!state.ourTypesOverride().empty()) {
-                if (const data::Species* base = dex_.species(slot.speciesName());
-                    base && !base->types.empty()) {
-                    m.baseTypes = base->types;
-                }
-            }
-            for (const auto& e : evals) m.moves.push_back(e.option->id);
-            // Once-per-stay moves already spent this stay fail in the sim too.
-            for (const auto& usedOnce : usedOnceThisStay_) {
-                m.usedOnceMoves.push_back(usedOnce);
-            }
-            m.substitute = state.ourSubstitute();
-            m.leechSeed = state.ourLeechSeed();
-            m.confused = state.ourConfused();
-            m.encored = state.ourEncored();
-            m.lastMove = state.ourLastMove();
-            // 1 = first turn out on the protocol's count; the sim's counter is
-            // full turns already served (Fake Out / Speed Boost read it).
-            m.turnsOnField = std::max(0, state.ourActiveTurnsOnField() - 1);
-            search::seedFieldCounters(m);
-            if (search::isChoiceItem(m.c.item) && !state.ourLastMove().empty()) {
-                m.choiceLock = state.ourLastMove();
-            }
-        } else {
-            m.moves = slot.moves;
-        }
-        if (slot.terastallized) sim.us.teraUsed = true;
-        sim.us.mons.push_back(std::move(m));
-    }
-    sim.us.active = activeIdx;
-    sim.us.teraAvailable = teraAvailable && !sim.us.teraUsed;
-    // Delayed-move locks observed from the protocol: the sim's uselessMove
-    // veto drops the illegal re-click at the root, not just in lookahead.
-    sim.us.futureSightPending = state.ourFutureSightPending();
-    sim.us.wishPending = state.ourWishPending();
+    std::vector<std::string> activeMoveIds;
+    activeMoveIds.reserve(evals.size());
+    for (const auto& e : evals) activeMoveIds.push_back(e.option->id);
+    search::SimState sim = buildRootSim(req, state, activeMoveIds);
+    const size_t activeIdx = sim.us.active;
 
     // Root switch veto: never generate a switch into a bench mon the opponent's
     // EXPECTED best hit kills on arrival. If every candidate is doomed and
@@ -1129,183 +1350,6 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             if (i != activeIdx) sim.us.mons[i].rootSwitchVeto = true;
         }
     }
-
-    // Their side: revealed mons with predicted movesets; hidden ones count in eval.
-    size_t oppIdx = 0;
-    for (size_t i = 0; i < state.opponentTeam().size(); ++i) {
-        const auto& mon = state.opponentTeam()[i];
-        const battle::PredictedSet p = battle::predictSet(mon, dex_);
-        search::SimMon m;
-        m.c = opponentCombatant(mon, state, p);
-        if (mon.fainted) m.c.hpPercent = 0;
-        // A live typechange means the once-per-stay Protean/Libero change is
-        // already burned this stay (opponentCombatant set c.proteanUsed) —
-        // the sim must not fire it again...
-        m.swordShieldFired = mon.swordShieldFired;  // the once-per-battle +1 is spent
-        // ...and the retype ENDS when its user leaves the field, so the search
-        // needs the pre-retype typing to put back. applyMove only fills
-        // baseTypes for retypes it fires ITSELF; a mon that entered the search
-        // already retyped has none, and without this the phantom single typing
-        // followed it onto the bench for the rest of the search (Stealth Rock
-        // multiplier, Spikes grounding, Toxic Spikes absorption all read it).
-        if (!mon.typesOverride.empty() && !mon.species.empty()) {
-            if (const data::Species* base = dex_.species(mon.species);
-                base && !base->types.empty()) {
-                m.baseTypes = base->types;
-            }
-        }
-        // Pessimism: give an unknown-item attacker its scariest possible item.
-        // Flagged as a GUESS: sampleWorld re-draws it per world, and the
-        // Choice lock below never reads it (S1 — a guessed Band locked every
-        // world into the first click, Setup roles included).
-        if (m.c.item.empty()) {
-            for (const char* offensive : {"choiceband", "choicespecs", "lifeorb"}) {
-                if (contains(p.possibleItems, offensive)) {
-                    m.c.item = offensive;
-                    m.itemPessimistic = true;
-                    break;
-                }
-            }
-        }
-        m.moves = p.possibleMoves;  // PP-filtered at the source (predictSet)
-        // A transformed Ditto's real moves are OUR copied mon's moves, not
-        // its predicted set ({transform}). Matched by species off our team.
-        if (!mon.transformedInto.empty()) {
-            for (const auto& slot : req.team) {
-                const std::string slotSpecies = slot.details.substr(0, slot.details.find(','));
-                if (slotSpecies == mon.transformedInto) {
-                    m.moves = slot.moves;
-                    break;
-                }
-            }
-        }
-        // From the possible-move UNION: survives world sampling replacing m.moves
-        // with a concrete 4-move set (evaluate() fears Def stages either way).
-        m.bodyPressThreat = contains(p.possibleMoves, "bodypress");
-        // Drain-as-recovery: their ACTIVE's live boosts make union drain
-        // moves Roost-pace recovery (the evaluator re-checks concrete sets
-        // per sim state; this flag covers worlds that sample the drain out).
-        const battle::Boosts liveBoosts = mon.active ? state.opponentBoosts() : battle::Boosts{};
-        const int liveOffStages = std::max(0, liveBoosts.atk) + std::max(0, liveBoosts.spa);
-        for (const auto& mid : p.possibleMoves) {
-            if (search::isPhazeMove(mid)) m.phazeThreat = true;  // boost stacking stays vetoed
-            if (mid == "painsplit") m.painSplitThreat = true;    // race term's 25-pt proxy
-            // No-progress term sees union recovery — allowlist (sustained:
-            // Wish counts), not md->heals (drain moves are damage, not
-            // recovery) — plus drain moves once the user is >=2 stages up.
-            if (search::isSustainedRecoveryId(mid) && mid != "painsplit") {
-                m.healThreat = true;
-            }
-            if (search::isDrainSustainedRecovery(dex_.move(mid), liveOffStages)) {
-                m.healThreat = true;
-            }
-            if (search::isSetupMoveId(mid)) m.setupThreat = true;  // Rest stays vetoed everywhere
-        }
-        m.substitute = mon.substitute;
-        m.leechSeed = mon.leechSeed;
-        m.confused = mon.confused;
-        m.encored = mon.encored;
-        m.lastMove = mon.lastMove;
-        // A REVEALED Choice item (mon.item, from the log) locks them into
-        // their last move until they leave the field; legalActions honours
-        // it in every world. A pinned or pessimistic c.item is not evidence
-        // of a lock — worlds that draw a Choice item lock themselves (S1).
-        if (mon.active && search::isChoiceItem(mon.item) && !mon.lastMove.empty()) {
-            m.choiceLock = mon.lastMove;
-        }
-        if (!mon.teraType.empty()) sim.them.teraUsed = true;
-        if (&mon == opp) oppIdx = i;
-        sim.them.mons.push_back(std::move(m));
-    }
-    sim.them.active = oppIdx;
-    // max(0, ...) like contextPWinLogistic: a 7th observed entry (forme/
-    // Illusion bookkeeping) must not go negative and silently disable the
-    // hiddenCount == 0 solver gates.
-    sim.them.hiddenCount = std::max(0, static_cast<int>(6 - state.opponentTeam().size()));
-
-    // Live opponent profile: their logged decisions -> tendency rates the
-    // policy prior reweights toward (how THIS opponent actually plays, not
-    // the population average). Post-faint switches are rule-forced, never a
-    // read. Setup and status are exclusive classes (Swords Dance is setup,
-    // not status — matching the prior's reweight classification). Under 5
-    // decisions the profile stays at its -1 unknowns: too few observations.
-    {
-        const auto& log = state.oppActionLog();
-        // Decisions = records where someone CHOSE something. A called record
-        // (Sleep Talk callee, locked continuation, Struggle) is not one:
-        // counting them doubled the denominator on Rest-Talk turns and
-        // depressed pivotRate ~20% against such teams.
-        int decisions = 0;
-        for (const auto& rec : log) {
-            if (!rec.called) ++decisions;
-        }
-        // Stay streak: trailing run of non-switch records, counted as DISTINCT
-        // TURNS — a Rest-Talk turn emits two |move| lines but is one stay (the
-        // double-count marched a resting mon to the 0.31 deep-commit
-        // multiplier in half the real turns). Called records DO count here:
-        // a locked Outrage continuation is still a turn they held the field.
-        // A switch record (voluntary OR post-faint) restarts the run. Unlike
-        // the rates below this is a POPULATION regularity, not an estimate of
-        // this opponent — no minimum evidence needed.
-        {
-            int streak = 0;
-            int prevTurn = -1;
-            for (auto it = log.rbegin(); it != log.rend(); ++it) {
-                if (it->isSwitch) break;
-                if (it->turn != prevTurn) {
-                    ++streak;
-                    prevTurn = it->turn;
-                }
-            }
-            sim.themStayStreak = streak;
-            // Full turns their active has served (Fake Out / Speed Boost).
-            if (oppIdx < sim.them.mons.size()) {
-                sim.them.mons[oppIdx].turnsOnField = streak;
-                search::seedFieldCounters(sim.them.mons[oppIdx]);
-            }
-        }
-        if (decisions >= 5) {
-            int voluntarySwitches = 0, moveCount = 0, setupMoves = 0, statusMoves = 0;
-            int threatDecisions = 0, threatPivots = 0;
-            for (const auto& rec : log) {
-                if (rec.called) continue;  // stays, not decisions: rates skip them
-                // Conditional context: was THEIR active type-threatened by
-                // ours when they decided? Both species must have been known
-                // (post-faint replacements log no outgoing active). Same
-                // speciesThreatens definition the prior's threatened-context
-                // check uses — type pressure only, HP was never logged.
-                if (!rec.ourActiveSpecies.empty() && !rec.theirActiveSpecies.empty() &&
-                    policy::speciesThreatens(rec.ourActiveSpecies, rec.theirActiveSpecies, dex_)) {
-                    ++threatDecisions;
-                    if (rec.isSwitch && !rec.afterOwnFaint) ++threatPivots;
-                }
-                if (rec.isSwitch) {
-                    if (!rec.afterOwnFaint) ++voluntarySwitches;
-                    continue;
-                }
-                ++moveCount;
-                const data::MoveData* md = dex_.move(rec.moveId);
-                if (!md) continue;
-                if (search::isSetupMoveId(rec.moveId))
-                    ++setupMoves;
-                else if (md->category == data::MoveCategory::Status)
-                    ++statusMoves;
-            }
-            sim.themProfile.decisions = decisions;
-            sim.themProfile.moveDecisions = moveCount;
-            sim.themProfile.pivotRate = voluntarySwitches / double(std::max(1, decisions));
-            sim.themProfile.setupRate = setupMoves / double(std::max(1, moveCount));
-            sim.themProfile.statusRate = statusMoves / double(std::max(1, moveCount));
-            // The conditional rate needs its own evidence bar: 3 threatened
-            // decisions before the prior may condition on it.
-            if (threatDecisions >= 3) {
-                sim.themProfile.threatDecisions = threatDecisions;
-                sim.themProfile.threatPivotRate = threatPivots / double(threatDecisions);
-            }
-        }
-    }
-
-    lastRootSim_ = sim;  // instrumentation: see SmartAgent::lastRootSim
 
     // Root eval BEFORE acting: log values as deltas so they're calibrated
     // (maximin's worst-casing gives absolute values a pessimistic offset).

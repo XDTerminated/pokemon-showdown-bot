@@ -12,6 +12,7 @@
 namespace bot {
 
 std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::BattleState& state) {
+    predictCache_.clear();
     const battle::ObservedPokemon* opp = state.opponentActive();
     lastPWin_ = contextPWin(req, state, 0.0);
 
@@ -33,7 +34,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
     bool oppSetsUp = false, oppItemDependent = false;
     double avertedCensus = 0;
     if (opp) {
-        const battle::PredictedSet oppPred = battle::predictSet(*opp, dex_);
+        const battle::PredictedSet oppPred = predictFor(*opp);
         for (const auto& mid : oppPred.possibleMoves) {
             if (search::isSetupMoveId(mid)) oppSetsUp = true;
         }
@@ -80,7 +81,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
             chipDamage = chip;
             score += chip;
 
-            const battle::PredictedSet predicted = battle::predictSet(*opp, dex_);
+            const battle::PredictedSet predicted = predictFor(*opp);
             Combatant cand = ourCombatant(slot, state, false);
             applyStickyWebOnEntry(cand, state.ourConditions());  // it arrives at -1 Spe
             const Combatant oppC = opponentCombatant(*opp, state, predicted);

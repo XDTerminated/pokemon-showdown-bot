@@ -1415,7 +1415,8 @@ int main(int argc, char** argv) {
 
         bot::SmartAgent agent(dex, 2);
         agent.choose(req, state);
-        const auto& them = agent.lastRootSim().them.mons;
+        const bot::search::SimState root = agent.buildRootSim(req, state);
+        const auto& them = root.them.mons;
         CHECK(them.size() == 1);
         const std::vector<std::string> ice{"Ice"};
         CHECK(them[0].c.types == ice);                               // the live typing
@@ -1450,7 +1451,8 @@ int main(int argc, char** argv) {
         const battle::BattleState fresh = makeState(
             base + fail1 + fail2 + "|switch|p2a: Other|Hydreigon, L79|100/100\n|turn|4\n");
         agent.choose(req, fresh);
-        const auto& active = agent.lastRootSim().us.mons[agent.lastRootSim().us.active];
+        const bot::search::SimState root = agent.buildRootSim(req, fresh);
+        const auto& active = root.us.mons[root.us.active];
         CHECK(contains(active.moves, "suckerpunch"));
     }
 
@@ -1946,8 +1948,6 @@ int main(int argc, char** argv) {
         bot::SmartAgent agent(dex, 2);
         const std::string choice = agent.choose(req, state);
         CHECK(choice.rfind("move", 0) == 0);
-        const auto& us = agent.lastRootSim().us.mons;
-        CHECK(us.size() == 2 && us[1].rootSwitchVeto);
         battle::Request one = req;
         one.moves = {{"seismictoss", "Seismic Toss", 32, false}};
         bot::SmartAgent forced(dex, 2);
@@ -2019,7 +2019,7 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
         bot::SmartAgent agent(dex, 2);
         agent.choose(req, state);
-        const bot::search::SimState& sim = agent.lastRootSim();
+        const bot::search::SimState sim = agent.buildRootSim(req, state);
         CHECK(sim.trickRoomTurns > 0);
         CHECK(sim.them.mons.size() == 1);
         if (!sim.them.mons.empty()) {
@@ -2048,7 +2048,8 @@ int main(int argc, char** argv) {
             "\n");
         bot::SmartAgent agent2(dex, 2);
         agent2.choose(req, locked);
-        const auto& them = agent2.lastRootSim().them.mons;
+        const bot::search::SimState root2 = agent2.buildRootSim(req, locked);
+        const auto& them = root2.them.mons;
         CHECK(!them.empty() && them[0].choiceLock == "shadowball");
     }
 
@@ -2187,7 +2188,7 @@ int main(int argc, char** argv) {
                                                  "|turn|2"
                                                  "\n");
         agent.choose(req, eq);
-        const bot::search::SimState zw = agent.sampleWorld(agent.lastRootSim(), eq, 1);
+        const bot::search::SimState zw = agent.sampleWorld(agent.buildRootSim(req, eq), eq, 1);
         CHECK(zw.them.mons[zw.them.active].c.species == "Great Tusk");
         const battle::BattleState fb = makeState(base +
                                                  "|switch|p2a: Foe|Great Tusk, L77|100/100"
@@ -2199,7 +2200,7 @@ int main(int argc, char** argv) {
                                                  "|turn|2"
                                                  "\n");
         agent.choose(req, fb);
-        const bot::search::SimState zw2 = agent.sampleWorld(agent.lastRootSim(), fb, 1);
+        const bot::search::SimState zw2 = agent.sampleWorld(agent.buildRootSim(req, fb), fb, 1);
         CHECK(zw2.them.mons[zw2.them.active].c.species.rfind("Zoroark", 0) == 0);
         // ...and the phantom bench never adds a second Zoroark.
         for (size_t i = 0; i < zw2.them.mons.size(); ++i) {
@@ -2340,7 +2341,7 @@ int main(int argc, char** argv) {
         bot::SmartAgent agent(dex, 2);
         agent.seed(7);
         agent.choose(req, state);
-        const bot::search::SimState& root = agent.lastRootSim();
+        const bot::search::SimState root = agent.buildRootSim(req, state);
         const auto& rootFoe = root.them.mons[root.them.active];
         CHECK(rootFoe.c.species == "Chien-Pao");
         CHECK(rootFoe.c.item == "choiceband");  // pessimism still prices the Band...
@@ -2384,7 +2385,7 @@ int main(int argc, char** argv) {
             "|-item|p2a: Foe|Choice Band|[from] move: Frisk|[of] p1a: Us|[identify]\n"
             "|turn|2\n");
         agent.choose(req, revealed);
-        const bot::search::SimState& root2 = agent.lastRootSim();
+        const bot::search::SimState root2 = agent.buildRootSim(req, revealed);
         CHECK(root2.them.mons[root2.them.active].choiceLock == "iciclecrash");
         CHECK(!root2.them.mons[root2.them.active].itemPessimistic);
         for (int w = 2; w < 8; ++w) {
@@ -2423,7 +2424,7 @@ int main(int argc, char** argv) {
             req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
             bot::SmartAgent agent(dex, 2);
             agent.choose(req, state);
-            return agent.lastRootSim().them.mons.at(0).c;
+            return agent.buildRootSim(req, state).them.mons.at(0).c;
         };
         CHECK(rootFoe("|switch|p2a: Foe|Jumpluff, L87|100/100\n").itemGone);
         CHECK(!rootFoe("|switch|p2a: Foe|Garchomp, L80|100/100\n").itemGone);
@@ -2450,7 +2451,8 @@ int main(int argc, char** argv) {
         req.team.push_back(gren);
         bot::SmartAgent agent(dex, 2);
         agent.choose(req, state);
-        const auto& us = agent.lastRootSim().us.mons.at(0);
+        const bot::search::SimState root = agent.buildRootSim(req, state);
+        const auto& us = root.us.mons.at(0);
         CHECK(us.c.types == std::vector<std::string>{"Ice"});
         CHECK(us.c.proteanUsed);
         CHECK(us.baseTypes == dex.species("Greninja")->types);

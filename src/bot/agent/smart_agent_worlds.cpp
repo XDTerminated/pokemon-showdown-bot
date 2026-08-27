@@ -23,7 +23,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         // whole search read a full-stats copy of our own sweeper as harmless
         // and stayed in losing matchups. Leave the root override untouched.
         if (!obs.transformedInto.empty()) continue;
-        const battle::PredictedSet p = battle::predictSet(obs, dex_);
+        const battle::PredictedSet p = predictFor(obs);
         auto& mon = world.them.mons[i];
         // One role draws the set, the ability AND the item together (the
         // generator's order); a knocked-off / consumed item is never
