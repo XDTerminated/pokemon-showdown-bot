@@ -52,8 +52,12 @@ src/battle/     battle_state   observed state from protocol (their side)
                 calc           damage calculator (mirrors sim rounding exactly)
                 opponent_model randbats set inference + world sampling
                 request        parses |request| JSON (our full side)
-src/bot/agent/  smart_agent.cpp        choose() pipeline, combatant builders,
-                                       pWin plumbing (the brain's spine)
+src/bot/agent/  smart_agent.cpp        choose() pipeline, buildRootSim (the
+                                       public root import), pWin plumbing
+                                       (the brain's spine); readout() = the
+                                       DecisionReadout of the last decision
+                gates.h                Gates: gate_* on/off switches for every
+                                       heuristic stage (docs/gates.md)
                 smart_agent_threat.cpp threat sizing, tera discipline,
                                        sweep/wall analysis
                 smart_agent_switch.cpp switch candidate scoring (pickSwitch)
@@ -72,11 +76,15 @@ src/bot/eval/   policy_prior   imitation-net prior over THEIR actions
                 win_prob       logistic v->P(win) calibration (AUC .77)
                 (the closed leaf-net lane was removed from the tree in
                 Step 2; branch archive/leaf-lane 5083d61 keeps it)
-src/bot/        decision_log   decisions.jsonl writer
+src/bot/        decision_log   decisions.jsonl writer (schema 2)
+                decision_readout.h  DecisionReadout / Stage: what one
+                               decision reports (stage id, reason, v/d,
+                               candidate table, world seeds, vetoes)
 src/data/       dex loader for data/*.json (pokedex, moves, randbats, ...)
-src/util/       config (json), id normalization
-tools/          replay_extract + sim_fidelity + policy_featurize (C++, built
-                by CMake); audit/ (session.py library, audit.py + paired.py
+src/util/       config (json), id normalization, parallel.h (parallelFor)
+tools/          replay_extract + sim_fidelity + policy_featurize +
+                golden_replay (C++, built by CMake); audit/ (session.py
+                library, audit.py + paired.py
                 CLIs); ml/ (train_policy.py + export_policy_net.py for the
                 policy net) — see tools/README.md
 ab/             run-ab.ps1 local A/B harness + vendored Showdown server + bin/
@@ -117,7 +125,12 @@ Order matters; earlier stages preempt later ones.
    diceless lines, heuristic sigmoid leaf otherwise; may preempt only with a
    sheet >= 0.5 (its sub-0.5 sheets are usually EV artifacts).
 7. **MCTS** — K=8 sampled opponent worlds (`sampleWorld`), 6000ms budget split
-   across worlds, depth cap 12, open-loop (every visit re-simulates the turn
+   across worlds (each world's search runs on its own thread —
+   `search_threads`, default = logical CPUs — with its per-world budget, so
+   a decision takes ~1.3 s wall clock at ~58% of the serial iteration count
+   on this 8-CPU box; `search_threads: 1` restores the serial 7.7 s / 100%;
+   results are aggregated in world order so the root table is bit-identical
+   either way under a fixed `seed`), depth cap 12, open-loop (every visit re-simulates the turn
    with sampled chance). Leaves: `sigmoid(0.0125 * (evaluate(s) - rootEval))`.
    Our side UCB1; their side PUCT (c=1.25) with the imitation prior. Root
    aggregates **policies, never values**, across worlds: each world's joint
@@ -234,8 +247,12 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
   "agent": "mcts", "search_time_ms": 6000, "sample_worlds": 8,
   "max_battles": 400, "ladder": true, "concurrent_battles": 2-5,
   "data_dir": "C:/ProgramFolder/pokemon-showdown-bot/data", "set_timer":
-  true}`. Each bot instance needs its own working
-  directory (decisions.jsonl and stop.grind live in cwd).
+  true}`. Optional: `"seed"` (0 = random; per-room agents get seed + k, and
+  with `"search_iterations": N` > 0 every decision is a pure function of
+  position + seed — golden replays), `"search_threads"` (0 = logical CPUs),
+  `"gate_*"` (docs/gates.md; all true = shipped behaviour). Each bot
+  instance needs its own working directory (decisions.jsonl and stop.grind
+  live in cwd).
 - Rating API (`pokemonshowdown.com/users/<name>.json`) has been 404ing for
   these accounts; ratings come from replay `|player|`/`|raw|` lines instead
   (replays auto-uploaded per game; fetch `replay.pokemonshowdown.com/<id>.json`).
@@ -244,9 +261,19 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
   --bot <account> [--decisions <path>]` (each bot instance's decisions.jsonl
   lives in ITS working directory — `--decisions` defaults to the cwd's; no
   account name is baked in), and paired-run comparison is
-  `tools/audit/paired.py`. decisions.jsonl rows: per-decision state (actives,
-  boosts, hazards, alive counts, hidden), `v` (root search value), `d`
-  (v - rootEval), `pwin`, reason string.
+  `tools/audit/paired.py`. decisions.jsonl rows (`schema: 2` since Step 2):
+  per-decision state (actives, boosts, hazards, alive counts, hidden),
+  `stage` (pipeline stage id: gko / priorityFinisher / sack* / endgame1v1 /
+  endgameChanceFree / mcts / mctsMix / fallback ...), the `reason` string,
+  `v` (root search value) and `d` (v - rootEval) — **null** on shortcut rows
+  (they were 0 before schema 2), `pwin`, `mixedPick`, and for search rows
+  the root `candidates` table [{key, visits, mixProb (world-summed),
+  avgScore, worlds: [{visits, avgScore, mixProb} per sampled world]}],
+  `chosen` (the played row's key), `worldSeeds`, `worldIterations`,
+  `vetoedSwitches`. Golden replays: `build/release/golden-replay data
+  out.txt` dumps seeded synthetic positions through every stage
+  (`--bench T` times one full-budget decision on T threads); two builds are
+  behaviour-identical iff the dumps match.
 
 ## Binary lineage (ab/bin/)
 

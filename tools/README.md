@@ -23,6 +23,17 @@ ops scripts keep the last paired run's values as documented defaults).
   predicted min..max damage vs what the server actually dealt. Excludes crits,
   KO-clipped observations and Trick-transferred items — each of those, when
   unexcluded, made the bot look broken when it wasn't (see git history).
+- `golden_replay.cpp` — the behaviour-preservation gate for refactors:
+  `golden-replay <data_dir> <out.txt> [--positions N] [--agent M] [--iters I]`
+  builds seeded synthetic positions from the randbats data and dumps the
+  evaluator, the maximin, both endgame solvers, the MCTS root table (fixed
+  iterations, fixed seed) and the full `SmartAgent::choose()` pipeline
+  (stage, reason, v/d/pwin, candidate table) to a text file; two builds are
+  behaviour-identical iff the dumps are byte-identical (`fc` / `diff`). The
+  logged decisions.jsonl archive carries state summaries, not requests, so a
+  replay of real positions is not reconstructible from it — this is the
+  substitute. `--bench T [--benchpos K]` times one production-budget
+  decision (6 s, 8 worlds) on T threads and prints its iteration count.
 
 ## Python: tools/audit/
 
