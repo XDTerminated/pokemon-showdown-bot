@@ -16,6 +16,7 @@
 #include "battle/calc.h"
 #include "battle/opponent_model.h"
 #include "battle/request.h"
+#include "bot/agent/sack.h"
 #include "bot/agent/smart_agent.h"
 #include "bot/decision_log.h"
 #include "bot/eval/win_prob.h"
@@ -3142,6 +3143,54 @@ int main(int argc, char** argv) {
             }
             CHECK(std::fabs(mix - row.mixProb) < 1e-9);
         }
+    }
+
+    // --- Q5: the ONE sack policy (bot/agent/sack.h). Both former copies are
+    // pinned here, including the two divergences the code-quality review
+    // found and the behaviour chosen for them:
+    //  (a) survivesToMove is the caller's word — a doomed arrival survives
+    //      only by outspeeding; a bench candidate that lives the hit counts.
+    //  (b) after a sack (sackedBefore) the revenge pass still runs with the
+    //      earn filter (choose()'s root behaviour); pickSwitch used to skip
+    //      straight to the best revenge candidate.
+    {
+        using bot::pickSackCandidate;
+        using bot::SackCandidate;
+        // Ordering: 4x-weak last, >=90% HP preserved, chipper preferred,
+        // lowest HP goes.
+        std::vector<SackCandidate> sc = {
+            {.index = 0, .hp = 95, .chip = 30, .survivesToMove = true},
+            {.index = 1, .hp = 40, .chip = 0},
+            {.index = 2, .hp = 60, .chip = 20, .survivesToMove = true},
+            {.index = 3, .hp = 10, .chip = 50, .fourXWeak = true, .survivesToMove = true},
+        };
+        const bot::SackPick p = pickSackCandidate(sc, 100, false);
+        CHECK(p.pick && p.pick->index == 2 && !p.revengeFallback);
+        // (a) a chipper that does NOT survive to move is just fodder: the
+        // lower-HP non-chipper goes first.
+        sc[2].survivesToMove = false;
+        CHECK(pickSackCandidate(sc, 100, false).pick->index == 1);
+        // The only answer (chip >= 90% of their HP) is never sacked while an
+        // alternative exists.
+        sc[1].chip = 95;
+        CHECK(pickSackCandidate(sc, 100, false).pick->index == 2);
+        // Revenge killers are preserved unless every candidate revenges.
+        std::vector<SackCandidate> rev = {
+            {.index = 0, .hp = 30, .chip = 5, .revenge = 2},
+            {.index = 1, .hp = 50, .chip = 5, .revenge = 1},
+        };
+        CHECK(pickSackCandidate(rev, 100, false).pick->index == 0);  // lowest HP of the forced
+        rev.push_back({.index = 2, .hp = 80, .chip = 0});
+        CHECK(pickSackCandidate(rev, 100, false).pick->index == 2);  // the non-revenger goes
+        // (b) sackedBefore: the non-revenger does not EARN the turn (chip < 15,
+        // slow); a revenge candidate that earns it goes instead of the best
+        // revenge falling back — and nobody earning it is the revenge fallback.
+        rev[0].chip = 20;
+        const bot::SackPick earned = pickSackCandidate(rev, 100, true);
+        CHECK(earned.pick->index == 0 && !earned.revengeFallback);
+        rev[0].chip = 5;
+        const bot::SackPick fb = pickSackCandidate(rev, 100, true);
+        CHECK(fb.pick->index == 0 && fb.revengeFallback);  // highest revenge
     }
 
     return finishSuite("agent");

@@ -1396,15 +1396,6 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // is a candidate too — when it is the best answer, stay and
             // attack: every switch row is vetoed instead of feeding a bench
             // mon.
-            struct SackCand {
-                size_t index;
-                bool isActive;
-                double hp;
-                double chip;  // best expected attack into their active
-                int revenge;
-                bool outspeeds;
-                bool fourXWeak = false;  // 4x weak to their revealed STAB
-            };
             const Combatant oppNow = opponentCombatant(*opp, state, predicted);
             const double oppSpeed = battle::calc::effectiveSpeed(
                 oppNow, state.opponentConditions().tailwind, state.weather(), state.terrain());
@@ -1424,66 +1415,34 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 }
                 return false;
             };
-            std::vector<SackCand> sc;
-            sc.push_back({activeIdx, true, ourHp, bestAttackFrom(*activeSlot, *opp, state, &req),
-                          revengeBonus(*activeSlot, *opp, state), outspeedsOpp(*activeSlot),
-                          fourXWeakTo(*activeSlot)});
-            for (const auto& d : doomed) {
-                const auto& slot = req.team[d.index];
-                sc.push_back({d.index, false, slotHpPercent(slot),
-                              bestAttackFrom(slot, *opp, state), revengeBonus(slot, *opp, state),
-                              outspeedsOpp(slot), fourXWeakTo(slot)});
-            }
-            // Mirrors pickSwitch's sack ordering: never feed a 4x-weak mon or
-            // a healthy one while an alternative exists; a chipper must
-            // survive to move (here every candidate is doomed on arrival, so
-            // that means outspeeding); lowest HP goes.
-            const auto betterSack = [](const SackCand& a, const SackCand& b) {
-                if (a.fourXWeak != b.fourXWeak) return !a.fourXWeak;
-                const bool aFresh = a.hp >= 90, bFresh = b.hp >= 90;
-                if (aFresh != bFresh) return !aFresh;  // never sack a healthy mon first
-                const bool aChips = a.chip > 0 && a.outspeeds;
-                const bool bChips = b.chip > 0 && b.outspeeds;
-                if (aChips != bChips) return aChips;  // prefer one that still chips
-                return a.hp < b.hp;                   // lowest HP goes
+            // Every candidate here is doomed on arrival, so "survives to
+            // move" means outspeeding (sack.h).
+            const auto sackCand = [&](size_t index, bool isActive, const battle::TeamSlot& slot,
+                                      double hp) {
+                const bool fast = outspeedsOpp(slot);
+                return SackCandidate{
+                    .index = index,
+                    .isActive = isActive,
+                    .hp = hp,
+                    .chip = bestAttackFrom(slot, *opp, state, isActive ? &req : nullptr),
+                    .revenge = revengeBonus(slot, *opp, state),
+                    .outspeeds = fast,
+                    .fourXWeak = fourXWeakTo(slot),
+                    .survivesToMove = fast};
             };
-            // Sack memory (mirrors pickSwitch): after ONE feed to this enemy
-            // mon the next candidate must earn the turn (chip >= 15% or
-            // outspeed-and-threaten); otherwise the best revenge candidate's
-            // row stays open instead of another donation.
+            std::vector<SackCandidate> sc;
+            sc.push_back(sackCand(activeIdx, true, *activeSlot, ourHp));
+            for (const auto& d : doomed) {
+                sc.push_back(
+                    sackCand(d.index, false, req.team[d.index], slotHpPercent(req.team[d.index])));
+            }
+            // Sack memory: after ONE feed to this enemy mon the next candidate
+            // must earn the turn; otherwise the best revenge candidate's row
+            // stays open instead of another donation.
             const std::string oppId = util::toId(opp->species);
             const auto sbIt = sacksAgainst_.find(oppId);
             const bool sackedBefore = sbIt != sacksAgainst_.end() && sbIt->second >= 1;
-            const auto earns = [](const SackCand& c) {
-                return c.chip >= 15.0 || (c.outspeeds && c.chip > 0);
-            };
-            // Never sack the ONLY mon whose best attack covers >=90% of the
-            // win-condition's HP.
-            int answers = 0;
-            for (const auto& c : sc) {
-                if (c.chip >= 0.9 * oppHp) ++answers;
-            }
-            const auto isOnlyAnswer = [&](const SackCand& c) {
-                return answers == 1 && c.chip >= 0.9 * oppHp;
-            };
-            const SackCand* pick = nullptr;
-            for (const bool preserveRevenge : {true, false}) {
-                for (const auto& c : sc) {
-                    if (preserveRevenge && c.revenge > 0) continue;
-                    if (sc.size() > 1 && isOnlyAnswer(c)) continue;
-                    if (sackedBefore && !earns(c)) continue;
-                    if (!pick || betterSack(c, *pick)) pick = &c;
-                }
-                if (pick) break;  // only fall back to revenge killers if forced
-            }
-            if (!pick && sackedBefore) {  // nobody earns it: best revenge goes
-                for (const auto& c : sc) {
-                    if (!pick || c.revenge > pick->revenge ||
-                        (c.revenge == pick->revenge && c.chip > pick->chip)) {
-                        pick = &c;
-                    }
-                }
-            }
+            const SackCandidate* pick = pickSackCandidate(sc, oppHp, sackedBefore).pick;
             for (const auto& d : doomed) {
                 if (!pick || pick->isActive || d.index != pick->index) {
                     ctx.usSwitchVeto[d.index] = true;

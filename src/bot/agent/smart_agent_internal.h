@@ -12,6 +12,7 @@
 #include "battle/battle_state.h"
 #include "battle/calc.h"
 #include "battle/request.h"
+#include "bot/agent/sack.h"
 #include "bot/search/search_internal.h"
 #include "data/dex.h"
 
