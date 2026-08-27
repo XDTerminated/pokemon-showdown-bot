@@ -81,7 +81,15 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
     if (msg.type == "-weather") {
         // |-weather|RainDance / |-weather|none  ([upkeep] repeats keep it set)
         // |-weather|SunnyDay|[from] ability: Drought|[of] p2a: Torkoal
-        if (!args.empty()) weather_ = (args[0] == "none") ? "" : args[0];
+        // Gen 9 announces snow as "Snowscape" (legacy logs: "Snow"); the calc
+        // and the sim key every snow effect on "Snow", so alias at the source
+        // (audit M1: observed snow did nothing — Falinks CC into Abomasnow
+        // priced 260-308 vs the server's 174-206).
+        if (!args.empty()) {
+            weather_ = (args[0] == "none")                             ? ""
+                       : (args[0] == "Snowscape" || args[0] == "Hail") ? "Snow"
+                                                                       : args[0];
+        }
         harvestSourceTags(msg);
         return;
     }
@@ -169,6 +177,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             ourLeechSeed_ = keepPassed && ourLeechSeed_;
             ourConfused_ = keepPassed && ourConfused_;
             ourEncored_ = false;
+            ourTypesOverride_.clear();  // typechange reverts on switch-out
             ourTurnsOnField_ = 0;
             ourActiveAbility_.clear();
             if (args.size() > 1) {  // -transform snapshots these
@@ -211,29 +220,31 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             else if (what.find("encore") != std::string::npos)
                 enc = start;
         };
+        // Type change (Protean/Libero, Soak, ...): the server states the FULL
+        // new typing, slash-joined ("Water/Flying"). Every typechange start
+        // looks the same regardless of its [from]. Tracked for BOTH sides:
+        // the request never states our own types either.
+        const auto applyTypechange = [&](std::vector<std::string>& override) {
+            if (what != "typechange") return;
+            override.clear();
+            if (start && args.size() > 2) {
+                const std::string& joined = args[2];
+                for (size_t pos = 0; pos < joined.size();) {
+                    size_t slash = joined.find('/', pos);
+                    if (slash == std::string::npos) slash = joined.size();
+                    if (slash > pos) override.push_back(joined.substr(pos, slash - pos));
+                    pos = slash + 1;
+                }
+            }
+        };
         if (opponentSide) {
             if (ObservedPokemon* mon = findOpponent(args[0])) {
                 apply(mon->substitute, mon->leechSeed, mon->confused, mon->encored);
-                // Type change (Protean/Libero, Soak, ...): the server states
-                // the FULL new typing, slash-joined ("Water/Flying"). Every
-                // typechange start looks the same regardless of its [from].
-                if (what == "typechange") {
-                    mon->typesOverride.clear();
-                    if (start && args.size() > 2) {
-                        const std::string& joined = args[2];
-                        for (size_t pos = 0; pos < joined.size();) {
-                            size_t slash = joined.find('/', pos);
-                            if (slash == std::string::npos) slash = joined.size();
-                            if (slash > pos) {
-                                mon->typesOverride.push_back(joined.substr(pos, slash - pos));
-                            }
-                            pos = slash + 1;
-                        }
-                    }
-                }
+                applyTypechange(mon->typesOverride);
             }
         } else {
             apply(ourSubstitute_, ourLeechSeed_, ourConfused_, ourEncored_);
+            applyTypechange(ourTypesOverride_);
         }
         harvestSourceTags(msg);  // |-start|...|confusion|[from] ability: Poison Puppeteer|[of]
     }

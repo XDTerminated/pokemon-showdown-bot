@@ -166,6 +166,10 @@ public:
     bool ourLeechSeed() const { return ourLeechSeed_; }
     bool ourConfused() const { return ourConfused_; }
     bool ourEncored() const { return ourEncored_; }
+    // Our active's live typing from a |-start|...|typechange| line (Protean /
+    // Libero, Soak, Reflect Type): the request never states types. Empty when
+    // no change is standing; cleared when our active leaves the field.
+    const std::vector<std::string>& ourTypesOverride() const { return ourTypesOverride_; }
     // Turns until OUR Future Sight / Wish click is legal again (re-clicking
     // while one is pending -fails; observed: Future Sight twice in a row).
     // Set on our |move|, decremented on each |turn|.
@@ -219,6 +223,7 @@ private:
     bool trickRoom_ = false;
     bool ourSubstitute_ = false, ourLeechSeed_ = false, ourConfused_ = false;
     bool ourEncored_ = false;
+    std::vector<std::string> ourTypesOverride_;
     int ourTurnsOnField_ = 0;
     int turn_ = 0;
     int ourFutureSightPending_ = 0;
