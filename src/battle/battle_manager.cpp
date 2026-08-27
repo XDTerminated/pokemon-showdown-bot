@@ -443,25 +443,12 @@ void BattleManager::observeTurnOrder(ActiveBattle& state, const protocol::Messag
     const data::MoveData* second = dex_.move(util::toId(msg.args[1]));
     if (!first || !second || first->priority != second->priority) return;
 
-    // Conditions that legitimately explain them moving first: skip the read.
-    if (state.state.trickRoom()) return;  // order is inverted: the slower mon goes first
-    if (!state.state.weather().empty()) return;
-    if (state.state.opponentBoosts().spe != 0 || opp->status == "par") return;
-    if (state.state.opponentConditions().tailwind || state.state.ourConditions().tailwind) {
-        return;
-    }
+    // Conditions that legitimately explain them moving first (weather, Trick
+    // Room, boosts, paralysis, Tailwind, Booster Energy, speed abilities,
+    // terrain-sourced speed and Grassy Glide priority): skip the read. The
+    // predicate lives in opponent_model so it is unit-tested (S12).
+    if (battle::speedExplainedWithoutScarf(state.state, *opp, state.firstMoveId, dex_)) return;
     const battle::PredictedSet predicted = battle::predictSet(*opp, dex_);
-    for (const char* fast : {"boosterenergy"}) {
-        for (const auto& item : predicted.possibleItems) {
-            if (item == fast) return;
-        }
-    }
-    for (const char* a : {"swiftswim", "chlorophyll", "sandrush", "slushrush", "unburden",
-                          "quickfeet", "prankster"}) {
-        for (const auto& ability : predicted.possibleAbilities) {
-            if (ability == a) return;
-        }
-    }
 
     const data::Species* species = dex_.species(opp->species);
     if (!species) return;
@@ -473,7 +460,10 @@ void BattleManager::observeTurnOrder(ActiveBattle& state, const protocol::Messag
         }
         if (scarfPossible) {
             std::cout << "[battle] Inferred Choice Scarf on " << opp->species << "\n";
-            opp->item = "choicescarf";
+            // Through noteItem, like every other item reveal: originalItem
+            // and the set-inference evidence path stay consistent (S12; a
+            // bare `item` write left originalItem empty).
+            battle::BattleState::noteItem(*opp, "choicescarf");
         }
     }
 }

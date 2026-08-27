@@ -2253,6 +2253,72 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- S12: a Choice lock is a field condition. predictSet collapses to
+    // lastMove only while the mon is ACTIVE; on the bench its set is the
+    // whole pool again. ---
+    {
+        battle::ObservedPokemon obs;
+        obs.species = "Chien-Pao";
+        obs.details = "Chien-Pao, L72";
+        obs.item = "choiceband";
+        obs.lastMove = "iciclecrash";
+        obs.active = true;
+        auto p = battle::predictSet(obs, dex);
+        CHECK(p.possibleMoves.size() == 1 && p.possibleMoves[0] == "iciclecrash");
+        obs.active = false;
+        p = battle::predictSet(obs, dex);
+        CHECK(p.possibleMoves.size() > 1);
+        CHECK(contains(p.possibleMoves, "iciclecrash"));
+    }
+
+    // --- S12: the turn-order Scarf read fires only when NO other explanation
+    // for them outspeeding us is live. Terrain-sourced speed and priority
+    // were unguarded: Grassy Glide's +1 under Grassy Terrain (the dex carries
+    // priority 0) and Quark Drive / Surge Surfer under Electric Terrain. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-s12\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n";
+        const battle::BattleState grassy = makeState(
+            base +
+            "|switch|p2a: Foe|Rillaboom, L80|100/100\n"
+            "|-fieldstart|move: Grassy Terrain|[from] ability: Grassy Surge|[of] p2a: Foe\n"
+            "|turn|1\n");
+        const battle::ObservedPokemon& rilla = grassy.opponentTeam()[0];
+        CHECK(grassy.terrain() == "grassyterrain");
+        CHECK(battle::speedExplainedWithoutScarf(grassy, rilla, "grassyglide", dex));
+        CHECK(!battle::speedExplainedWithoutScarf(grassy, rilla, "woodhammer", dex));
+        // Without the terrain Grassy Glide is an ordinary priority-0 move.
+        const battle::BattleState plain =
+            makeState(base + "|switch|p2a: Foe|Rillaboom, L80|100/100\n|turn|1\n");
+        CHECK(!battle::speedExplainedWithoutScarf(plain, plain.opponentTeam()[0], "grassyglide",
+                                                  dex));
+
+        // Iron Crown: Quark Drive, no Booster Energy in its item pool — only
+        // Electric Terrain explains the speed.
+        const battle::BattleState electric = makeState(base +
+                                                       "|switch|p2a: Foe|Iron Crown, L79|100/100\n"
+                                                       "|-fieldstart|move: Electric Terrain\n"
+                                                       "|turn|1\n");
+        const battle::ObservedPokemon& crown = electric.opponentTeam()[0];
+        CHECK(!contains(battle::predictSet(crown, dex).possibleItems, "boosterenergy"));
+        CHECK(battle::speedExplainedWithoutScarf(electric, crown, "tachyoncutter", dex));
+        const battle::BattleState noTerrain =
+            makeState(base + "|switch|p2a: Foe|Iron Crown, L79|100/100\n|turn|1\n");
+        CHECK(!battle::speedExplainedWithoutScarf(noTerrain, noTerrain.opponentTeam()[0],
+                                                  "tachyoncutter", dex));
+        // The pre-existing guards still hold through the shared predicate.
+        const battle::BattleState para = makeState(
+            base + "|switch|p2a: Foe|Iron Crown, L79|100/100\n|-status|p2a: Foe|par\n|turn|1\n");
+        CHECK(
+            battle::speedExplainedWithoutScarf(para, para.opponentTeam()[0], "tachyoncutter", dex));
+        const battle::BattleState tr = makeState(
+            base +
+            "|switch|p2a: Foe|Iron Crown, L79|100/100\n|-fieldstart|move: Trick Room\n|turn|1\n");
+        CHECK(battle::speedExplainedWithoutScarf(tr, tr.opponentTeam()[0], "tachyoncutter", dex));
+    }
+
     // --- S1: the root's damage-pessimism item is a GUESS, and a guessed
     // Choice Band must not lock the mon into its first click. Chien-Pao has
     // a Choice Band Wallbreaker role and a Boots Setup role; after Icicle

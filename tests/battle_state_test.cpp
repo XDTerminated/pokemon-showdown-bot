@@ -802,6 +802,22 @@ int main() {
         CHECK(!st.trickRoom());
         st = feed("|-fieldstart|move: Psychic Terrain\n");
         CHECK(!st.trickRoom() && st.terrain() == "psychicterrain");
+
+        // S12: leaving the field ends a Choice lock — the OUTGOING mon's
+        // lastMove is cleared, so a benched Scarf pivot is not modeled as
+        // locked into its last click (predictSet collapses on lastMove).
+        st = feed("|move|p2a: Foe|Volt Switch|p1a: Us\n");
+        CHECK(st.opponentTeam()[0].lastMove == "voltswitch");  // live lock while active
+        st = feed(
+            "|move|p2a: Foe|Volt Switch|p1a: Us\n"
+            "|switch|p2a: Other|Great Tusk, L77|100/100|[from] Volt Switch\n");
+        CHECK(st.opponentTeam()[0].lastMove.empty());  // benched: no lock to carry
+        CHECK(st.opponentTeam()[1].lastMove.empty());  // arrival starts unlocked
+        // noteItem (public for the manager's Scarf read, S12) records BOTH the
+        // live item and the generated item, exactly like a logged reveal.
+        battle::ObservedPokemon fresh;
+        battle::BattleState::noteItem(fresh, "choicescarf");
+        CHECK(fresh.item == "choicescarf" && fresh.originalItem == "choicescarf");
     }
 
     return finishSuite("battle-state");

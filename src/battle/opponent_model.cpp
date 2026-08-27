@@ -273,9 +273,12 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
         }
     }
 
-    // A known Choice item locks them into their last-used move until they switch.
+    // A known Choice item locks them into their last-used move until they
+    // switch — so only while they are ON the field: a benched Scarf pivot's
+    // set is its whole pool again (S12; the bench model collapsed to Volt
+    // Switch and read the mon as harmless).
     const std::string& knownItem = mon.item;
-    if (!mon.lastMove.empty() &&
+    if (mon.active && !mon.lastMove.empty() &&
         (knownItem == "choiceband" || knownItem == "choicespecs" || knownItem == "choicescarf")) {
         predicted.possibleMoves = {mon.lastMove};
         predicted.guaranteedMoves = {mon.lastMove};
@@ -287,6 +290,31 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
     // exhaustion does not change.
     dropExhaustedMoves(predicted.possibleMoves, mon, dex);
     return predicted;
+}
+
+bool speedExplainedWithoutScarf(const BattleState& state, const ObservedPokemon& opp,
+                                const std::string& firstMoveId, const data::Dex& dex) {
+    if (state.trickRoom()) return true;         // order is inverted: the slower mon goes first
+    if (!state.weather().empty()) return true;  // Swift Swim / Chlorophyll / Sand Rush / Slush Rush
+    if (opp.active && state.opponentBoosts().spe != 0) return true;
+    if (opp.status == "par") return true;
+    if (state.opponentConditions().tailwind || state.ourConditions().tailwind) return true;
+    // Terrain-sourced speed and priority the dex numbers do not carry.
+    const std::string& terrain = state.terrain();
+    if (terrain == "grassyterrain" && firstMoveId == "grassyglide") return true;
+    const PredictedSet predicted = predictSet(opp, dex);
+    if (contains(predicted.possibleItems, "boosterenergy")) return true;
+    for (const char* a : {"swiftswim", "chlorophyll", "sandrush", "slushrush", "unburden",
+                          "quickfeet", "prankster"}) {
+        if (containsId(predicted.possibleAbilities, a)) return true;
+    }
+    if (terrain == "electricterrain") {
+        for (const char* a : {"quarkdrive", "surgesurfer"}) {
+            if (containsId(predicted.possibleAbilities, a)) return true;
+        }
+    }
+    // Protosynthesis needs sun (weather, above) or Booster Energy (above).
+    return false;
 }
 
 SampledRevealed sampleRevealedSet(const ObservedPokemon& mon, const data::Dex& dex,
