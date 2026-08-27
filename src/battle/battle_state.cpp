@@ -6,6 +6,7 @@
 
 #include "battle/request.h"
 #include "util/ids.h"
+#include "util/parse.h"
 
 namespace battle {
 
@@ -35,8 +36,8 @@ int ObservedPokemon::hpPercent() const {
     if (fainted) return 0;
     size_t slash = condition.find('/');
     if (slash == std::string::npos) return isFaintedCondition(condition) ? 0 : 100;
-    int num = std::atoi(condition.c_str());
-    int den = std::atoi(condition.c_str() + slash + 1);
+    int num = util::parseInt(condition);
+    int den = util::parseInt(std::string_view(condition).substr(slash + 1));
     return den > 0 ? (num * 100) / den : 100;
 }
 
@@ -75,7 +76,7 @@ bool BattleState::observeFieldLine(const protocol::Message& msg, const std::stri
         oppSwitchForced_ = false;
         ourMovedThisTurn_ = oppMovedThisTurn_ = false;
         ourSwitchedThisTurn_ = oppSwitchedThisTurn_ = false;
-        turn_ = args.empty() ? turn_ + 1 : std::atoi(args[0].c_str());
+        turn_ = args.empty() ? turn_ + 1 : util::parseInt(args[0]);
         if (ourFutureSightPending_ > 0) --ourFutureSightPending_;
         if (ourWishPending_ > 0) --ourWishPending_;
         tickTimers();
@@ -135,7 +136,7 @@ bool BattleState::observeFieldLine(const protocol::Message& msg, const std::stri
     }
     if (msg.type == "-boost" || msg.type == "-unboost") {
         if (args.size() > 2) {
-            int delta = std::atoi(args[2].c_str());
+            int delta = util::parseInt(args[2]);
             applyBoost(args[0], args[1], msg.type == "-boost" ? delta : -delta);
         }
         harvestSourceTags(msg);  // |-boost|...|[from] ability: Intimidate|[of] ...
@@ -144,7 +145,7 @@ bool BattleState::observeFieldLine(const protocol::Message& msg, const std::stri
     if (msg.type == "-setboost") {
         // |-setboost|p2a: Eiscue|atk|6 (Belly Drum, Anger Point): an absolute
         // stage, not a delta.
-        if (args.size() > 2) setBoost(args[0], args[1], std::atoi(args[2].c_str()));
+        if (args.size() > 2) setBoost(args[0], args[1], util::parseInt(args[2]));
         return true;
     }
     if (msg.type == "-clearnegativeboost") {

@@ -233,7 +233,7 @@ size_t bestReplacement(const SimSide& side, const SimSide& other, const SimState
 // keeps the sim deterministic). applySwitch does the bookkeeping — boosts /
 // volatiles / tox ramp cleared, entry hazards applied.
 void phazeOut(SimState& st, bool ours, const data::Dex& dex) {
-    const SimSide& side = ours ? st.us : st.them;
+    const SimSide& side = st.side(ours);
     for (size_t i = 0; i < side.mons.size(); ++i) {
         if (i == side.active || side.mons[i].fainted()) continue;
         applySwitch(st, ours, i, dex);
@@ -244,8 +244,8 @@ void phazeOut(SimState& st, bool ours, const data::Dex& dex) {
 // U-turn class: the user leaves for the greedy replacement. Baton Pass hands
 // over boosts and the Substitute; Shed Tail a fresh Substitute.
 void pivotOut(SimState& st, bool ours, bool passBoosts, bool passSub, const data::Dex& dex) {
-    SimSide& side = ours ? st.us : st.them;
-    const SimSide& other = ours ? st.them : st.us;
+    SimSide& side = st.side(ours);
+    const SimSide& other = st.other(ours);
     const size_t to = bestReplacement(side, other, st, dex);
     if (to == side.active) return;  // nobody to pivot to
     const SimMon& outgoing = side.mons[side.active];
@@ -313,8 +313,8 @@ void pivotOut(SimState& st, bool ours, bool passBoosts, bool passSub, const data
 // mode rolls every one of them; forced mode executes the solver's branch.
 bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::Dex& dex,
                const MoveOpts& o) {
-    SimSide& atkSide = ours ? st.us : st.them;
-    SimSide& defSide = ours ? st.them : st.us;
+    SimSide& atkSide = st.side(ours);
+    SimSide& defSide = st.other(ours);
     SimMon& attacker = atkSide.mons[atkSide.active];
     SimMon& defender = defSide.mons[defSide.active];
     const data::MoveData* move = dex.move(moveId);
@@ -527,7 +527,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             o2.forcedBlocked = false;
             o2.forceAct = true;
             applyMove(st, !ours, moveId, dex, o2);
-            SimMon& bouncer = (ours ? st.them : st.us).mons[(ours ? st.them : st.us).active];
+            SimMon& bouncer = st.other(ours).mons[st.other(ours).active];
             bouncer.lastMove = keepLast;
             bouncer.protectCount = keepProtect;
             bouncer.choiceLock = keepChoice;
@@ -1355,8 +1355,8 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
 // Toxic Spikes grounding read the mon's OWN typing, not a copied one. Shared
 // by applySwitch and replaceFainted so post-KO replacements pay hazards too.
 void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
-    SimSide& side = ours ? st.us : st.them;
-    SimSide& otherSide = ours ? st.them : st.us;
+    SimSide& side = st.side(ours);
+    SimSide& otherSide = st.other(ours);
     SimMon& m = side.mons[side.active];
     m.turnsOnField = 0;
     m.truantNext = false;  // a fresh switch-in acts on its first turn
@@ -1536,7 +1536,7 @@ void leaveField(SimMon& out) {
 }
 
 void applySwitch(SimState& st, bool ours, size_t to, const data::Dex& dex) {
-    SimSide& side = ours ? st.us : st.them;
+    SimSide& side = st.side(ours);
     if (to >= side.mons.size() || to == side.active) return;
     if (side.mons[to].fainted()) return;
     leaveField(side.mons[side.active]);
@@ -1554,8 +1554,8 @@ void applySwitchAction(SimState& st, bool ours, const Action& a, const data::Dex
 
 // Greedy replacement after a faint: best expected damage into their active.
 void replaceFainted(SimState& st, bool ours, const data::Dex& dex) {
-    SimSide& side = ours ? st.us : st.them;
-    const SimSide& other = ours ? st.them : st.us;
+    SimSide& side = st.side(ours);
+    const SimSide& other = st.other(ours);
     if (!side.mons[side.active].fainted()) return;
     const size_t bestIdx = bestReplacement(side, other, st, dex);
     if (bestIdx == side.active) return;
@@ -1573,8 +1573,8 @@ void replaceFainted(SimState& st, bool ours, const data::Dex& dex) {
 // --- end of turn ------------------------------------------------------------------
 
 void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex) {
-    SimSide& side = ours ? st.us : st.them;
-    SimSide& other = ours ? st.them : st.us;
+    SimSide& side = st.side(ours);
+    SimSide& other = st.other(ours);
     // Delayed-move locks tick down whether or not the active survived.
     if (side.futureSightPending > 0) --side.futureSightPending;
     // Side conditions expire (0 = unknown remaining: never expires here).

@@ -196,8 +196,8 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
 
 // Quick 1-turn heuristic for pruning deeper plies.
 double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex& dex) {
-    const SimSide& atk = ours ? s.us : s.them;
-    const SimSide& def = ours ? s.them : s.us;
+    const SimSide& atk = s.side(ours);
+    const SimSide& def = s.other(ours);
     // Keep switches competitive but not dominant. OPPONENT switches are worth
     // more (30): with the sampled bench their pivots are real rows now, and at
     // 20 they were pruned before deeper plies could see the counter-switch.
@@ -245,8 +245,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
                  const RootContext& root) {
     const data::MoveData* m = dex.move(moveId);
     if (!m) return false;
-    const SimSide& atkSide = ours ? s.us : s.them;
-    const SimSide& defSide = ours ? s.them : s.us;
+    const SimSide& atkSide = s.side(ours);
+    const SimSide& defSide = s.other(ours);
     const SimMon& user = atkSide.mons[atkSide.active];
     const SimMon& target = defSide.mons[defSide.active];
     // Root union flags exist for THEIR mons only (the target of OUR click).

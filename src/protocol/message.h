@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace protocol {
@@ -16,7 +17,7 @@ struct Message {
 };
 
 // A websocket frame can hold many lines, optionally prefixed by a ">room" line.
-std::vector<Message> parseFrame(const std::string& payload);
+std::vector<Message> parseFrame(std::string_view payload);
 
 // Rejoin args with '|' — needed where a value itself contains pipes (e.g. challstr).
 std::string joinArgs(const std::vector<std::string>& args, size_t fromIndex = 0);

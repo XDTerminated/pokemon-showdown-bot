@@ -266,8 +266,8 @@ inline bool moveClassDisabled(const SimMon& attacker, const data::MoveData& move
 // 2/300 golden positions, so it waits for a measured commit.)
 inline bool statusMoveFails(const SimState& s, bool ours, const std::string& moveId,
                             const data::MoveData& move, const data::Dex& dex) {
-    const SimSide& atkSide = ours ? s.us : s.them;
-    const SimSide& defSide = ours ? s.them : s.us;
+    const SimSide& atkSide = s.side(ours);
+    const SimSide& defSide = s.other(ours);
     const SimMon& user = atkSide.mons[atkSide.active];
     const SimMon& target = defSide.mons[defSide.active];
     if (move.targetsFoe) {
