@@ -12,8 +12,9 @@
 namespace bot {
 
 std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::BattleState& state) {
+    predictCache_.clear();
     const battle::ObservedPokemon* opp = state.opponentActive();
-    lastPWin_ = contextPWin(req, state, 0.0);
+    readout_.pwin = contextPWin(req, state, 0.0);
 
     struct Candidate {
         size_t index;
@@ -33,7 +34,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
     bool oppSetsUp = false, oppItemDependent = false;
     double avertedCensus = 0;
     if (opp) {
-        const battle::PredictedSet oppPred = battle::predictSet(*opp, dex_);
+        const battle::PredictedSet oppPred = predictFor(*opp);
         for (const auto& mid : oppPred.possibleMoves) {
             if (search::isSetupMoveId(mid)) oppSetsUp = true;
         }
@@ -80,7 +81,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
             chipDamage = chip;
             score += chip;
 
-            const battle::PredictedSet predicted = battle::predictSet(*opp, dex_);
+            const battle::PredictedSet predicted = predictFor(*opp);
             Combatant cand = ourCombatant(slot, state, false);
             applyStickyWebOnEntry(cand, state.ourConditions());  // it arrives at -1 Spe
             const Combatant oppC = opponentCombatant(*opp, state, predicted);
@@ -125,7 +126,8 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
                          fourXWeak, thrTypical, thrMax});
     }
     if (cands.empty()) {
-        lastDecision_ = "bailout: no switch candidates";
+        readout_.stage = Stage::Bailout;
+        readout_.reason = "bailout: no switch candidates";
         return "default";
     }
 
@@ -149,7 +151,8 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
     // the battle and the survival-margin ranking below holds instead.
     const auto sackIt = opp ? sacksAgainst_.find(util::toId(opp->species)) : sacksAgainst_.end();
     const bool sackCapped = sackIt != sacksAgainst_.end() && sackIt->second >= 2;
-    if (!anySafe && opp && !sackCapped && sweepCostsPWin(*opp, req, state, 0.0)) {
+    if (gates_.scoredSack && !anySafe && opp && !sackCapped &&
+        sweepCostsPWin(*opp, req, state, 0.0)) {
         // Breakability gate: when no living mon's best chip per turn beats the
         // threat's per-turn recovery, every sack is pure donation into an
         // unbreakable wall — hold the line with the best survival-margin
@@ -160,9 +163,10 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
                 if (!hold || c.survivalMargin > hold->survivalMargin) hold = &c;
             }
             turnsSinceSwitch_ = 0;
-            lastDecision_ = "hold vs unbreakable";
-            lastThreatTypical_ = hold->thrTypical;
-            lastThreatMax_ = hold->thrMax;
+            readout_.stage = Stage::SackHold;
+            readout_.reason = "hold vs unbreakable";
+            readout_.threatTypical = hold->thrTypical;
+            readout_.threatMax = hold->thrMax;
             return "switch " + std::to_string(hold->index + 1);
         }
         // Sack policy: the LOWEST-HP mon that still chips goes; a chipper must
@@ -229,16 +233,18 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
                 }
             }
             turnsSinceSwitch_ = 0;
-            lastDecision_ = "switch-revenge after sack cap";
-            lastThreatTypical_ = rev->thrTypical;
-            lastThreatMax_ = rev->thrMax;
+            readout_.stage = Stage::SackRevenge;
+            readout_.reason = "switch-revenge after sack cap";
+            readout_.threatTypical = rev->thrTypical;
+            readout_.threatMax = rev->thrMax;
             return "switch " + std::to_string(rev->index + 1);
         }
         ++sacksAgainst_[oppId];
         turnsSinceSwitch_ = 0;
-        lastDecision_ = "switch-sack lowest-hp chipper vs sweeper";
-        lastThreatTypical_ = sack->thrTypical;
-        lastThreatMax_ = sack->thrMax;
+        readout_.stage = Stage::Sack;
+        readout_.reason = "switch-sack lowest-hp chipper vs sweeper";
+        readout_.threatTypical = sack->thrTypical;
+        readout_.threatMax = sack->thrMax;
         return "switch " + std::to_string(sack->index + 1);
     }
     double bestMargin = -1e9;
@@ -256,16 +262,18 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
         }
     }
     if (best.empty()) {
-        lastDecision_ = "bailout: no rankable switch";
+        readout_.stage = Stage::Bailout;
+        readout_.reason = "bailout: no rankable switch";
         return "default";
     }
     turnsSinceSwitch_ = 0;
-    lastDecision_ = "switch-pick score=" + std::to_string(static_cast<int>(bestScore));
+    readout_.stage = Stage::SwitchPick;
+    readout_.reason = "switch-pick score=" + std::to_string(static_cast<int>(bestScore));
     size_t pick = best[std::uniform_int_distribution<size_t>(0, best.size() - 1)(rng_)];
     for (const auto& c : cands) {
         if (c.index == pick) {
-            lastThreatTypical_ = c.thrTypical;
-            lastThreatMax_ = c.thrMax;
+            readout_.threatTypical = c.thrTypical;
+            readout_.threatMax = c.thrMax;
         }
     }
     return "switch " + std::to_string(pick + 1);

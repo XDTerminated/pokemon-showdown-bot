@@ -6,7 +6,6 @@
 #include <cstdio>
 #include <string>
 
-#include "bot/eval/win_prob_net.h"
 #include "bot/search/endgame.h"
 #include "check.h"
 #include "data/dex.h"
@@ -156,8 +155,10 @@ int main(int argc, char** argv) {
         regi.c.boosts.def = 4;
         s.them.mons.push_back(regi);
         const double noFlag = evaluate(s, dex);
-        s.them.mons[0].bodyPressThreat = true;
-        const double withFlag = evaluate(s, dex);
+        RootContext ctx;
+        ctx.themFlags.resize(1);
+        ctx.themFlags[0].bodyPress = true;
+        const double withFlag = evaluate(s, dex, ctx);
         CHECK(withFlag <= noFlag - 50);  // +4 Body Press census dwarfs the unboosted one
     }
 
@@ -554,9 +555,9 @@ int main(int argc, char** argv) {
             }
             return false;
         };
-        const auto filtered = [&](const SimState& state) {
+        const auto filtered = [&](const SimState& state, const RootContext& ctx = kNoRoot) {
             std::vector<Action> actions = legalActionsFor(state.us, false, dex);
-            filterUselessMoves(actions, state, true, dex);
+            filterUselessMoves(actions, state, true, dex, ctx);
             return actions;
         };
         CHECK(!hasRest(filtered(s)));  // healthy setup carrier: sleep = free turns
@@ -564,9 +565,11 @@ int main(int argc, char** argv) {
         CHECK(hasRest(filtered(s)));  // opponent below half: Rest is usable again
         s.them.mons[0].c.hpPercent = 100;
         s.them.mons[0].moves = {"hornleech"};
-        CHECK(hasRest(filtered(s)));        // no setup move anywhere: fine
-        s.them.mons[0].setupThreat = true;  // union has setup even if this set doesn't
-        CHECK(!hasRest(filtered(s)));
+        CHECK(hasRest(filtered(s)));  // no setup move anywhere: fine
+        RootContext ctx;              // union has setup even if this set doesn't
+        ctx.themFlags.resize(1);
+        ctx.themFlags[0].setup = true;
+        CHECK(!hasRest(filtered(s, ctx)));
     }
 
     // --- Turn-loss modeling: a statused attacker's expected damage is
@@ -867,9 +870,9 @@ int main(int argc, char** argv) {
         SimMon chomp = makeMon(dex, "Garchomp", 80, {"swordsdance", "stoneedge"});
         s.us.mons.push_back(chomp);
         s.them.mons.push_back(makeMon(dex, "Skarmory", 80, {"whirlwind", "bravebird"}));
-        const auto hasSd = [&dex](const SimState& state) {
+        const auto hasSd = [&dex](const SimState& state, const RootContext& ctx = kNoRoot) {
             std::vector<Action> actions = legalActionsFor(state.us, false, dex);
-            filterUselessMoves(actions, state, true, dex);
+            filterUselessMoves(actions, state, true, dex, ctx);
             for (const auto& a : actions) {
                 if (a.kind == Action::Move && a.moveId == "swordsdance") return true;
             }
@@ -882,8 +885,10 @@ int main(int argc, char** argv) {
         SimState u = s;
         u.them.mons[0].moves = {"bravebird"};
         CHECK(hasSd(u));
-        u.them.mons[0].phazeThreat = true;
-        CHECK(!hasSd(u));
+        RootContext phazeCtx;
+        phazeCtx.themFlags.resize(1);
+        phazeCtx.themFlags[0].phaze = true;
+        CHECK(!hasSd(u, phazeCtx));
     }
 
     // --- Once-per-stay: No Retreat fails on a repeat during the same stay;
@@ -971,8 +976,10 @@ int main(int argc, char** argv) {
         painSplit.us.mons.push_back(makeMon(dex, "Pikachu", 80, {"quickattack"}));
         painSplit.them.mons.push_back(makeMon(dex, "Dunsparce", 84, {"bodyslam", "coil"}));
         const double noHeal = evaluate(painSplit, dex);
-        painSplit.them.mons[0].painSplitThreat = true;  // union carries Pain Split
-        const double withPainSplit = evaluate(painSplit, dex);
+        RootContext psCtx;  // union carries Pain Split
+        psCtx.themFlags.resize(1);
+        psCtx.themFlags[0].painSplit = true;
+        const double withPainSplit = evaluate(painSplit, dex, psCtx);
         CHECK(withPainSplit <= noHeal - 200);
 
         // Wish is SUSTAINED recovery (it lands the turn AFTER the click, but
@@ -2496,17 +2503,6 @@ int main(int argc, char** argv) {
         s.them.mons.push_back(a);
         const EndgameResult tie = endgameSolve1v1(s, dex, 6);
         CHECK(tie.solved && std::abs(tie.bestValue - 0.5) < 0.05);
-    }
-
-    // --- Value-head parity: the exported net reproduces sklearn's outputs on
-    // its embedded reference vectors (guards transpose/scaler export bugs). ---
-    {
-        for (int i = 0; i < 5; ++i) {
-            const double got =
-                bot::vh::winProbabilityNet(&bot::vh::kTestInputs[i * bot::vh::kFeatures]);
-            CHECK(std::abs(got - bot::vh::kTestOutputs[i]) < 1e-6);
-            CHECK(got > 0.0 && got < 1.0);
-        }
     }
 
     // ===== Step 1 simulator group (docs/master-plan-2026-08-26.md) =====

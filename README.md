@@ -99,6 +99,10 @@ All keys (defaults from `src/util/config.h`):
 | `search_depth` | `2` | Simulated turns the `smart` (maximin) agent looks ahead. |
 | `search_time_ms` | `6000` | MCTS wall-clock budget per decision. |
 | `sample_worlds` | `8` | Opponent-set samples per decision (MCTS). |
+| `search_iterations` | `0` | `> 0`: every MCTS world runs exactly this many iterations and the endgame solvers get no wall clock — decisions become a pure function of position + seed (golden replays). `0` = `search_time_ms`. |
+| `search_threads` | `0` | Threads the K sampled worlds (MCTS + endgame solvers) run on per decision; `0` = logical CPUs. Each world keeps its per-world budget, so wall clock per decision drops ~K-fold; the root table is bit-identical to a serial run under the same seed. |
+| `gate_gko`, `gate_priority_finisher`, `gate_finish_rule`, `gate_finish_discipline`, `gate_root_switch_veto`, `gate_scored_sack`, `gate_anti_churn`, `gate_tera_rewrite`, `gate_withdraw_block` | `true` | On/off switches for the heuristic stages that pre-empt or rewrite the search; see `docs/gates.md` for what each does when off and the pre-registered experiments. |
+| `seed` | `0` | `0` = random. Otherwise every per-room agent derives its RNG from it (world sampling, per-world search seeds, root picks): reproducible runs. |
 | `data_dir` | `data` | Where the game-data JSONs live (see `scripts/update-data.ps1`). |
 | `challenge_user` | `""` | If set, (re-)challenge this user instead of laddering. |
 | `accept_from` | `[]` | If non-empty, only accept challenges from these users. |
@@ -106,7 +110,6 @@ All keys (defaults from `src/util/config.h`):
 | `concurrent_battles` | `1` | Ladder games kept running at once (the per-IP limit is ~12 battle starts per 3 min). |
 | `ladder` | `true` | Search the ladder. `false` = idle and accept incoming challenges. |
 | `set_timer` | `true` | Send `/timer on` at battle start (turn off for friendlies). |
-| `leaf_net` | `false` | Distilled leaf-eval net at MCTS leaves; closed by measurement, keep off. |
 | `log_protocol` | `false` | Print every raw protocol line (noisy; great for debugging). |
 | `insecure_tls` | `false` | Disable TLS verification (last resort). |
 | `local` | `false` | Local `--no-security` server: log in without an assertion (what `ab/run-ab.ps1` uses). |

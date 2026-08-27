@@ -5,13 +5,13 @@
 #include <map>
 
 #include "bot/agent/smart_agent_internal.h"
-#include "bot/eval/leaf_eval.h"
 #include "bot/eval/policy_prior.h"
 #include "bot/eval/win_prob.h"
 #include "bot/search/endgame.h"
 #include "bot/search/mcts.h"
 #include "bot/search/search.h"
 #include "util/ids.h"
+#include "util/parallel.h"
 
 // Heuristic thresholds and weights come from the strategy research (see
 // docs/strategy.md): poke-env SimpleHeuristicsPlayer, poke-engine's
@@ -19,15 +19,49 @@
 
 namespace bot {
 
-SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts, int searchTimeMs,
-                       int sampleWorlds, bool leafNet)
+SmartAgent::SmartAgent(const data::Dex& dex, const SmartAgentOptions& opts)
     : dex_(dex),
-      rng_(std::random_device{}()),
-      searchDepth_(searchDepth),
-      useMcts_(useMcts),
-      searchTimeMs_(searchTimeMs),
-      sampleWorlds_(std::max(1, sampleWorlds)),
-      leafNet_(leafNet) {}
+      rng_(opts.seed != 0 ? opts.seed : std::random_device{}()),
+      searchDepth_(opts.searchDepth),
+      useMcts_(opts.useMcts),
+      searchTimeMs_(opts.searchTimeMs),
+      sampleWorlds_(std::max(1, opts.sampleWorlds)),
+      searchIterations_(std::max(0, opts.searchIterations)),
+      searchThreads_(std::max(0, opts.searchThreads)),
+      gates_(opts.gates) {}
+
+SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts, int searchTimeMs,
+                       int sampleWorlds)
+    : SmartAgent(dex, [&] {
+          SmartAgentOptions o;
+          o.searchDepth = searchDepth;
+          o.useMcts = useMcts;
+          o.searchTimeMs = searchTimeMs;
+          o.sampleWorlds = sampleWorlds;
+          return o;
+      }()) {}
+
+namespace {
+// The reveals predictSet reads: a cache hit must match on all of them, so a
+// stale pointer (a temporary reused for a different mon, a test's fresh
+// state at a recycled address) can never return the wrong set.
+bool sameReveals(const battle::ObservedPokemon& a, const battle::ObservedPokemon& b) {
+    return a.species == b.species && a.moves == b.moves && a.moveUses == b.moveUses &&
+           a.moveUsesPressured == b.moveUsesPressured && a.ability == b.ability &&
+           a.item == b.item && a.originalItem == b.originalItem && a.itemSwapped == b.itemSwapped &&
+           a.lastItem == b.lastItem && a.teraType == b.teraType &&
+           a.transformedInto == b.transformedInto && a.active == b.active && a.fainted == b.fainted;
+}
+}  // namespace
+
+const battle::PredictedSet& SmartAgent::predictFor(const battle::ObservedPokemon& mon) const {
+    for (const auto& e : predictCache_) {
+        if (e.key == &mon && sameReveals(e.reveals, mon)) return e.set;
+    }
+    if (predictCache_.size() >= 32) predictCache_.clear();  // helper-only callers (tests)
+    predictCache_.push_back({&mon, mon, battle::predictSet(mon, dex_)});
+    return predictCache_.back().set;
+}
 
 Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::BattleState& state,
                                    bool active) const {
@@ -166,18 +200,14 @@ double SmartAgent::contextPWinLogistic(const battle::Request& req, const battle:
 
 double SmartAgent::contextPWin(const battle::Request& req, const battle::BattleState& state,
                                double v) const {
-    // Value-head v1 REVERTED (2026-08-04): its headline win over the logistic
-    // (AUC 0.741 vs 0.624) was an artifact — pre-S21 rows never logged pwin,
-    // so the baseline feature defaulted to 0.5 on ~15k of 26.6k rows. With
-    // pwin_old recomputed from the fitted formula, the logistic scores 0.774
-    // (old era) / 0.796 (session 25) and the net never beats it. The net
-    // (win_prob_net.h) stays out of the decision path until a candidate beats
-    // the RECOMPUTED baseline on grouped held-out data.
+    // The logistic calibration is the one live P(win) model (a value-head net
+    // was tried and reverted 2026-08-04; branch archive/leaf-lane keeps it).
     return contextPWinLogistic(req, state, v);
 }
 
 int SmartAgent::pickEndgameRow(const std::vector<std::pair<search::Action, double>>& rows,
-                               const search::SimState& sim, const data::Dex& dex, bool onlyMoves) {
+                               const search::SimState& sim, const data::Dex& dex, bool onlyMoves,
+                               const search::RootContext& ctx) {
     // The opponent's reply is not what separates tied rows — what OUR action
     // leaves behind is — so the tie eval runs our row against their no-action
     // filler (the same one the maximin uses for a side with no usable action).
@@ -188,7 +218,7 @@ int SmartAgent::pickEndgameRow(const std::vector<std::pair<search::Action, doubl
         if (onlyMoves && rows[i].first.kind == search::Action::Switch) continue;
         if (best >= 0 && rows[i].second < rows[best].second) continue;
         const double tie =
-            search::evaluate(search::simulateTurn(sim, rows[i].first, noop, dex), dex);
+            search::evaluate(search::simulateTurn(sim, rows[i].first, noop, dex), dex, ctx);
         if (best < 0 || rows[i].second > rows[best].second || tie > bestTie) {
             best = static_cast<int>(i);
             bestTie = tie;
@@ -197,26 +227,339 @@ int SmartAgent::pickEndgameRow(const std::vector<std::pair<search::Action, doubl
     return best;
 }
 
+search::SimState SmartAgent::buildRootSim(const battle::Request& req,
+                                          const battle::BattleState& state,
+                                          search::RootContext* ctx) const {
+    std::vector<std::string> ids;
+    for (const auto& option : req.moves) {
+        if (!option.disabled && option.pp > 0) ids.push_back(option.id);
+    }
+    return buildRootSim(req, state, ids, ctx);
+}
+
+search::SimState SmartAgent::buildRootSim(const battle::Request& req,
+                                          const battle::BattleState& state,
+                                          const std::vector<std::string>& activeMoves,
+                                          search::RootContext* ctx) const {
+    const battle::ObservedPokemon* opp = state.opponentActive();
+    std::vector<search::ThreatFlags> themFlags;
+    const bool teraAvailable = !req.teraType.empty();
+    search::SimState sim;
+    sim.turn = state.turn();
+    sim.weather = state.weather();
+    sim.terrain = state.terrain();
+    sim.trickRoomTurns = state.trickRoom() ? 3 : 0;
+    sim.us.cond = state.ourConditions();
+    sim.them.cond = state.opponentConditions();
+
+    // Our side: the full team; the active mon only gets its currently-usable moves.
+    size_t activeIdx = 0;
+    for (size_t i = 0; i < req.team.size(); ++i) {
+        const auto& slot = req.team[i];
+        search::SimMon m;
+        m.c = ourCombatant(slot, state, slot.active);
+        m.pendingTeraType = slot.teraType;
+        m.swordShieldFired = state.ourSwordShieldFired(slot.ident);
+        if (slot.active) {
+            activeIdx = i;
+            // A standing typechange on our active (Protean burned this stay)
+            // ends when it leaves: give the sim the base typing to restore.
+            if (!state.ourTypesOverride().empty()) {
+                if (const data::Species* base = dex_.species(slot.speciesName());
+                    base && !base->types.empty()) {
+                    m.baseTypes = base->types;
+                }
+            }
+            m.moves = activeMoves;
+            // Once-per-stay moves already spent this stay fail in the sim too.
+            for (const auto& usedOnce : usedOnceThisStay_) {
+                m.usedOnceMoves.push_back(usedOnce);
+            }
+            m.substitute = state.ourSubstitute();
+            m.leechSeed = state.ourLeechSeed();
+            m.confused = state.ourConfused();
+            m.encored = state.ourEncored();
+            m.lastMove = state.ourLastMove();
+            // 1 = first turn out on the protocol's count; the sim's counter is
+            // full turns already served (Fake Out / Speed Boost read it).
+            m.turnsOnField = std::max(0, state.ourActiveTurnsOnField() - 1);
+            search::seedFieldCounters(m);
+            if (search::isChoiceItem(m.c.item) && !state.ourLastMove().empty()) {
+                m.choiceLock = state.ourLastMove();
+            }
+        } else {
+            m.moves = slot.moves;
+        }
+        if (slot.terastallized) sim.us.teraUsed = true;
+        sim.us.mons.push_back(std::move(m));
+    }
+    sim.us.active = activeIdx;
+    sim.us.teraAvailable = teraAvailable && !sim.us.teraUsed;
+    // Delayed-move locks observed from the protocol: the sim's uselessMove
+    // veto drops the illegal re-click at the root, not just in lookahead.
+    sim.us.futureSightPending = state.ourFutureSightPending();
+    sim.us.wishPending = state.ourWishPending();
+
+    // Their side: revealed mons with predicted movesets; hidden ones count in eval.
+    size_t oppIdx = 0;
+    for (size_t i = 0; i < state.opponentTeam().size(); ++i) {
+        const auto& mon = state.opponentTeam()[i];
+        const battle::PredictedSet p = predictFor(mon);
+        search::SimMon m;
+        m.c = opponentCombatant(mon, state, p);
+        if (mon.fainted) m.c.hpPercent = 0;
+        // A live typechange means the once-per-stay Protean/Libero change is
+        // already burned this stay (opponentCombatant set c.proteanUsed) —
+        // the sim must not fire it again...
+        m.swordShieldFired = mon.swordShieldFired;  // the once-per-battle +1 is spent
+        // ...and the retype ENDS when its user leaves the field, so the search
+        // needs the pre-retype typing to put back. applyMove only fills
+        // baseTypes for retypes it fires ITSELF; a mon that entered the search
+        // already retyped has none, and without this the phantom single typing
+        // followed it onto the bench for the rest of the search (Stealth Rock
+        // multiplier, Spikes grounding, Toxic Spikes absorption all read it).
+        if (!mon.typesOverride.empty() && !mon.species.empty()) {
+            if (const data::Species* base = dex_.species(mon.species);
+                base && !base->types.empty()) {
+                m.baseTypes = base->types;
+            }
+        }
+        // Pessimism: give an unknown-item attacker its scariest possible item.
+        // Flagged as a GUESS: sampleWorld re-draws it per world, and the
+        // Choice lock below never reads it (S1 — a guessed Band locked every
+        // world into the first click, Setup roles included).
+        if (m.c.item.empty()) {
+            for (const char* offensive : {"choiceband", "choicespecs", "lifeorb"}) {
+                if (contains(p.possibleItems, offensive)) {
+                    m.c.item = offensive;
+                    m.itemPessimistic = true;
+                    break;
+                }
+            }
+        }
+        m.moves = p.possibleMoves;  // PP-filtered at the source (predictSet)
+        // A transformed Ditto's real moves are OUR copied mon's moves, not
+        // its predicted set ({transform}). Matched by species off our team.
+        if (!mon.transformedInto.empty()) {
+            for (const auto& slot : req.team) {
+                const std::string slotSpecies = slot.details.substr(0, slot.details.find(','));
+                if (slotSpecies == mon.transformedInto) {
+                    m.moves = slot.moves;
+                    break;
+                }
+            }
+        }
+        // From the possible-move UNION: survives world sampling replacing m.moves
+        // with a concrete 4-move set (evaluate() fears Def stages either way).
+        search::ThreatFlags tf;
+        tf.bodyPress = contains(p.possibleMoves, "bodypress");
+        // Drain-as-recovery: their ACTIVE's live boosts make union drain
+        // moves Roost-pace recovery (the evaluator re-checks concrete sets
+        // per sim state; this flag covers worlds that sample the drain out).
+        const battle::Boosts liveBoosts = mon.active ? state.opponentBoosts() : battle::Boosts{};
+        const int liveOffStages = std::max(0, liveBoosts.atk) + std::max(0, liveBoosts.spa);
+        for (const auto& mid : p.possibleMoves) {
+            if (search::isPhazeMove(mid)) tf.phaze = true;  // boost stacking stays vetoed
+            if (mid == "painsplit") tf.painSplit = true;    // race term's 25-pt proxy
+            // No-progress term sees union recovery — allowlist (sustained:
+            // Wish counts), not md->heals (drain moves are damage, not
+            // recovery) — plus drain moves once the user is >=2 stages up.
+            if (search::isSustainedRecoveryId(mid) && mid != "painsplit") tf.heal = true;
+            if (search::isDrainSustainedRecovery(dex_.move(mid), liveOffStages)) tf.heal = true;
+            if (search::isSetupMoveId(mid)) tf.setup = true;  // Rest stays vetoed everywhere
+        }
+        m.substitute = mon.substitute;
+        m.leechSeed = mon.leechSeed;
+        m.confused = mon.confused;
+        m.encored = mon.encored;
+        m.lastMove = mon.lastMove;
+        // A REVEALED Choice item (mon.item, from the log) locks them into
+        // their last move until they leave the field; legalActions honours
+        // it in every world. A pinned or pessimistic c.item is not evidence
+        // of a lock — worlds that draw a Choice item lock themselves (S1).
+        if (mon.active && search::isChoiceItem(mon.item) && !mon.lastMove.empty()) {
+            m.choiceLock = mon.lastMove;
+        }
+        if (!mon.teraType.empty()) sim.them.teraUsed = true;
+        if (&mon == opp) oppIdx = i;
+        sim.them.mons.push_back(std::move(m));
+        themFlags.push_back(tf);
+    }
+    sim.them.active = oppIdx;
+    // max(0, ...) like contextPWinLogistic: a 7th observed entry (forme/
+    // Illusion bookkeeping) must not go negative and silently disable the
+    // hiddenCount == 0 solver gates.
+    sim.them.hiddenCount = std::max(0, static_cast<int>(6 - state.opponentTeam().size()));
+
+    // Live opponent profile: their logged decisions -> tendency rates the
+    // policy prior reweights toward (how THIS opponent actually plays, not
+    // the population average). Post-faint switches are rule-forced, never a
+    // read. Setup and status are exclusive classes (Swords Dance is setup,
+    // not status — matching the prior's reweight classification). Under 5
+    // decisions the profile stays at its -1 unknowns: too few observations.
+    {
+        const auto& log = state.oppActionLog();
+        // Decisions = records where someone CHOSE something. A called record
+        // (Sleep Talk callee, locked continuation, Struggle) is not one:
+        // counting them doubled the denominator on Rest-Talk turns and
+        // depressed pivotRate ~20% against such teams.
+        int decisions = 0;
+        for (const auto& rec : log) {
+            if (!rec.called) ++decisions;
+        }
+        // Stay streak: trailing run of non-switch records, counted as DISTINCT
+        // TURNS — a Rest-Talk turn emits two |move| lines but is one stay (the
+        // double-count marched a resting mon to the 0.31 deep-commit
+        // multiplier in half the real turns). Called records DO count here:
+        // a locked Outrage continuation is still a turn they held the field.
+        // A switch record (voluntary OR post-faint) restarts the run. Unlike
+        // the rates below this is a POPULATION regularity, not an estimate of
+        // this opponent — no minimum evidence needed.
+        {
+            int streak = 0;
+            int prevTurn = -1;
+            for (auto it = log.rbegin(); it != log.rend(); ++it) {
+                if (it->isSwitch) break;
+                if (it->turn != prevTurn) {
+                    ++streak;
+                    prevTurn = it->turn;
+                }
+            }
+            sim.themStayStreak = streak;
+            // Full turns their active has served (Fake Out / Speed Boost).
+            if (oppIdx < sim.them.mons.size()) {
+                sim.them.mons[oppIdx].turnsOnField = streak;
+                search::seedFieldCounters(sim.them.mons[oppIdx]);
+            }
+        }
+        if (decisions >= 5) {
+            int voluntarySwitches = 0, moveCount = 0, setupMoves = 0, statusMoves = 0;
+            int threatDecisions = 0, threatPivots = 0;
+            for (const auto& rec : log) {
+                if (rec.called) continue;  // stays, not decisions: rates skip them
+                // Conditional context: was THEIR active type-threatened by
+                // ours when they decided? Both species must have been known
+                // (post-faint replacements log no outgoing active). Same
+                // speciesThreatens definition the prior's threatened-context
+                // check uses — type pressure only, HP was never logged.
+                if (!rec.ourActiveSpecies.empty() && !rec.theirActiveSpecies.empty() &&
+                    policy::speciesThreatens(rec.ourActiveSpecies, rec.theirActiveSpecies, dex_)) {
+                    ++threatDecisions;
+                    if (rec.isSwitch && !rec.afterOwnFaint) ++threatPivots;
+                }
+                if (rec.isSwitch) {
+                    if (!rec.afterOwnFaint) ++voluntarySwitches;
+                    continue;
+                }
+                ++moveCount;
+                const data::MoveData* md = dex_.move(rec.moveId);
+                if (!md) continue;
+                if (search::isSetupMoveId(rec.moveId))
+                    ++setupMoves;
+                else if (md->category == data::MoveCategory::Status)
+                    ++statusMoves;
+            }
+            sim.themProfile.decisions = decisions;
+            sim.themProfile.moveDecisions = moveCount;
+            sim.themProfile.pivotRate = voluntarySwitches / double(std::max(1, decisions));
+            sim.themProfile.setupRate = setupMoves / double(std::max(1, moveCount));
+            sim.themProfile.statusRate = statusMoves / double(std::max(1, moveCount));
+            // The conditional rate needs its own evidence bar: 3 threatened
+            // decisions before the prior may condition on it.
+            if (threatDecisions >= 3) {
+                sim.themProfile.threatDecisions = threatDecisions;
+                sim.themProfile.threatPivotRate = threatPivots / double(threatDecisions);
+            }
+        }
+    }
+
+    if (ctx) {
+        ctx->themFlags = std::move(themFlags);
+        ctx->usSwitchVeto.assign(sim.us.mons.size(), false);
+    }
+    return sim;
+}
+
+namespace {
+
+// The candidate-table key of a root action ("m<move>[T]" / "s<slot>"): the
+// aggregation key across worlds and the decision log's row id.
+std::string actionKey(const search::Action& a) {
+    return a.kind == search::Action::Switch ? "s" + std::to_string(a.switchTo)
+                                            : "m" + a.moveId + (a.tera ? "T" : "");
+}
+
+CandidateRow& rowFor(std::vector<CandidateRow>& rows, const std::string& key, size_t worlds) {
+    for (auto& r : rows) {
+        if (r.key == key) return r;
+    }
+    rows.push_back(CandidateRow{});
+    rows.back().key = key;
+    rows.back().worlds.resize(worlds);
+    return rows.back();
+}
+
+// Endgame sheet -> readout table: one column per world (visits 1 = solved,
+// avgScore = the row's worst-case value there), the row's avgScore the mean
+// over solved worlds — exactly the sheet choose() picks from.
+void fillEndgameTable(DecisionReadout& out, const std::vector<search::EndgameResult>& results) {
+    out.candidates.clear();
+    for (size_t w = 0; w < results.size(); ++w) {
+        if (!results[w].solved) continue;
+        for (const auto& e : results[w].entries) {
+            CandidateRow& r = rowFor(out.candidates, actionKey(e.action), results.size());
+            r.worlds[w] = CandidateWorld{1.0, e.value, 0.0};
+            r.visits += 1;
+            r.avgScore += e.value;
+        }
+    }
+    for (auto& r : out.candidates) {
+        if (r.visits > 0) r.avgScore /= r.visits;
+    }
+}
+
+// MCTS policies -> readout table: per-world visits / mean value / mix, the
+// row's visits and mix world-summed, avgScore visit-weighted — the same
+// aggregation the pick below uses.
+void fillMctsTable(DecisionReadout& out,
+                   const std::vector<std::vector<mcts::PolicyEntry>>& policies,
+                   const std::vector<unsigned>& seeds, const std::vector<int>& iterations) {
+    out.candidates.clear();
+    for (size_t w = 0; w < policies.size(); ++w) {
+        for (const auto& e : policies[w]) {
+            CandidateRow& r = rowFor(out.candidates, actionKey(e.action), policies.size());
+            r.worlds[w] = CandidateWorld{e.weight, e.avgScore, e.mixProb};
+            r.visits += e.weight;
+            r.mixProb += e.mixProb;
+            r.avgScore += e.avgScore * e.weight;
+        }
+    }
+    for (auto& r : out.candidates) {
+        if (r.visits > 0) r.avgScore /= r.visits;
+    }
+    out.worldSeeds = seeds;
+    out.worldIterations = iterations;
+}
+
+}  // namespace
+
 std::string SmartAgent::choose(const battle::Request& req, const battle::BattleState& state) {
-    lastSearchValue_ = 0;
-    lastSearchDelta_ = 0;
-    lastTeraProposed_ = false;
-    lastMixedPick_ = false;
-    lastTeraClause_.clear();
-    lastThreatTypical_ = -1;
-    lastThreatMax_ = -1;
-    lastPWin_ = -1;
+    predictCache_.clear();
+    readout_ = DecisionReadout{};
     if (req.wait) {
-        lastDecision_ = "bailout: wait";
+        readout_.stage = Stage::Wait;
+        readout_.reason = "bailout: wait";
         return "";
     }
     if (req.teamPreview) {
-        lastDecision_ = "bailout: team preview";
+        readout_.stage = Stage::TeamPreview;
+        readout_.reason = "bailout: team preview";
         return "default";
     }
     if (req.forceSwitch) return pickSwitch(req, state);
     if (req.moves.empty()) {
-        lastDecision_ = "bailout: no moves in request";
+        readout_.stage = Stage::Bailout;
+        readout_.reason = "bailout: no moves in request";
         return "default";
     }
 
@@ -225,10 +568,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // dropping through every filter to a blind "default".
     for (size_t i = 0; i < req.moves.size(); ++i) {
         if (req.moves[i].id == "recharge" && !req.moves[i].disabled) {
-            lastDecision_ = "bailout: recharge turn";
+            readout_.stage = Stage::Recharge;
+            readout_.reason = "bailout: recharge turn";
             // Forced turn, but log a real pwin instead of the -1 sentinel
             // (it polluted the training rows and every pwin-trace audit).
-            lastPWin_ = contextPWin(req, state, 0.0);
+            readout_.pwin = contextPWin(req, state, 0.0);
             return "move " + std::to_string(i + 1);
         }
     }
@@ -243,7 +587,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // Provisional P(win) at v=0 so shortcut decisions (guaranteed KO, priority
     // finisher, opening) log a calibrated pwin too; the search path overwrites
     // it with P at the chosen action's value.
-    lastPWin_ = contextPWin(req, state, 0.0);
+    readout_.pwin = contextPWin(req, state, 0.0);
 
     // Opponent unknown (first request of the game): strongest STAB by power.
     if (!activeSlot || !opp) {
@@ -266,14 +610,16 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
         }
         if (bestScore >= 0) {
-            lastDecision_ = "opening: strongest STAB";
+            readout_.stage = Stage::Opening;
+            readout_.reason = "opening: strongest STAB";
             return "move " + std::to_string(bestIdx + 1);
         }
-        lastDecision_ = "bailout: opening with no damaging move";
+        readout_.stage = Stage::Bailout;
+        readout_.reason = "bailout: opening with no damaging move";
         return "default";
     }
 
-    const battle::PredictedSet predicted = battle::predictSet(*opp, dex_);
+    const battle::PredictedSet predicted = predictFor(*opp);
     const Combatant us = ourCombatant(*activeSlot, state, true);
     const Combatant them = opponentCombatant(*opp, state, predicted);
     const int oppHp = opp->hpPercent();
@@ -472,7 +818,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
     }
     if (evals.empty()) {
-        lastDecision_ = "bailout: no usable moves";
+        readout_.stage = Stage::Bailout;
+        readout_.reason = "bailout: no usable moves";
         return "default";
     }
 
@@ -492,7 +839,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // already covers its HP — veto every zero-damage click outright, even if
     // they threaten a KO back (audit: Toxic Spikes into a 12.9% Drifblim that
     // then swept 6-0; "opp <= 20% + zero-damage move" stuck at 16.9%).
-    if (oppHp < 15) {
+    if (gates_.finishRule && oppHp < 15) {
         bool haveFinisher = false;
         for (const auto& e : evals) {
             if (e.damage.expected() * e.data->accuracyFraction() >= oppHp) {
@@ -619,14 +966,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // shortcut paths reach here with exactly that, and flagging every one
         // of them "proposed" inflated the audit's tera-proposal rate.
         if (e.data->category != data::MoveCategory::Status && e.damage.guaranteedKO(oppHp)) {
-            lastTeraClause_ = "alreadyKO";
+            readout_.teraClause = "alreadyKO";
             return choice;
         }
         // Tera came up — record it BEFORE discipline rules, like the search
         // path does, so a declined tera still logs proposed=true alongside
-        // the clause teraDiscipline writes (header contract: lastTeraClause_
+        // the clause teraDiscipline writes (header contract: readout_.teraClause
         // is non-empty only when tera actually came up).
-        lastTeraProposed_ = true;
+        readout_.teraProposed = true;
         Combatant teraUs = us;
         teraUs.teraType = req.teraType;
         const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
@@ -656,7 +1003,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // still goes through the search: its root sim feeds the decision log and
     // the tera decision.)
     if (evals.size() == 1 && req.trapped) {
-        lastDecision_ = "forced: only move";
+        readout_.stage = Stage::Forced;
+        readout_.reason = "forced: only move";
         return withTera(evals[0]);
     }
 
@@ -666,7 +1014,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     const bool oppBehindSub = opp->substitute;
 
     // (a) Guaranteed KO while safe -> take it (highest accuracy among them).
-    if (!mayNotAct && !dittoTarget && !oppBehindSub) {
+    if (gates_.gko && !mayNotAct && !dittoTarget && !oppBehindSub) {
         // Possible Triage gives their drain moves priority: they can heal back
         // above our KO range before we act, so only a KO with a wide margin
         // still counts as guaranteed (audit: healed through a "guaranteed" KO).
@@ -711,7 +1059,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         for (const auto& mon : state.opponentTeam()) {
             if (mon.fainted) --oppAlive;
             if (mon.fainted || &mon == opp || benchSetupRisk) continue;
-            const battle::PredictedSet bp = battle::predictSet(mon, dex_);
+            const battle::PredictedSet bp = predictFor(mon);
             for (const auto& mid : bp.possibleMoves) {
                 if (search::isSetupMoveId(mid)) {
                     benchSetupRisk = true;
@@ -810,7 +1158,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             benchCtx.terrain = state.terrain();
             for (const auto& mon : state.opponentTeam()) {
                 if (mon.fainted || mon.active) continue;
-                const battle::PredictedSet benchPredicted = battle::predictSet(mon, dex_);
+                const battle::PredictedSet benchPredicted = predictFor(mon);
                 const Combatant bench = opponentCombatant(mon, state, benchPredicted);
                 if (battle::calc::estimateDamage(us, bench, *bestKO.e->data, dex_, benchCtx)
                         .maxDamage != 0) {
@@ -845,7 +1193,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // seq230). Being wrong while slower is a free death.
         if (bestKO.e && !immuneSwitchIn &&
             ((outspeedMaybe && !theyCanPriorityKOUs) || threat.maxPercent < ourHp - 15)) {
-            lastDecision_ = "guaranteed KO";
+            readout_.stage = Stage::GuaranteedKO;
+            readout_.reason = "guaranteed KO";
             return withTera(*bestKO.e);
         }
     }
@@ -855,7 +1204,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // "finisher" is a coin flip the search prices — and our priority must
     // beat their best LETHAL priority (their +2 Extreme Speed / Fake Out
     // resolves before our +1 Aqua Jet).
-    if (!mayNotAct && !outspeedMaybe && theyCanKOUs && !dittoTarget && !oppBehindSub) {
+    if (gates_.priorityFinisher && !mayNotAct && !outspeedMaybe && theyCanKOUs && !dittoTarget &&
+        !oppBehindSub) {
         for (const auto& e : evals) {
             // Sucker Punch is NEVER a guaranteed finisher: it fails outright
             // if the target picks a status move — which is exactly what a
@@ -867,7 +1217,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             const double prio = effectivePriority(*e.data, e.option->id, us);
             if (prio > 0 && prio > theirLethalPriority && e.damage.maxDamage > 0 &&
                 e.damage.guaranteedKO(oppHp)) {
-                lastDecision_ = "priority finisher";
+                readout_.stage = Stage::PriorityFinisher;
+                readout_.reason = "priority finisher";
                 return withTera(e);
             }
         }
@@ -878,61 +1229,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // is off). Durations the protocol does not expose (weather / screen /
     // Tailwind turns) stay 0 = "unknown, does not expire in the search";
     // Trick Room is read as ~3 turns left. ---
-    search::SimState sim;
-    sim.turn = state.turn();
-    sim.weather = state.weather();
-    sim.terrain = state.terrain();
-    sim.trickRoomTurns = state.trickRoom() ? 3 : 0;
-    sim.us.cond = state.ourConditions();
-    sim.them.cond = state.opponentConditions();
-
-    // Our side: the full team; the active mon only gets its currently-usable moves.
-    size_t activeIdx = 0;
-    for (size_t i = 0; i < req.team.size(); ++i) {
-        const auto& slot = req.team[i];
-        search::SimMon m;
-        m.c = ourCombatant(slot, state, slot.active);
-        m.pendingTeraType = slot.teraType;
-        m.swordShieldFired = state.ourSwordShieldFired(slot.ident);
-        if (slot.active) {
-            activeIdx = i;
-            // A standing typechange on our active (Protean burned this stay)
-            // ends when it leaves: give the sim the base typing to restore.
-            if (!state.ourTypesOverride().empty()) {
-                if (const data::Species* base = dex_.species(slot.speciesName());
-                    base && !base->types.empty()) {
-                    m.baseTypes = base->types;
-                }
-            }
-            for (const auto& e : evals) m.moves.push_back(e.option->id);
-            // Once-per-stay moves already spent this stay fail in the sim too.
-            for (const auto& usedOnce : usedOnceThisStay_) {
-                m.usedOnceMoves.push_back(usedOnce);
-            }
-            m.substitute = state.ourSubstitute();
-            m.leechSeed = state.ourLeechSeed();
-            m.confused = state.ourConfused();
-            m.encored = state.ourEncored();
-            m.lastMove = state.ourLastMove();
-            // 1 = first turn out on the protocol's count; the sim's counter is
-            // full turns already served (Fake Out / Speed Boost read it).
-            m.turnsOnField = std::max(0, state.ourActiveTurnsOnField() - 1);
-            search::seedFieldCounters(m);
-            if (search::isChoiceItem(m.c.item) && !state.ourLastMove().empty()) {
-                m.choiceLock = state.ourLastMove();
-            }
-        } else {
-            m.moves = slot.moves;
-        }
-        if (slot.terastallized) sim.us.teraUsed = true;
-        sim.us.mons.push_back(std::move(m));
-    }
-    sim.us.active = activeIdx;
-    sim.us.teraAvailable = teraAvailable && !sim.us.teraUsed;
-    // Delayed-move locks observed from the protocol: the sim's uselessMove
-    // veto drops the illegal re-click at the root, not just in lookahead.
-    sim.us.futureSightPending = state.ourFutureSightPending();
-    sim.us.wishPending = state.ourWishPending();
+    std::vector<std::string> activeMoveIds;
+    activeMoveIds.reserve(evals.size());
+    for (const auto& e : evals) activeMoveIds.push_back(e.option->id);
+    search::RootContext ctx;  // union threat flags + the switch vetoes below
+    search::SimState sim = buildRootSim(req, state, activeMoveIds, &ctx);
+    const size_t activeIdx = sim.us.active;
 
     // Root switch veto: never generate a switch into a bench mon the opponent's
     // EXPECTED best hit kills on arrival. If every candidate is doomed and
@@ -972,10 +1274,13 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // of opening another donation row.
         const auto sackIt = sacksAgainst_.find(util::toId(opp->species));
         const bool sackCapped = sackIt != sacksAgainst_.end() && sackIt->second >= 2;
-        if (anySafe) {
-            for (const auto& d : doomed) sim.us.mons[d.index].rootSwitchVeto = true;
-        } else if (!doomed.empty() && !sackCapped && sweepCostsPWin(*opp, req, state, 0.0) &&
-                   !unbreakableWall(*opp, req, state)) {
+        if (!gates_.rootSwitchVeto) {
+            // Gated off: every bench row stays open (doomedIdx still feeds
+            // the sack accounting of a search-chosen switch).
+        } else if (anySafe) {
+            for (const auto& d : doomed) ctx.usSwitchVeto[d.index] = true;
+        } else if (gates_.scoredSack && !doomed.empty() && !sackCapped &&
+                   sweepCostsPWin(*opp, req, state, 0.0) && !unbreakableWall(*opp, req, state)) {
             // (The unbreakable-wall case — no living mon out-chips the
             // threat's per-turn recovery — skips this scored-sack branch
             // entirely and takes the survival-margin else below: feeding the
@@ -1081,7 +1386,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
             for (const auto& d : doomed) {
                 if (!pick || pick->isActive || d.index != pick->index) {
-                    sim.us.mons[d.index].rootSwitchVeto = true;
+                    ctx.usSwitchVeto[d.index] = true;
                 }
             }
             // Do not bump sacksAgainst_ here: this path only sets veto flags;
@@ -1092,7 +1397,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             double bestMargin = -1e9;
             for (const auto& d : doomed) bestMargin = std::max(bestMargin, d.margin);
             for (const auto& d : doomed) {
-                if (d.margin < bestMargin - 5.0) sim.us.mons[d.index].rootSwitchVeto = true;
+                if (d.margin < bestMargin - 5.0) ctx.usSwitchVeto[d.index] = true;
             }
         }
     }
@@ -1102,9 +1407,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // to finish off a sub-5%-HP mon). Suppressed when their active healed
     // back more than we damaged it last turn: "nearly dead" is a mirage then
     // (a 9-HP Moltres Roosted to 236 while every switch stayed vetoed).
-    if (oppHp < 15 && !theyCanKOUs && !oppOutHealedUs) {
+    if (gates_.finishDiscipline && oppHp < 15 && !theyCanKOUs && !oppOutHealedUs) {
         for (size_t i = 0; i < sim.us.mons.size(); ++i) {
-            if (i != activeIdx) sim.us.mons[i].rootSwitchVeto = true;
+            if (i != activeIdx) ctx.usSwitchVeto[i] = true;
         }
     }
 
@@ -1115,199 +1420,16 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // would re-open the exact donation the wall contract just closed (the
     // stuck-move loop vs a wall is a stall, not a churn to escape by sacking).
     if (noProgress && !unbreakableWall(*opp, req, state)) {
-        for (auto& m : sim.us.mons) m.rootSwitchVeto = false;
+        std::fill(ctx.usSwitchVeto.begin(), ctx.usSwitchVeto.end(), false);
     }
     // Trapped: switch rows are illegal, so they must not exist in the tree —
     // the emission block used to catch the switch only after the whole
     // budget had been spent evaluating an escape we cannot make.
     if (req.trapped) {
         for (size_t i = 0; i < sim.us.mons.size(); ++i) {
-            if (i != activeIdx) sim.us.mons[i].rootSwitchVeto = true;
+            if (i != activeIdx) ctx.usSwitchVeto[i] = true;
         }
     }
-
-    // Their side: revealed mons with predicted movesets; hidden ones count in eval.
-    size_t oppIdx = 0;
-    for (size_t i = 0; i < state.opponentTeam().size(); ++i) {
-        const auto& mon = state.opponentTeam()[i];
-        const battle::PredictedSet p = battle::predictSet(mon, dex_);
-        search::SimMon m;
-        m.c = opponentCombatant(mon, state, p);
-        if (mon.fainted) m.c.hpPercent = 0;
-        // A live typechange means the once-per-stay Protean/Libero change is
-        // already burned this stay (opponentCombatant set c.proteanUsed) —
-        // the sim must not fire it again...
-        m.swordShieldFired = mon.swordShieldFired;  // the once-per-battle +1 is spent
-        // ...and the retype ENDS when its user leaves the field, so the search
-        // needs the pre-retype typing to put back. applyMove only fills
-        // baseTypes for retypes it fires ITSELF; a mon that entered the search
-        // already retyped has none, and without this the phantom single typing
-        // followed it onto the bench for the rest of the search (Stealth Rock
-        // multiplier, Spikes grounding, Toxic Spikes absorption all read it).
-        if (!mon.typesOverride.empty() && !mon.species.empty()) {
-            if (const data::Species* base = dex_.species(mon.species);
-                base && !base->types.empty()) {
-                m.baseTypes = base->types;
-            }
-        }
-        // Pessimism: give an unknown-item attacker its scariest possible item.
-        // Flagged as a GUESS: sampleWorld re-draws it per world, and the
-        // Choice lock below never reads it (S1 — a guessed Band locked every
-        // world into the first click, Setup roles included).
-        if (m.c.item.empty()) {
-            for (const char* offensive : {"choiceband", "choicespecs", "lifeorb"}) {
-                if (contains(p.possibleItems, offensive)) {
-                    m.c.item = offensive;
-                    m.itemPessimistic = true;
-                    break;
-                }
-            }
-        }
-        m.moves = p.possibleMoves;  // PP-filtered at the source (predictSet)
-        // A transformed Ditto's real moves are OUR copied mon's moves, not
-        // its predicted set ({transform}). Matched by species off our team.
-        if (!mon.transformedInto.empty()) {
-            for (const auto& slot : req.team) {
-                const std::string slotSpecies = slot.details.substr(0, slot.details.find(','));
-                if (slotSpecies == mon.transformedInto) {
-                    m.moves = slot.moves;
-                    break;
-                }
-            }
-        }
-        // From the possible-move UNION: survives world sampling replacing m.moves
-        // with a concrete 4-move set (evaluate() fears Def stages either way).
-        m.bodyPressThreat = contains(p.possibleMoves, "bodypress");
-        // Drain-as-recovery: their ACTIVE's live boosts make union drain
-        // moves Roost-pace recovery (the evaluator re-checks concrete sets
-        // per sim state; this flag covers worlds that sample the drain out).
-        const battle::Boosts liveBoosts = mon.active ? state.opponentBoosts() : battle::Boosts{};
-        const int liveOffStages = std::max(0, liveBoosts.atk) + std::max(0, liveBoosts.spa);
-        for (const auto& mid : p.possibleMoves) {
-            if (search::isPhazeMove(mid)) m.phazeThreat = true;  // boost stacking stays vetoed
-            if (mid == "painsplit") m.painSplitThreat = true;    // race term's 25-pt proxy
-            // No-progress term sees union recovery — allowlist (sustained:
-            // Wish counts), not md->heals (drain moves are damage, not
-            // recovery) — plus drain moves once the user is >=2 stages up.
-            if (search::isSustainedRecoveryId(mid) && mid != "painsplit") {
-                m.healThreat = true;
-            }
-            if (search::isDrainSustainedRecovery(dex_.move(mid), liveOffStages)) {
-                m.healThreat = true;
-            }
-            if (search::isSetupMoveId(mid)) m.setupThreat = true;  // Rest stays vetoed everywhere
-        }
-        m.substitute = mon.substitute;
-        m.leechSeed = mon.leechSeed;
-        m.confused = mon.confused;
-        m.encored = mon.encored;
-        m.lastMove = mon.lastMove;
-        // A REVEALED Choice item (mon.item, from the log) locks them into
-        // their last move until they leave the field; legalActions honours
-        // it in every world. A pinned or pessimistic c.item is not evidence
-        // of a lock — worlds that draw a Choice item lock themselves (S1).
-        if (mon.active && search::isChoiceItem(mon.item) && !mon.lastMove.empty()) {
-            m.choiceLock = mon.lastMove;
-        }
-        if (!mon.teraType.empty()) sim.them.teraUsed = true;
-        if (&mon == opp) oppIdx = i;
-        sim.them.mons.push_back(std::move(m));
-    }
-    sim.them.active = oppIdx;
-    // max(0, ...) like contextPWinLogistic: a 7th observed entry (forme/
-    // Illusion bookkeeping) must not go negative and silently disable the
-    // hiddenCount == 0 solver gates.
-    sim.them.hiddenCount = std::max(0, static_cast<int>(6 - state.opponentTeam().size()));
-    // Frozen root-information features for the leaf net: sampled worlds
-    // materialize hidden mons (hiddenCount drops to 0 there), but the net was
-    // trained on root-observed rows where `hidden` measured what we did NOT
-    // know. leafNet itself gates the net at MCTS leaves (config leaf_net).
-    sim.rootHidden = sim.them.hiddenCount;
-    sim.leafNet = leafNet_;
-
-    // Live opponent profile: their logged decisions -> tendency rates the
-    // policy prior reweights toward (how THIS opponent actually plays, not
-    // the population average). Post-faint switches are rule-forced, never a
-    // read. Setup and status are exclusive classes (Swords Dance is setup,
-    // not status — matching the prior's reweight classification). Under 5
-    // decisions the profile stays at its -1 unknowns: too few observations.
-    {
-        const auto& log = state.oppActionLog();
-        // Decisions = records where someone CHOSE something. A called record
-        // (Sleep Talk callee, locked continuation, Struggle) is not one:
-        // counting them doubled the denominator on Rest-Talk turns and
-        // depressed pivotRate ~20% against such teams.
-        int decisions = 0;
-        for (const auto& rec : log) {
-            if (!rec.called) ++decisions;
-        }
-        // Stay streak: trailing run of non-switch records, counted as DISTINCT
-        // TURNS — a Rest-Talk turn emits two |move| lines but is one stay (the
-        // double-count marched a resting mon to the 0.31 deep-commit
-        // multiplier in half the real turns). Called records DO count here:
-        // a locked Outrage continuation is still a turn they held the field.
-        // A switch record (voluntary OR post-faint) restarts the run. Unlike
-        // the rates below this is a POPULATION regularity, not an estimate of
-        // this opponent — no minimum evidence needed.
-        {
-            int streak = 0;
-            int prevTurn = -1;
-            for (auto it = log.rbegin(); it != log.rend(); ++it) {
-                if (it->isSwitch) break;
-                if (it->turn != prevTurn) {
-                    ++streak;
-                    prevTurn = it->turn;
-                }
-            }
-            sim.themStayStreak = streak;
-            // Full turns their active has served (Fake Out / Speed Boost).
-            if (oppIdx < sim.them.mons.size()) {
-                sim.them.mons[oppIdx].turnsOnField = streak;
-                search::seedFieldCounters(sim.them.mons[oppIdx]);
-            }
-        }
-        if (decisions >= 5) {
-            int voluntarySwitches = 0, moveCount = 0, setupMoves = 0, statusMoves = 0;
-            int threatDecisions = 0, threatPivots = 0;
-            for (const auto& rec : log) {
-                if (rec.called) continue;  // stays, not decisions: rates skip them
-                // Conditional context: was THEIR active type-threatened by
-                // ours when they decided? Both species must have been known
-                // (post-faint replacements log no outgoing active). Same
-                // speciesThreatens definition the prior's threatened-context
-                // check uses — type pressure only, HP was never logged.
-                if (!rec.ourActiveSpecies.empty() && !rec.theirActiveSpecies.empty() &&
-                    policy::speciesThreatens(rec.ourActiveSpecies, rec.theirActiveSpecies, dex_)) {
-                    ++threatDecisions;
-                    if (rec.isSwitch && !rec.afterOwnFaint) ++threatPivots;
-                }
-                if (rec.isSwitch) {
-                    if (!rec.afterOwnFaint) ++voluntarySwitches;
-                    continue;
-                }
-                ++moveCount;
-                const data::MoveData* md = dex_.move(rec.moveId);
-                if (!md) continue;
-                if (search::isSetupMoveId(rec.moveId))
-                    ++setupMoves;
-                else if (md->category == data::MoveCategory::Status)
-                    ++statusMoves;
-            }
-            sim.themProfile.decisions = decisions;
-            sim.themProfile.moveDecisions = moveCount;
-            sim.themProfile.pivotRate = voluntarySwitches / double(std::max(1, decisions));
-            sim.themProfile.setupRate = setupMoves / double(std::max(1, moveCount));
-            sim.themProfile.statusRate = statusMoves / double(std::max(1, moveCount));
-            // The conditional rate needs its own evidence bar: 3 threatened
-            // decisions before the prior may condition on it.
-            if (threatDecisions >= 3) {
-                sim.themProfile.threatDecisions = threatDecisions;
-                sim.themProfile.threatPivotRate = threatPivots / double(threatDecisions);
-            }
-        }
-    }
-
-    lastRootSim_ = sim;  // instrumentation: see SmartAgent::lastRootSim
 
     // Root eval BEFORE acting: log values as deltas so they're calibrated
     // (maximin's worst-casing gives absolute values a pessimistic offset).
@@ -1333,7 +1455,26 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // Both fall through to MCTS when the position doesn't qualify or a solve
     // blows its budget. The audited blown leads live here (1v1/2v2
     // heal-races misjudged, speed-order errors). ---
+    for (size_t i = 0; i < ctx.usSwitchVeto.size(); ++i) {
+        if (ctx.usSwitchVeto[i]) readout_.vetoedSwitches.push_back(i);
+    }
     bool endgameDecided = false;
+    Stage searchStage = Stage::Maximin;  // which search stage answered
+    // Sampled worlds are shared between the endgame solvers and the MCTS: a
+    // solve that declines (sub-0.5 sheet, blown budget) hands its worlds on,
+    // and the MCTS samples only the indices the solvers never reached.
+    // World w keeps its meaning across both (w == 0: their pending tera,
+    // w == 1: the Zoroark world).
+    std::vector<search::SimState> sampledWorlds;
+    std::vector<search::RootContext> worldCtx;  // parallel: each world's flags
+    const auto worldAt = [&](int w) -> const search::SimState& {
+        while (static_cast<int>(sampledWorlds.size()) <= w) {
+            worldCtx.push_back(ctx);
+            sampledWorlds.push_back(
+                sampleWorld(sim, state, static_cast<int>(sampledWorlds.size()), &worldCtx.back()));
+        }
+        return sampledWorlds[w];
+    };
     if (useMcts_) {
         int ourAliveCount = 0, oppAliveCount = 0;
         for (const auto& slot : req.team) {
@@ -1364,40 +1505,45 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             double rootEvalSum = 0;
             int solvedWorlds = 0;
             const int worlds = std::min(sampleWorlds_, 4);
-            const int egBudgetMs = std::max(150, searchTimeMs_ / 3 / worlds);
+            const int egBudgetMs =
+                searchIterations_ > 0 ? 0 : std::max(150, searchTimeMs_ / 3 / worlds);
+            worldAt(worlds - 1);  // sample serially (the agent rng), solve in parallel
+            std::vector<search::EndgameResult> results(worlds);
+            util::parallelFor(worlds, util::threadsFor(searchThreads_, worlds), [&](int w) {
+                results[w] = search::endgameSolve1v1(sampledWorlds[w], dex_, /*maxDepth=*/24,
+                                                     egBudgetMs, worldCtx[w]);
+            });
             for (int w = 0; w < worlds; ++w) {
-                const search::SimState world = sampleWorld(sim, state, w);
-                const search::EndgameResult res =
-                    search::endgameSolve1v1(world, dex_, /*maxDepth=*/24, egBudgetMs);
+                const search::SimState& world = sampledWorlds[w];
+                const search::EndgameResult& res = results[w];
                 if (!res.solved) continue;
                 ++solvedWorlds;
-                rootEvalSum += search::evaluate(world, dex_);
+                rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
                 for (const auto& e : res.entries) {
-                    const std::string key =
-                        e.action.kind == search::Action::Switch
-                            ? "s" + std::to_string(e.action.switchTo)
-                            : "m" + e.action.moveId + (e.action.tera ? "T" : "");
+                    const std::string key = actionKey(e.action);
                     auto& slot = agg[key];
                     slot.sum += e.value;
                     slot.action = e.action;
                 }
             }
             if (solvedWorlds > 0 && !agg.empty()) {
+                fillEndgameTable(readout_, results);
                 rootEval = rootEvalSum / solvedWorlds;
                 std::vector<std::pair<search::Action, double>> rows;
                 rows.reserve(agg.size());
                 for (const auto& [k, v] : agg) rows.push_back({v.action, v.sum});
-                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false);
-                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true);
+                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false, ctx);
+                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true, ctx);
                 if (pick >= 0) {
                     best.action = rows[pick].first;
-                    best.value = rootEval + (rows[pick].second / solvedWorlds - 0.5) * 400.0;
+                    best.value = search::probToEval(rootEval, rows[pick].second / solvedWorlds);
                     if (movePick >= 0) {
                         best.hasBestMove = true;
                         best.bestMove = rows[movePick].first;
                         best.bestMoveValue =
-                            rootEval + (rows[movePick].second / solvedWorlds - 0.5) * 400.0;
+                            search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
                     }
+                    searchStage = Stage::Endgame1v1;
                     endgameDecided = true;
                 }
             }
@@ -1415,31 +1561,35 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // its full budget on top — so it may only spend a fraction of the
             // decision, split across the worlds. The floor keeps the small
             // positions the solver exists for solvable at test-scale budgets.
-            const int egBudgetMs = std::max(100, searchTimeMs_ / 4 / worlds);
+            const int egBudgetMs =
+                searchIterations_ > 0 ? 0 : std::max(100, searchTimeMs_ / 4 / worlds);
+            worldAt(worlds - 1);
+            std::vector<search::EndgameResult> results(worlds);
+            util::parallelFor(worlds, util::threadsFor(searchThreads_, worlds), [&](int w) {
+                results[w] = search::endgameSolve(sampledWorlds[w], dex_, /*maxDepth=*/14,
+                                                  egBudgetMs, worldCtx[w]);
+            });
             for (int w = 0; w < worlds; ++w) {
-                const search::SimState world = sampleWorld(sim, state, w);
-                const search::EndgameResult res =
-                    search::endgameSolve(world, dex_, /*maxDepth=*/14, egBudgetMs);
+                const search::SimState& world = sampledWorlds[w];
+                const search::EndgameResult& res = results[w];
                 if (!res.solved) continue;
                 ++solvedWorlds;
-                rootEvalSum += search::evaluate(world, dex_);
+                rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
                 for (const auto& e : res.entries) {
-                    const std::string key =
-                        e.action.kind == search::Action::Switch
-                            ? "s" + std::to_string(e.action.switchTo)
-                            : "m" + e.action.moveId + (e.action.tera ? "T" : "");
+                    const std::string key = actionKey(e.action);
                     auto& slot = agg[key];
                     slot.sum += e.value;
                     slot.action = e.action;
                 }
             }
             if (solvedWorlds > 0 && !agg.empty()) {
+                fillEndgameTable(readout_, results);
                 rootEval = rootEvalSum / solvedWorlds;
                 std::vector<std::pair<search::Action, double>> rows;
                 rows.reserve(agg.size());
                 for (const auto& [k, v] : agg) rows.push_back({v.action, v.sum});
-                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false);
-                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true);
+                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false, ctx);
+                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true, ctx);
                 // A solve may PREEMPT the MCTS only when it found a winning or
                 // holding line. An exact-looking LOSS is far more often an
                 // EV-smearing artifact than a real forced loss (the chance-free
@@ -1451,13 +1601,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     // pts ~ certain), so the pwin/tera/anti-churn plumbing below
                     // reads endgame values like any search value.
                     best.action = rows[pick].first;
-                    best.value = rootEval + (rows[pick].second / solvedWorlds - 0.5) * 400.0;
+                    best.value = search::probToEval(rootEval, rows[pick].second / solvedWorlds);
                     if (movePick >= 0) {
                         best.hasBestMove = true;
                         best.bestMove = rows[movePick].first;
                         best.bestMoveValue =
-                            rootEval + (rows[movePick].second / solvedWorlds - 0.5) * 400.0;
+                            search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
                     }
+                    searchStage = Stage::EndgameChanceFree;
                     endgameDecided = true;
                 }
             }
@@ -1468,8 +1619,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // Decision already made above; the emission path below applies the
         // usual anti-churn/tera discipline and labels it "endgame solve".
     } else if (!useMcts_) {
-        rootEval = search::evaluate(sim, dex_);
-        best = search::bestAction(sim, dex_, searchDepth_);
+        rootEval = search::evaluate(sim, dex_, ctx);
+        best = search::bestAction(sim, dex_, searchDepth_, &rng_, ctx);
     } else {
         // K sampled opponent worlds -> aggregate root POLICIES (never values).
         struct Agg {
@@ -1480,20 +1631,37 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         std::map<std::string, Agg> agg;
         const int budget = std::max(200, searchTimeMs_ / sampleWorlds_);
         double rootEvalSum = 0;
+        // Sample every world, then draw every world's search seed, THEN
+        // search: the agent's generator is consumed in a fixed order that
+        // does not depend on how (or on which thread) the searches run.
+        worldAt(sampleWorlds_ - 1);  // every world sampled (solver-shared ones reused)
+        std::vector<unsigned> worldSeeds(sampleWorlds_);
+        for (unsigned& sd : worldSeeds) sd = static_cast<unsigned>(rng_());
+        // The K searches are independent (thread-local rng / damage memo /
+        // prior cache, a per-world RootContext, a read-only dex): run them
+        // on a thread pool, each with its own per-world budget, and
+        // aggregate in world order afterwards — bit-identical to serial.
+        std::vector<std::vector<mcts::PolicyEntry>> policies(sampleWorlds_);
+        std::vector<int> worldIterations(sampleWorlds_, 0);
+        util::parallelFor(
+            sampleWorlds_, util::threadsFor(searchThreads_, sampleWorlds_), [&](int w) {
+                mcts::SearchOptions opts;
+                opts.timeBudgetMs = searchIterations_ > 0 ? 0 : budget;
+                opts.maxIterations = searchIterations_;
+                opts.seed = worldSeeds[w];
+                policies[w] =
+                    mcts::runSearch(sampledWorlds[w], dex_, opts, &worldIterations[w], worldCtx[w]);
+            });
         for (int w = 0; w < sampleWorlds_; ++w) {
-            const search::SimState world = sampleWorld(sim, state, w);
+            const search::SimState& world = sampledWorlds[w];
             // MUST match the evaluator runSearch centers its sigmoid on: the
             // avg below is sigmoid-of-(leaf - THAT root), so mapping it back
             // through a rootEval from a DIFFERENT evaluator mis-centers every
             // downstream eval-unit consumer (pwin, tera gates, anti-churn) by
-            // the two evaluators' disagreement — the fix10 scale-mixing, one
-            // call site over from where the leafEval helper guards it.
-            rootEvalSum +=
-                world.leafNet ? leafeval::leafNetValue(world, dex_) : search::evaluate(world, dex_);
-            for (const auto& e : mcts::runSearch(world, dex_, budget)) {
-                const std::string key = e.action.kind == search::Action::Switch
-                                            ? "s" + std::to_string(e.action.switchTo)
-                                            : "m" + e.action.moveId + (e.action.tera ? "T" : "");
+            // the two evaluators' disagreement — the fix10 scale-mixing.
+            rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
+            for (const auto& e : policies[w]) {
+                const std::string key = actionKey(e.action);
                 auto& slot = agg[key];
                 slot.weight += e.weight;
                 slot.scoreSum += e.avgScore * e.weight;
@@ -1501,13 +1669,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 slot.action = e.action;
             }
         }
+        fillMctsTable(readout_, policies, worldSeeds, worldIterations);
         rootEval = rootEvalSum / sampleWorlds_;
         double bestW = 0;
         for (const auto& [k, v] : agg) bestW = std::max(bestW, v.weight);
         std::vector<const Agg*> band;
         std::vector<double> ws;
         for (const auto& [k, v] : agg) {
-            if (v.weight >= 0.75 * bestW) {
+            if (v.weight >= search::EvalScale::kVisitBand * bestW) {
                 band.push_back(&v);
                 ws.push_back(v.weight);
             }
@@ -1518,14 +1687,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // out of bounds. Degrade to the deterministic maximin instead, which
         // always yields an action, rather than crashing mid-battle.
         if (band.empty()) {
-            rootEval = search::evaluate(sim, dex_);
-            best = search::bestAction(sim, dex_, searchDepth_);
+            rootEval = search::evaluate(sim, dex_, ctx);
+            best = search::bestAction(sim, dex_, searchDepth_, &rng_, ctx);
         } else {
             // Fragile position (sweep census on their active > 80): an
             // off-best sample is a donated turn to a sweeper — collapse the
             // band to the top-weight row, no randomization.
             const Agg* pick = nullptr;
-            if (search::activeSweepCensus(sim, dex_) > 80.0) {
+            if (search::activeSweepCensus(sim, dex_, ctx) > search::EvalScale::kFragileCensus) {
                 for (const Agg* a : band) {
                     if (!pick || a->weight > pick->weight) pick = a;
                 }
@@ -1551,7 +1720,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 if (mixTotal > 0) {
                     for (const auto& [k, v] : agg) {
                         const double p = v.mixSum / mixTotal;
-                        if (p >= 0.10) {
+                        if (p >= search::EvalScale::kMixFloor) {
                             mixRows.push_back(&v);
                             mixWs.push_back(p);
                         }
@@ -1572,11 +1741,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 for (const auto& [k, v] : agg) {
                     if (!top || v.weight > top->weight) top = &v;
                 }
-                lastMixedPick_ = top != nullptr && top != pick;
+                readout_.mixedPick = top != nullptr && top != pick;
+                searchStage = readout_.mixedPick ? Stage::MctsMix : Stage::Mcts;
             }
             // Map [0,1] win-prob back onto the eval scale (200 pts ~ certain).
             const double avg = pick->weight > 0 ? pick->scoreSum / pick->weight : 0.5;
-            best.value = rootEval + (avg - 0.5) * 400.0;
+            best.value = search::probToEval(rootEval, avg);
             // Best non-switch entry for the anti-churn tiebreak below.
             const Agg* bestMovePick = nullptr;
             for (const auto& [k, v] : agg) {
@@ -1588,15 +1758,17 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 best.bestMove = bestMovePick->action;
                 const double mAvg =
                     bestMovePick->weight > 0 ? bestMovePick->scoreSum / bestMovePick->weight : 0.5;
-                best.bestMoveValue = rootEval + (mAvg - 0.5) * 400.0;
+                best.bestMoveValue = search::probToEval(rootEval, mAvg);
             }
         }
     }
-    lastSearchValue_ = best.value;
-    lastSearchDelta_ = best.value - rootEval;
-    lastPWin_ = contextPWin(req, state, best.value);
+    readout_.v = best.value;
+    readout_.d = best.value - rootEval;
+    readout_.pwin = contextPWin(req, state, best.value);
+    readout_.stage = searchStage;
+    readout_.chosenKey = actionKey(best.action);
     const std::string decisionTag =
-        endgameDecided ? "endgame solve" : (lastMixedPick_ ? "search mix" : "search");
+        endgameDecided ? "endgame solve" : (readout_.mixedPick ? "search mix" : "search");
     std::string fallbackReason = "search empty";
     if (best.action.kind == search::Action::Switch) {
         // Anti-churn tiebreak: a repeat switch (turnsSinceSwitch_ <= 1) is
@@ -1615,7 +1787,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // >=90% of a live enemy win-condition's HP — unless staying is lethal
         // (losing the answer to a KO helps nobody).
         bool withdrawBlocked = false;
-        if (!stayingLethal && bestAttackFrom(*activeSlot, *opp, state, &req) >= 0.9 * oppHp &&
+        if (gates_.withdrawBlock && !stayingLethal &&
+            bestAttackFrom(*activeSlot, *opp, state, &req) >= 0.9 * oppHp &&
             sweepCostsPWin(*opp, req, state, rootEval)) {
             bool otherAnswer = false;
             for (const auto& slot : req.team) {
@@ -1625,7 +1798,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             if (!otherAnswer) withdrawBlocked = true;
         }
         if (!req.trapped && !withdrawBlocked &&
-            (turnsSinceSwitch_ > 1 || clearEdge || stayingLethal || noProgress)) {
+            (!gates_.antiChurn || turnsSinceSwitch_ > 1 || clearEdge || stayingLethal ||
+             noProgress)) {
             turnsSinceSwitch_ = 0;
             // A search-chosen switch into a mon that dies on arrival is a
             // sack: it counts against the per-enemy cap exactly like a
@@ -1634,17 +1808,17 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 doomedIdx.end()) {
                 ++sacksAgainst_[util::toId(opp->species)];
             }
-            lastDecision_ = decisionTag +
-                            " switch v=" + std::to_string(static_cast<int>(best.value)) +
-                            " d=" + std::to_string(static_cast<int>(best.value - rootEval));
+            readout_.reason = decisionTag +
+                              " switch v=" + std::to_string(static_cast<int>(best.value)) +
+                              " d=" + std::to_string(static_cast<int>(best.value - rootEval));
             // The switch may be refused (server hint; S15): the log explains
             // the "[Unavailable choice]" re-request that follows.
-            if (maybeTrappedApplies(req, dex_)) lastDecision_ += " maybe-trapped";
+            if (maybeTrappedApplies(req, dex_)) readout_.reason += " maybe-trapped";
             if (best.action.switchTo < req.team.size()) {
                 const Threat swThreat = opponentThreat(*opp, req.team[best.action.switchTo], state,
                                                        /*targetSwitchingIn=*/true);
-                lastThreatTypical_ = swThreat.typicalPercent;
-                lastThreatMax_ = swThreat.maxPercent;
+                readout_.threatTypical = swThreat.typicalPercent;
+                readout_.threatMax = swThreat.maxPercent;
             }
             return "switch " + std::to_string(best.action.switchTo + 1);
         }
@@ -1656,10 +1830,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         if (best.hasBestMove) {
             best.action = best.bestMove;
             best.value = best.bestMoveValue;
+            readout_.chosenKey = actionKey(best.action);
             // Every logged number describes the move actually played.
-            lastSearchValue_ = best.value;
-            lastSearchDelta_ = best.value - rootEval;
-            lastPWin_ = contextPWin(req, state, best.value);
+            readout_.v = best.value;
+            readout_.d = best.value - rootEval;
+            readout_.pwin = contextPWin(req, state, best.value);
         } else {
             best.action = search::Action{};
         }
@@ -1678,9 +1853,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 // Sweep denial also FORCES the proposal onto a move row the
                 // search left un-tera'd: the audited games with a 4+-kill
                 // sweeper ended with tera unspent because no row proposed it.
-                bool tera = (best.action.tera || sweepDenial) && teraAvailable;
-                if (tera) lastTeraProposed_ = true;
-                if (tera) {
+                bool tera =
+                    (best.action.tera || (gates_.teraRewrite && sweepDenial)) && teraAvailable;
+                if (tera) readout_.teraProposed = true;
+                if (tera && !gates_.teraRewrite) {
+                    readout_.teraClause = "search";  // gated off: the search's tera stands
+                } else if (tera) {
                     const bool gateBlocked = teraGateBlocks(contextPWin(req, state, best.value),
                                                             state.opponentTeam().size(), lastMon);
                     Combatant teraUs = us;
@@ -1691,8 +1869,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 }
                 std::string choice = "move " + std::to_string(e.index + 1);
                 if (tera) choice += " terastallize";
-                lastDecision_ = decisionTag + " v=" + std::to_string(static_cast<int>(best.value)) +
-                                " d=" + std::to_string(delta) + (tera ? " +tera" : "");
+                readout_.reason = decisionTag +
+                                  " v=" + std::to_string(static_cast<int>(best.value)) +
+                                  " d=" + std::to_string(delta) + (tera ? " +tera" : "");
                 return choice;
             }
         }
@@ -1708,7 +1887,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             fallback = &e;
         }
     }
-    lastDecision_ = "fallback (" + fallbackReason + "): best expected damage";
+    readout_.stage = Stage::Fallback;
+    readout_.reason = "fallback (" + fallbackReason + "): best expected damage";
     return withTera(*fallback);
 }
 

@@ -143,11 +143,19 @@ inline int fallenCount(const SimSide& side) {
 }
 
 // The one squash every [0,1]-valued consumer shares (MCTS leaves, both
-// endgame solvers' depth-capped leaves, the agent's inverse mapping):
+// endgame solvers' depth-capped leaves; the agent's probToEval inverts it):
 // ~200 eval points is a near-certain win (poke-engine mcts.rs).
-inline constexpr double kLeafSigmoidScale = 0.0125;
 inline double leafSigmoid(double evalDelta) {
-    return 1.0 / (1.0 + std::exp(-kLeafSigmoidScale * evalDelta));
+    return 1.0 / (1.0 + std::exp(-EvalScale::kLeafSigmoid * evalDelta));
+}
+
+// THE leaf value: the position's eval relative to the root's, squashed to
+// [0,1]. MCTS leaves and both endgame solvers' depth caps use exactly this —
+// root and leaves MUST share one evaluator (the sigmoid squashes their
+// DIFFERENCE; mixing scales here is precisely the fix10 failure mode).
+inline double leafValue(const SimState& s, const data::Dex& dex, const RootContext& ctx,
+                        double rootEval) {
+    return leafSigmoid(evaluate(s, dex, ctx) - rootEval);
 }
 
 }  // namespace bot::search

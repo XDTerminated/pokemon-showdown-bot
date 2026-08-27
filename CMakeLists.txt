@@ -38,7 +38,6 @@ add_library(bot_core STATIC
     src/bot/agent/smart_agent_threat.cpp
     src/bot/agent/smart_agent_worlds.cpp
     src/bot/decision_log.cpp
-    src/bot/eval/leaf_eval.cpp
     src/bot/eval/policy_features.cpp
     src/bot/eval/policy_prior.cpp
     src/bot/search/endgame.cpp
@@ -116,3 +115,7 @@ target_link_libraries(policy-featurize PRIVATE bot_core)
 
 add_executable(sim-fidelity tools/sim_fidelity.cpp)
 target_link_libraries(sim-fidelity PRIVATE bot_core)
+
+# Deterministic decision dump for behaviour-preserving refactors (Step 2).
+add_executable(golden-replay tools/golden_replay.cpp)
+target_link_libraries(golden-replay PRIVATE bot_core)

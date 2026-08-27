@@ -31,6 +31,18 @@ Config Config::load(const std::string& path) {
     cfg.search_depth = j.value("search_depth", 2);
     cfg.search_time_ms = j.value("search_time_ms", 6000);
     cfg.sample_worlds = j.value("sample_worlds", 8);
+    cfg.search_iterations = j.value("search_iterations", 0);
+    cfg.seed = j.value("seed", 0u);
+    cfg.search_threads = j.value("search_threads", 0);
+    cfg.gates.gko = j.value("gate_gko", true);
+    cfg.gates.priorityFinisher = j.value("gate_priority_finisher", true);
+    cfg.gates.finishRule = j.value("gate_finish_rule", true);
+    cfg.gates.finishDiscipline = j.value("gate_finish_discipline", true);
+    cfg.gates.rootSwitchVeto = j.value("gate_root_switch_veto", true);
+    cfg.gates.scoredSack = j.value("gate_scored_sack", true);
+    cfg.gates.antiChurn = j.value("gate_anti_churn", true);
+    cfg.gates.teraRewrite = j.value("gate_tera_rewrite", true);
+    cfg.gates.withdrawBlock = j.value("gate_withdraw_block", true);
     cfg.data_dir = j.value("data_dir", "data");
     cfg.challenge_user = j.value("challenge_user", "");
     if (j.contains("accept_from")) {
@@ -46,7 +58,6 @@ Config Config::load(const std::string& path) {
     cfg.concurrent_battles = j.value("concurrent_battles", 1);
     cfg.ladder = j.value("ladder", true);
     cfg.set_timer = j.value("set_timer", true);
-    cfg.leaf_net = j.value("leaf_net", false);
     cfg.log_protocol = j.value("log_protocol", false);
     cfg.insecure_tls = j.value("insecure_tls", false);
     cfg.local = j.value("local", false);

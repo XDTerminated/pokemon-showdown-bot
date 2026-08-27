@@ -12,6 +12,8 @@
 #include "battle/calc.h"
 #include "battle/opponent_model.h"
 #include "battle/request.h"
+#include "bot/agent/gates.h"
+#include "bot/decision_readout.h"
 #include "bot/search/search.h"
 #include "data/dex.h"
 
@@ -27,55 +29,66 @@ namespace bot {
 // Forced switches (pickSwitch) score candidates by the KO race: incoming
 // threat over their still-possible sets, items and abilities, entry hazards,
 // chip, speed, revenge capability and denial utility.
+// Everything that configures a SmartAgent (config.json keys in brackets).
+struct SmartAgentOptions {
+    int searchDepth = 2;      // [search_depth] maximin plies ("smart" agent)
+    bool useMcts = false;     // [agent == "mcts"] MCTS over sampled worlds
+    int searchTimeMs = 2500;  // [search_time_ms] wall clock per decision
+    int sampleWorlds = 4;     // [sample_worlds]
+    // [search_iterations] > 0: every MCTS world runs exactly this many
+    // iterations and the endgame solvers get no wall clock (node budget
+    // only) — the decision becomes a pure function of the position and the
+    // seed. Golden replays and the serial-vs-parallel identity test.
+    int searchIterations = 0;
+    // [search_threads] threads the K sampled worlds (MCTS and the endgame
+    // solvers) run on; 0 = the machine's logical CPUs. Each world keeps its
+    // own per-world budget, so wall clock drops with the thread count;
+    // results are aggregated in world order, so the root table is
+    // bit-identical to a serial run under the same seed.
+    int searchThreads = 0;
+    // [gate_*] the heuristic stages' on/off switches (gates.h).
+    Gates gates;
+    // [seed] 0 = seed from random_device; otherwise the agent's generator
+    // starts here. World sampling, the per-world search seeds and the root
+    // band picks all draw from it, so a seeded agent is reproducible.
+    unsigned seed = 0;
+};
+
 class SmartAgent {
 public:
-    // useMcts: decide via MCTS over sampled opponent worlds (the production
-    // engine); otherwise depth-limited maximin (tests, "smart" agent).
+    SmartAgent(const data::Dex& dex, const SmartAgentOptions& opts);
+    // Test convenience: useMcts = MCTS over sampled opponent worlds (the
+    // production engine); otherwise depth-limited maximin.
     SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts = false, int searchTimeMs = 2500,
-               int sampleWorlds = 4, bool leafNet = false);
+               int sampleWorlds = 4);
 
-    // Reseed the agent's own RNG (world sampling, root ties): tests use it to
-    // make a decision reproducible. The search TUs keep thread-local
-    // generators of their own.
+    // Reseed the agent's RNG: world sampling, the per-world MCTS seeds, the
+    // maximin root band and the MCTS mix pick all draw from it, so the next
+    // decision is reproducible (with searchIterations > 0, exactly so).
     void seed(unsigned value) { rng_.seed(value); }
 
     // Same contract as the other agents: "/choose" payload, "" for wait.
     std::string choose(const battle::Request& req, const battle::BattleState& state);
 
-    // One-line rationale for the most recent choice (for decision logging).
-    const std::string& lastDecision() const { return lastDecision_; }
-    // The search's root value and its delta vs the root eval for the most
-    // recent choice (0 when a shortcut answered before the search ran).
-    // Deltas are the calibrated quantity — maximin's worst-casing gives
-    // absolute values a pessimistic offset.
-    double lastSearchValue() const { return lastSearchValue_; }
-    double lastSearchDelta() const { return lastSearchDelta_; }
-    // Tera instrumentation for the decision log: whether any path proposed
-    // spending tera this turn, and which clause decided the spend/suppression
-    // (gate / status / alreadyKO / convertsKO / flipsDefense / breaks2HKO /
-    // noBenefit). Empty when tera never came up.
-    bool lastTeraProposed() const { return lastTeraProposed_; }
-    const std::string& lastTeraClause() const { return lastTeraClause_; }
-    // Threat numbers behind the most recent SWITCH decision (typical/max
-    // incoming % into the chosen switch-in); -1 when the choice wasn't a
-    // switch.
-    double lastThreatTypical() const { return lastThreatTypical_; }
-    double lastThreatMax() const { return lastThreatMax_; }
-    // Calibrated P(win) at the most recent decision's context (win_prob.h,
-    // v = the search's best value, or 0 when a shortcut answered before the
-    // search ran); -1 when no battle context was available (wait/preview).
-    double lastPWin() const { return lastPWin_; }
-    // MCTS root: the regret-matching mix picked a non-visit-best row (the
-    // "search mix" decision tag; audited at 5-15% of decisions).
-    bool lastMixedPick() const { return lastMixedPick_; }
+    // Everything about the most recent decision (decision_readout.h): the
+    // stage that decided, the reason string, v/d/pwin, tera and switch-threat
+    // instrumentation, the search root candidate table with per-world rows
+    // and seeds, and the root switch vetoes. Reset at every choose().
+    const DecisionReadout& readout() const { return readout_; }
 
-    // The finished search-root SimState the most recent decision was built
-    // from (public for tests). The root import is where live observations turn
-    // into search-side state, and parts of it are invisible from the outside
-    // otherwise — the base typing a live Protean retype has to revert to on
-    // switch-out, for one. Default-constructed until the first decision that
-    // reaches the search.
-    const search::SimState& lastRootSim() const { return lastRootSim_; }
+    // The search-root import (public for tests): live observations turned
+    // into search-side state — our full team with the active's usable moves
+    // (every non-disabled request move here; choose() passes its filtered
+    // list), their revealed mons with predicted sets, pessimistic items and
+    // Choice locks, the hidden count, and the live opponent profile. The
+    // agent's root switch vetoes are NOT part of it (choose() applies them
+    // on top). Parts of the import are invisible from the outside otherwise
+    // — the base typing a live Protean retype reverts to on switch-out, for
+    // one.
+    // `ctx`, when given, receives the root's RootContext: their union threat
+    // flags (switch vetoes stay cleared — choose() sets those).
+    search::SimState buildRootSim(const battle::Request& req, const battle::BattleState& state,
+                                  search::RootContext* ctx = nullptr) const;
 
     // One sampled opponent world from the root sim (public for tests):
     // concrete item/ability/moveset draws for revealed mons, their pending
@@ -83,8 +96,11 @@ public:
     // a phantom bench filling every hidden slot. The returned world's
     // hiddenCount is 0: the flat kHidden placeholder is never consulted in
     // sampled worlds — root and leaf evals price the same material.
+    // `ctx`, when given, starts as the root's context and becomes the
+    // world's: the Zoroark world's active and the phantom bench get their
+    // union flags from their sampled moves.
     search::SimState sampleWorld(const search::SimState& sim, const battle::BattleState& state,
-                                 int worldIndex);
+                                 int worldIndex, search::RootContext* ctx = nullptr);
 
     // Tera spend gate on a search-chosen tera (public for tests): block only
     // when the calibrated P(win) at the current context (win_prob.h, v = the
@@ -126,7 +142,8 @@ public:
     // `onlyMoves` restricts the pick to non-switch rows (the anti-churn
     // tiebreak's best-move row). Returns -1 when nothing qualifies.
     static int pickEndgameRow(const std::vector<std::pair<search::Action, double>>& rows,
-                              const search::SimState& sim, const data::Dex& dex, bool onlyMoves);
+                              const search::SimState& sim, const data::Dex& dex, bool onlyMoves,
+                              const search::RootContext& ctx = search::kNoRoot);
 
     // Revenge-kill capability of `slot` vs the opponent's active: +60 when it
     // outspeeds and its best expected attack covers their current HP, +45 when
@@ -244,6 +261,14 @@ private:
                           const battle::BattleState& state,
                           const battle::Request* req = nullptr) const;
     double hazardEntryCost(const battle::TeamSlot& slot, const battle::BattleState& state) const;
+    search::SimState buildRootSim(const battle::Request& req, const battle::BattleState& state,
+                                  const std::vector<std::string>& activeMoves,
+                                  search::RootContext* ctx) const;
+    // predictSet, computed once per opponent mon per decision (the cache is
+    // cleared at every choose()/pickSwitch entry and validated on the mon's
+    // reveals): the union/roles feed every threat helper, the root import
+    // and every sampled world.
+    const battle::PredictedSet& predictFor(const battle::ObservedPokemon& mon) const;
     std::string pickSwitch(const battle::Request& req, const battle::BattleState& state);
     // Calibrated P(win) (win_prob.h) at the CURRENT decision context — alive
     // counts (opponent side includes hidden slots), both actives' HP %, turn,
@@ -266,18 +291,17 @@ private:
     bool useMcts_;
     int searchTimeMs_;
     int sampleWorlds_;
-    bool leafNet_;  // distilled leaf-eval net at MCTS leaves (config leaf_net)
+    int searchIterations_;  // > 0: fixed iterations per world, no clocks
+    int searchThreads_;     // 0 = hardware concurrency
+    Gates gates_;
     int turnsSinceSwitch_ = 99;
-    std::string lastDecision_;
-    double lastSearchValue_ = 0;
-    double lastSearchDelta_ = 0;
-    bool lastTeraProposed_ = false;
-    bool lastMixedPick_ = false;  // MCTS root: mix picked a non-visit-best row (audit)
-    std::string lastTeraClause_;
-    double lastThreatTypical_ = -1;
-    double lastThreatMax_ = -1;
-    double lastPWin_ = -1;
-    search::SimState lastRootSim_;
+    DecisionReadout readout_;
+    struct PredictCacheEntry {
+        const battle::ObservedPokemon* key;
+        battle::ObservedPokemon reveals;
+        battle::PredictedSet set;
+    };
+    mutable std::vector<PredictCacheEntry> predictCache_;
     // No-progress detector: the last few decisions' {our last move, opp HP,
     // our HP, opp positive boost stages, opp species}. When the last 3+ turns
     // repeated the same move while opp HP didn't fall and EITHER ours did OR

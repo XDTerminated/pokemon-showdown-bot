@@ -14,7 +14,8 @@ using battle::calc::DamageContext;
 using battle::calc::DamageEstimate;
 
 // --- poke-engine evaluator weights (see docs/strategy.md) ---
-constexpr double kAlive = 30, kHasItem = 10, kHidden = 140;  // hidden = alive+hp+item
+constexpr double kAlive = 30, kHasItem = 10;
+constexpr double kHidden = EvalScale::kHidden;  // hidden = alive+hp+item
 constexpr double kSR = 10, kSpikesLayer = 7, kTSpikes = 7, kWeb = 25;
 constexpr double kReflect = 20, kLightScreen = 20, kAuroraVeil = 40, kTailwind = 7;
 constexpr double kBoostCurve[7] = {0, 1.0, 2.0, 2.5, 3.0, 3.15, 3.3};
@@ -104,7 +105,7 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
     // poke-engine USED_TERA: tera is a resource — but 75 pts priced starting a
     // tera row at p=0.28 in the MCTS sigmoid and starved every tera line; 25
     // keeps the resource priced without forbidding it.
-    if (side.teraUsed) score -= 25;
+    if (side.teraUsed) score -= EvalScale::kTeraUsed;
     score += side.hiddenCount * kHidden;
     // Hidden mons pay a typical hazard fee too (neutral SR, ~70% grounded):
     // without it hazards were worth nothing against a mostly unrevealed team,
@@ -124,7 +125,8 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
 // nothing, Fake Out / First Impression only work on the entry turn. A lock
 // that would leave NO move falls back to the full list (the sim's contract
 // is "never an empty side", and Struggle is not modeled).
-std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const data::Dex& dex) {
+std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const data::Dex& dex,
+                                 const std::vector<bool>* switchVeto) {
     std::vector<Action> actions;
     const SimMon& active = side.mons[side.active];
     if (!active.fainted()) {
@@ -169,7 +171,8 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
     }
     if (allowSwitch) {
         for (size_t i = 0; i < side.mons.size(); ++i) {
-            if (i != side.active && !side.mons[i].fainted() && !side.mons[i].rootSwitchVeto) {
+            const bool vetoed = switchVeto && i < switchVeto->size() && (*switchVeto)[i];
+            if (i != side.active && !side.mons[i].fainted() && !vetoed) {
                 actions.push_back({Action::Switch, "", i, false});
             }
         }
@@ -222,19 +225,22 @@ void pruneActions(std::vector<Action>& actions, const SimState& s, bool ours, si
     actions = std::move(kept);
 }
 
-double searchValue(const SimState& s, const data::Dex& dex, int depth);
+double searchValue(const SimState& s, const data::Dex& dex, int depth, const RootContext& ctx);
 
 // A move that provably does nothing from this position (Glare on a paralyzed
 // target, hazards already up, healing at full...). These pollute the search:
 // under maximin their worst case often equals a real move's, so they must be
 // filtered out, not out-scored.
-bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const data::Dex& dex) {
+bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const data::Dex& dex,
+                 const RootContext& root) {
     const data::MoveData* m = dex.move(moveId);
     if (!m) return false;
     const SimSide& atkSide = ours ? s.us : s.them;
     const SimSide& defSide = ours ? s.them : s.us;
     const SimMon& user = atkSide.mons[atkSide.active];
     const SimMon& target = defSide.mons[defSide.active];
+    // Root union flags exist for THEIR mons only (the target of OUR click).
+    const ThreatFlags& targetFlags = ours ? root.them(defSide.active) : kNoFlags;
 
     // Delayed-move re-click while one is pending is a provable -fail (audit:
     // Future Sight clicked twice in a row). Checked before the damage branch —
@@ -337,7 +343,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
         // a healthy opponent may carry a boosting move (audit: Rest as a Swords
         // Dance Sawsbuck entered let it reach +6 and sweep four mons).
         if (moveId == "rest" && target.c.hpPercent > 50) {
-            if (target.setupThreat) return true;
+            if (targetFlags.setup) return true;
             for (const auto& mid : target.moves) {
                 if (isSetupMoveId(mid)) return true;
             }
@@ -361,7 +367,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
         // into a thrice-revealed Roar). The first stage may still bait the
         // phaze; further stacking is shelf-life illusion.
         {
-            bool targetPhazes = target.phazeThreat;
+            bool targetPhazes = targetFlags.phaze;
             for (const auto& mid : target.moves) {
                 if (isPhazeMove(mid)) targetPhazes = true;
             }
@@ -418,10 +424,10 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
 }
 
 void dropUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours,
-                      const data::Dex& dex) {
+                      const data::Dex& dex, const RootContext& ctx) {
     std::vector<Action> kept;
     for (const auto& a : actions) {
-        if (a.kind == Action::Move && uselessMove(s, ours, a.moveId, dex)) continue;
+        if (a.kind == Action::Move && uselessMove(s, ours, a.moveId, dex, ctx)) continue;
         kept.push_back(a);
     }
     if (!kept.empty()) actions = std::move(kept);
@@ -455,10 +461,10 @@ double bestMoveDamagePct(const SimState& s, const SimMon& attacker, const SimMon
 // its best hit OHKOs (full stake) or 2HKOs (45%), scaled by its boosts and
 // its own survivability. Extracted from evaluate() so maximin's root band
 // and the agent's MCTS band can consult the same number.
-double sweepCensusOf(const SimState& s, const SimMon& threat, const SimSide& victims,
-                     const data::Dex& dex) {
+double sweepCensusOf(const SimState& s, const SimMon& threat, const ThreatFlags& threatFlags,
+                     const SimSide& victims, const data::Dex& dex) {
     int offStages = std::max(threat.c.boosts.atk, threat.c.boosts.spa);
-    bool bodyPress = threat.bodyPressThreat;
+    bool bodyPress = threatFlags.bodyPress;
     for (const auto& mid : threat.moves) {
         if (mid == "bodypress") bodyPress = true;
     }
@@ -504,13 +510,14 @@ double sweepCensusOf(const SimState& s, const SimMon& threat, const SimSide& vic
 // Maximin over the action matrix at this depth. At the root, instead of a
 // deterministic argmax, sample among near-best rows (foul-play's band) so the
 // policy can't be read and exploited by repeat opponents.
-SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool root) {
-    std::vector<Action> ours = legalActions(s.us, true, dex);
-    std::vector<Action> theirs = legalActions(s.them, true, dex);
+SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool root,
+                     std::mt19937* bandRng, const RootContext& ctx) {
+    std::vector<Action> ours = legalActions(s.us, true, dex, &ctx.usSwitchVeto);
+    std::vector<Action> theirs = legalActions(s.them, true, dex, nullptr);
     SearchResult result;
     if (ours.empty()) return result;
-    dropUselessMoves(ours, s, true, dex);
-    dropUselessMoves(theirs, s, false, dex);
+    dropUselessMoves(ours, s, true, dex, ctx);
+    dropUselessMoves(theirs, s, false, dex, ctx);
     if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
 
     if (depth > 1) {
@@ -529,7 +536,7 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
             for (const auto& b : theirs) {
                 const SimState next = simulateTurn(s, a, b, dex);
                 const double v =
-                    depth <= 1 ? evaluate(next, dex) : searchValue(next, dex, depth - 1);
+                    depth <= 1 ? evaluate(next, dex, ctx) : searchValue(next, dex, depth - 1, ctx);
                 worst = std::min(worst, v);
                 if (worst < bestWorst) break;  // alpha cut: row already dominated
             }
@@ -550,7 +557,8 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
     for (size_t i = 0; i < ours.size(); ++i) {
         for (size_t j = 0; j < theirs.size(); ++j) {
             const SimState next = simulateTurn(s, ours[i], theirs[j], dex);
-            matrix[i][j] = depth <= 1 ? evaluate(next, dex) : searchValue(next, dex, depth - 1);
+            matrix[i][j] =
+                depth <= 1 ? evaluate(next, dex, ctx) : searchValue(next, dex, depth - 1, ctx);
         }
     }
     std::vector<size_t> cols;
@@ -590,8 +598,9 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
     // active exceeds 80, an off-best sample is a donated turn to a sweeper —
     // best-only there (the anti-exploitation value of variance is nil in a
     // position we might not survive).
-    static thread_local std::mt19937 rng{std::random_device{}()};
-    const double census = activeSweepCensus(s, dex);
+    static thread_local std::mt19937 threadRng{std::random_device{}()};
+    std::mt19937& rng = bandRng ? *bandRng : threadRng;
+    const double census = activeSweepCensus(s, dex, ctx);
     std::vector<size_t> band;
     std::vector<double> weights;
     for (size_t i = 0; i < ours.size(); ++i) {
@@ -601,7 +610,7 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
             weights.push_back(1.0 / (1.0 + d));  // best 9x more likely than -8
         }
     }
-    if (band.size() > 1 && census <= 80.0) {
+    if (band.size() > 1 && census <= EvalScale::kFragileCensus) {
         std::discrete_distribution<size_t> dist(weights.begin(), weights.end());
         const size_t pick = band[dist(rng)];
         result.action = ours[pick];
@@ -610,7 +619,7 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
     return result;
 }
 
-double searchValue(const SimState& s, const data::Dex& dex, int depth) {
+double searchValue(const SimState& s, const data::Dex& dex, int depth, const RootContext& ctx) {
     // Terminal: someone is out of mons. Deeper remaining depth = sooner = better
     // (or worse) — the search prefers faster wins and slower losses.
     const auto alive = [](const SimSide& side) {
@@ -622,17 +631,19 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth) {
     // Capped at +-2500 (not +-10000): simulated "wins" rest on predicted sets
     // and expected rolls, so saturation just destroys move discrimination
     // (a claimed forced win preceded 5 real losses last session).
-    if (!alive(s.us)) return -2500 - 25.0 * depth + evaluate(s, dex);
+    if (!alive(s.us)) return -2500 - 25.0 * depth + evaluate(s, dex, ctx);
     if (!alive(s.them) && s.them.hiddenCount == 0) {
-        return 2500 + 25.0 * depth + evaluate(s, dex);
+        return 2500 + 25.0 * depth + evaluate(s, dex, ctx);
     }
-    return maximin(s, dex, depth, false).value;
+    return maximin(s, dex, depth, false, nullptr, ctx).value;
 }
 
 }  // namespace
 
-double evaluate(const SimState& s, const data::Dex& dex) {
+double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx) {
     double score = sideScore(s.us, dex) - sideScore(s.them, dex);
+    // Their active's root union flags (their bench mons' via ctx.them(i)).
+    const ThreatFlags& oppTf = ctx.them(s.them.active);
 
     // Best expected damage (accuracy-weighted %) attacker's moves can do.
     const auto bestMoveDamage = [&s, &dex](const SimMon& attacker, const SimMon& defender,
@@ -655,8 +666,9 @@ double evaluate(const SimState& s, const data::Dex& dex) {
     // must score low. Body Press counts Def stages via the role-union threat
     // flag; any positive Speed counts at least +1 (the old /2 rounded +1 Spe
     // to zero).
-    const auto sweepPenalty = [&](const SimMon& threat, const SimSide& victims) {
-        return sweepCensusOf(s, threat, victims, dex);
+    const auto sweepPenalty = [&](const SimMon& threat, const ThreatFlags& tf,
+                                  const SimSide& victims) {
+        return sweepCensusOf(s, threat, tf, victims, dex);
     };
     // MIRRORED: both actives and both benches are priced. The one-sided
     // version charged only us and shifted the turn-1 median eval to -18,
@@ -665,18 +677,19 @@ double evaluate(const SimState& s, const data::Dex& dex) {
     // by its computed fee — the old highest-HP pick priced the wrong mon.
     const auto& oppActive = s.them.mons[s.them.active];
     const auto& ourActive = s.us.mons[s.us.active];
-    if (!oppActive.fainted()) score -= sweepPenalty(oppActive, s.us);
-    if (!ourActive.fainted()) score += sweepPenalty(ourActive, s.them);
-    const auto benchFee = [&](const SimSide& threats, const SimSide& victims) {
+    if (!oppActive.fainted()) score -= sweepPenalty(oppActive, oppTf, s.us);
+    if (!ourActive.fainted()) score += sweepPenalty(ourActive, kNoFlags, s.them);
+    const auto benchFee = [&](const SimSide& threats, bool theirs, const SimSide& victims) {
         double fee = 0;
         for (size_t i = 0; i < threats.mons.size(); ++i) {
             if (i == threats.active || threats.mons[i].fainted()) continue;
-            fee = std::max(fee, sweepPenalty(threats.mons[i], victims));
+            fee = std::max(fee,
+                           sweepPenalty(threats.mons[i], theirs ? ctx.them(i) : kNoFlags, victims));
         }
         return fee;
     };
-    score -= 0.15 * benchFee(s.them, s.us);
-    score += 0.15 * benchFee(s.us, s.them);
+    score -= 0.15 * benchFee(s.them, true, s.us);
+    score += 0.15 * benchFee(s.us, false, s.them);
 
     // No-progress: our active can't out-damage the opposing active's per-turn
     // recovery and can't KO within 3 turns — the position is a stall loss in
@@ -685,7 +698,7 @@ double evaluate(const SimState& s, const data::Dex& dex) {
     // took 10 mons across 2 games at positive eval).
     if (!ourActive.fainted() && !oppActive.fainted()) {
         const double ourBest = bestMoveDamage(ourActive, oppActive, ourActive.moves, &s.them.cond);
-        bool oppHeals = oppActive.healThreat;
+        bool oppHeals = oppTf.heal;
         // Drain-as-recovery: a >=2-offensive-stage attacker's drain moves
         // sustain it at Roost pace (the +3 SpA Draining Kiss sweep).
         const auto& obNow = oppActive.c.boosts;
@@ -721,7 +734,7 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         // Def via the role-union flag) — hoisted: the free-setup penalty
         // below and the race term's union-fallback clamp share it.
         const auto& ob = oppActive.c.boosts;
-        bool oppBodyPress = oppActive.bodyPressThreat;
+        bool oppBodyPress = oppTf.bodyPress;
         for (const auto& mid : oppActive.moves) {
             if (mid == "bodypress") oppBodyPress = true;
         }
@@ -741,7 +754,7 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         {
             double perTurnRecovery = 0;
             if (oppHeals) perTurnRecovery += 50.0;
-            bool oppPainSplit = oppActive.painSplitThreat;
+            bool oppPainSplit = oppTf.painSplit;
             for (const auto& mid : oppActive.moves) {
                 if (mid == "painsplit") oppPainSplit = true;
             }
@@ -749,7 +762,7 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             if (oppActive.c.item == "leftovers" || oppActive.c.item == "blacksludge") {
                 perTurnRecovery += 6.0;
             }
-            bool oppSetsUp = oppActive.setupThreat;
+            bool oppSetsUp = oppTf.setup;
             int stagesPerTurn = 0;
             // Headroom clamp (per-stat, per move): stages cap at +6 per stat,
             // and only the stats a setup move ACTUALLY raises have headroom —
@@ -815,9 +828,10 @@ double evaluate(const SimState& s, const data::Dex& dex) {
     // one stage up) − sweepPenalty(enemy now), 0, 150). The old flat ±25
     // never moved a decision (2 denial clicks in 109 audited games vs the
     // opponents' 26). Mirrored so symmetric openings stay at ~0.
-    const auto denialBonus = [&](const SimMon& own, const SimMon& enemy, const SimSide& ownSide) {
+    const auto denialBonus = [&](const SimMon& own, const SimMon& enemy, const ThreatFlags& enemyTf,
+                                 const SimSide& ownSide) {
         if (own.fainted() || enemy.fainted()) return 0.0;
-        bool enemySetsUp = enemy.setupThreat;
+        bool enemySetsUp = enemyTf.setup;
         for (const auto& mid : enemy.moves) {
             if (isSetupMoveId(mid)) enemySetsUp = true;
         }
@@ -845,46 +859,49 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         SimMon boosted = enemy;
         boosted.c.boosts.atk = clampStage(boosted.c.boosts.atk + 1);
         boosted.c.boosts.spa = clampStage(boosted.c.boosts.spa + 1);
-        bool bodyPress = enemy.bodyPressThreat;
+        bool bodyPress = enemyTf.bodyPress;
         for (const auto& mid : enemy.moves) {
             if (mid == "bodypress") bodyPress = true;
         }
         if (bodyPress) boosted.c.boosts.def = clampStage(boosted.c.boosts.def + 1);
-        return std::clamp(sweepPenalty(boosted, ownSide) - sweepPenalty(enemy, ownSide), 0.0,
-                          150.0);
+        return std::clamp(
+            sweepPenalty(boosted, enemyTf, ownSide) - sweepPenalty(enemy, enemyTf, ownSide), 0.0,
+            150.0);
     };
     if (!ourActive.fainted() && !oppActive.fainted()) {
-        score += denialBonus(ourActive, oppActive, s.us);
-        score -= denialBonus(oppActive, ourActive, s.them);
+        score += denialBonus(ourActive, oppActive, oppTf, s.us);
+        score -= denialBonus(oppActive, ourActive, kNoFlags, s.them);
     }
 
     // High-ladder tera discipline: "the first one to tera often loses" — being
     // the only side to have spent tera is worth a bit extra beyond USED_TERA.
-    if (s.us.teraUsed && !s.them.teraUsed) score -= 15;
+    if (s.us.teraUsed && !s.them.teraUsed) score -= EvalScale::kTeraFirst;
     // ...but hoarding tera in a clearly lost position is no virtue: the
     // hold-tera bonus only applies while the game is still close.
-    if (s.them.teraUsed && !s.us.teraUsed && score >= -100) score += 15;
+    if (s.them.teraUsed && !s.us.teraUsed && score >= -100) score += EvalScale::kTeraFirst;
     return score;
 }
 
-double activeSweepCensus(const SimState& s, const data::Dex& dex) {
+double activeSweepCensus(const SimState& s, const data::Dex& dex, const RootContext& ctx) {
     if (s.them.mons.empty()) return 0;
     const SimMon& oppActive = s.them.mons[s.them.active];
     if (oppActive.fainted()) return 0;
-    return sweepCensusOf(s, oppActive, s.us, dex);
+    return sweepCensusOf(s, oppActive, ctx.them(s.them.active), s.us, dex);
 }
 
-SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth) {
-    return maximin(s, dex, std::max(1, depth), true);
+SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth, std::mt19937* rng,
+                        const RootContext& ctx) {
+    return maximin(s, dex, std::max(1, depth), true, rng, ctx);
 }
 
-std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex) {
-    return legalActions(side, allowSwitch, dex);
+std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex,
+                                    const std::vector<bool>* switchVeto) {
+    return legalActions(side, allowSwitch, dex, switchVeto);
 }
 
 void filterUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours,
-                        const data::Dex& dex) {
-    dropUselessMoves(actions, s, ours, dex);
+                        const data::Dex& dex, const RootContext& ctx) {
+    dropUselessMoves(actions, s, ours, dex, ctx);
 }
 
 }  // namespace bot::search

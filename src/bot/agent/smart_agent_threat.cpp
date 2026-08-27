@@ -14,7 +14,7 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
                                               const battle::TeamSlot& target,
                                               const battle::BattleState& state,
                                               bool targetSwitchingIn) const {
-    const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
+    const battle::PredictedSet predicted = predictFor(opp);
     const Combatant baseAttacker = opponentCombatant(opp, state, predicted);
     const Combatant defender = ourCombatant(target, state, target.active);
 
@@ -106,7 +106,7 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
 DamageEstimate SmartAgent::ourDamage(const Combatant& attacker, const battle::ObservedPokemon& opp,
                                      const battle::BattleState& state,
                                      const data::MoveData& move) const {
-    const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
+    const battle::PredictedSet predicted = predictFor(opp);
     const Combatant baseDefender = opponentCombatant(opp, state, predicted);
 
     DamageContext ctx;
@@ -174,7 +174,7 @@ double SmartAgent::bestAttackFrom(const battle::TeamSlot& slot, const battle::Ob
 int SmartAgent::revengeBonus(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
                              const battle::BattleState& state) const {
     const int oppHp = opp.hpPercent();
-    const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
+    const battle::PredictedSet predicted = predictFor(opp);
     Combatant cand = ourCombatant(slot, state, slot.active);
     // Revenge candidates are bench mons: they arrive through our hazards.
     if (!slot.active) applyStickyWebOnEntry(cand, state.ourConditions());
@@ -217,7 +217,7 @@ int SmartAgent::revengeBonus(const battle::TeamSlot& slot, const battle::Observe
 double SmartAgent::sweepPenalty(const battle::ObservedPokemon& opp,
                                 const std::vector<battle::TeamSlot>& team,
                                 const battle::BattleState& state, int extraOffStages) const {
-    const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
+    const battle::PredictedSet predicted = predictFor(opp);
     const battle::Boosts boosts = opp.active ? state.opponentBoosts() : battle::Boosts{};
     int offStages = std::max(boosts.atk, boosts.spa);
     if (contains(predicted.possibleMoves, "bodypress")) {
@@ -273,7 +273,7 @@ bool SmartAgent::teraFlipsDefenseFor(const battle::ObservedPokemon& opp,
                                      const std::vector<std::string>& ourTypes,
                                      const std::string& teraType) const {
     if (teraType.empty()) return false;
-    const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
+    const battle::PredictedSet predicted = predictFor(opp);
     for (const auto& mid : predicted.possibleMoves) {
         const data::MoveData* md = dex_.move(mid);
         if (!md || md->category == data::MoveCategory::Status) continue;
@@ -292,7 +292,7 @@ bool SmartAgent::teraSweepDenial(const battle::ObservedPokemon& opp, const battl
     // (Body Press promotes Def when the union carries it), +1 per 2 Spe
     // stages (a DD sweeper is +1 Atk/+1 Spe = 2).
     const battle::Boosts& b = state.opponentBoosts();
-    const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
+    const battle::PredictedSet predicted = predictFor(opp);
     int offStages = std::max(b.atk, b.spa);
     if (contains(predicted.possibleMoves, "bodypress")) {
         offStages = std::max(offStages, b.def);
@@ -320,30 +320,32 @@ bool SmartAgent::teraDiscipline(const data::MoveData& md, const battle::calc::Da
     // gKOs that needed nothing). This outranks even sweep denial: killing
     // the boosted sweeper IS the denial.
     if (damaging && dmg.guaranteedKO(oppHp)) {
-        lastTeraClause_ = "alreadyKO";
+        readout_.teraClause = "alreadyKO";
         return false;
     }
     // Sweep denial: defensive spend vs a boosted multi-kill sweeper —
     // independent of the damage/2HKO thresholds, the status-move
     // suppression, and the P(win) gate.
     if (sweepDenial) {
-        lastTeraClause_ = "sweepDenial";
+        readout_.teraClause = "sweepDenial";
         return true;
     }
     if (gateBlocked) {
-        lastTeraClause_ = "gate";
+        readout_.teraClause = "gate";
         return false;
     }
     if (!damaging) {
-        lastTeraClause_ = "status";
+        readout_.teraClause = "status";
         return false;
     }
     const bool convertsKO = teraDmg.guaranteedKO(oppHp);
     if (convertsKO || flipsDefense || breaks2HKO) {
-        lastTeraClause_ = convertsKO ? "convertsKO" : flipsDefense ? "flipsDefense" : "breaks2HKO";
+        readout_.teraClause = convertsKO     ? "convertsKO"
+                              : flipsDefense ? "flipsDefense"
+                                             : "breaks2HKO";
         return true;
     }
-    lastTeraClause_ = "noBenefit";
+    readout_.teraClause = "noBenefit";
     return false;
 }
 
@@ -421,7 +423,7 @@ bool SmartAgent::unbreakableWall(const battle::ObservedPokemon& opp, const battl
         }
     }
 
-    const battle::PredictedSet p = battle::predictSet(opp, dex_);
+    const battle::PredictedSet p = predictFor(opp);
     // True recovery only (allowlist): md->heals also flags drain moves and
     // sacrifice heals, which misclassified 45 species as walls. SUSTAINED
     // list: a Wish wall out-heals chip exactly like a Roost wall, one turn

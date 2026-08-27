@@ -11,8 +11,27 @@
 
 namespace bot {
 
+namespace {
+// Union flags of a sampled mon whose set IS its union (Zoroark world active,
+// phantom bench): the same allowlists the root import applies.
+search::ThreatFlags flagsOfMoves(const std::vector<std::string>& moves) {
+    search::ThreatFlags tf;
+    for (const auto& mid : moves) {
+        if (mid == "bodypress") tf.bodyPress = true;
+        if (search::isPhazeMove(mid)) tf.phaze = true;
+        if (mid == "painsplit") tf.painSplit = true;
+        // Allowlist (sustained: Wish counts), not md->heals: drain moves
+        // aren't recovery.
+        if (search::isSustainedRecoveryId(mid) && mid != "painsplit") tf.heal = true;
+        if (search::isSetupMoveId(mid)) tf.setup = true;
+    }
+    return tf;
+}
+}  // namespace
+
 search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
-                                         const battle::BattleState& state, int w) {
+                                         const battle::BattleState& state, int w,
+                                         search::RootContext* ctx) {
     search::SimState world = sim;
     for (size_t i = 0; i < world.them.mons.size() && i < state.opponentTeam().size(); ++i) {
         const auto& obs = state.opponentTeam()[i];
@@ -23,7 +42,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         // whole search read a full-stats copy of our own sweeper as harmless
         // and stayed in losing matchups. Leave the root override untouched.
         if (!obs.transformedInto.empty()) continue;
-        const battle::PredictedSet p = battle::predictSet(obs, dex_);
+        const battle::PredictedSet p = predictFor(obs);
         auto& mon = world.them.mons[i];
         // One role draws the set, the ability AND the item together (the
         // generator's order); a knocked-off / consumed item is never
@@ -115,14 +134,11 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             zoro.c.item = active.c.itemGone ? std::string() : drawn.item;
             zoro.c.itemGone = active.c.itemGone;
             zoro.moves = drawn.moves.empty() ? zset->allMoves() : drawn.moves;
-            for (const auto& mid : zoro.moves) {
-                if (mid == "bodypress") zoro.bodyPressThreat = true;
-                if (search::isPhazeMove(mid)) zoro.phazeThreat = true;
-                if (mid == "painsplit") zoro.painSplitThreat = true;
-                if (search::isSustainedRecoveryId(mid) && mid != "painsplit") {
-                    zoro.healThreat = true;
+            if (ctx) {
+                if (ctx->themFlags.size() <= world.them.active) {
+                    ctx->themFlags.resize(world.them.active + 1);
                 }
-                if (search::isSetupMoveId(mid)) zoro.setupThreat = true;
+                ctx->themFlags[world.them.active] = flagsOfMoves(zoro.moves);
             }
             world.them.mons[world.them.active] = std::move(zoro);
             battle::ObservedPokemon stub;
@@ -154,16 +170,9 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             m.c.item = hm.item;
             m.pendingTeraType = hm.teraType;
             m.moves = hm.moves;
-            for (const auto& mid : m.moves) {
-                if (mid == "bodypress") m.bodyPressThreat = true;
-                if (search::isPhazeMove(mid)) m.phazeThreat = true;
-                if (mid == "painsplit") m.painSplitThreat = true;
-                // Allowlist (sustained: Wish counts), not md->heals: drain
-                // moves aren't recovery.
-                if (search::isSustainedRecoveryId(mid) && mid != "painsplit") {
-                    m.healThreat = true;
-                }
-                if (search::isSetupMoveId(mid)) m.setupThreat = true;
+            if (ctx) {
+                ctx->themFlags.resize(world.them.mons.size());  // one entry per mon
+                ctx->themFlags.push_back(flagsOfMoves(m.moves));
             }
             world.them.mons.push_back(std::move(m));
         }

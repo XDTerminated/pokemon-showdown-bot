@@ -267,9 +267,11 @@ bool turnChanceFree(const SimState& s, const Action& ours, const Action& theirs,
 }
 
 struct Solver {
-    Solver(const data::Dex& d, double root) : dex(d), rootEval(root) {}
+    Solver(const data::Dex& d, double root, const RootContext& c)
+        : dex(d), rootEval(root), ctx(c) {}
     const data::Dex& dex;
     const double rootEval;
+    const RootContext& ctx;
     std::unordered_map<uint64_t, double> memo;
     // simulateTurn budget: a qualifying endgame converges far below this via
     // the transposition memo; blowing it means the tree was not
@@ -297,7 +299,7 @@ struct Solver {
 
     // Depth-cap / inexact-terminal fallback: the same relative sigmoid the
     // MCTS leaves use.
-    double leaf(const SimState& s) const { return leafSigmoid(evaluate(s, dex) - rootEval); }
+    double leaf(const SimState& s) const { return leafValue(s, dex, ctx, rootEval); }
 
     // `chanceFree` is true only while EVERY turn on the path to `s` was
     // chance-free. A terminal reached through a coin flip is NOT exact — an
@@ -318,10 +320,10 @@ struct Solver {
         const auto it = memo.find(key);
         if (it != memo.end()) return it->second;
 
-        std::vector<Action> ours = legalActionsFor(s.us, true, dex);
+        std::vector<Action> ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
         std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
-        filterUselessMoves(ours, s, true, dex);
-        filterUselessMoves(theirs, s, false, dex);
+        filterUselessMoves(ours, s, true, dex, ctx);
+        filterUselessMoves(theirs, s, false, dex, ctx);
         // A side with no usable action still takes the turn (the maximin
         // convention in search.cpp): residuals/heals tick, the game moves on.
         if (ours.empty()) ours.push_back({Action::Move, "", 0, false});
@@ -492,9 +494,11 @@ std::vector<ClickBranch> withProtect(const std::vector<ClickBranch>& in, double 
 }
 
 struct Solver1v1 {
-    Solver1v1(const data::Dex& d, double root) : dex(d), rootEval(root) {}
+    Solver1v1(const data::Dex& d, double root, const RootContext& c)
+        : dex(d), rootEval(root), ctx(c) {}
     const data::Dex& dex;
     const double rootEval;
+    const RootContext& ctx;
     std::unordered_map<uint64_t, double> memo;
     std::unordered_map<uint64_t, int> onPath;  // repetition guard (heal loops)
     int simBudget = 60000;
@@ -510,7 +514,7 @@ struct Solver1v1 {
         }
     }
 
-    double leaf(const SimState& s) const { return leafSigmoid(evaluate(s, dex) - rootEval); }
+    double leaf(const SimState& s) const { return leafValue(s, dex, ctx, rootEval); }
 
     // Expected value of one joint action: sum over both sides' click branches
     // (and both speed-tie orders when the tie is real) of the child's value.
@@ -612,10 +616,10 @@ struct Solver1v1 {
         if (onPath[cycleKey] > 0) return 0.5;
         ++onPath[cycleKey];
 
-        std::vector<Action> ours = legalActionsFor(s.us, true, dex);
+        std::vector<Action> ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
         std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
-        filterUselessMoves(ours, s, true, dex);
-        filterUselessMoves(theirs, s, false, dex);
+        filterUselessMoves(ours, s, true, dex, ctx);
+        filterUselessMoves(theirs, s, false, dex, ctx);
         if (ours.empty()) ours.push_back({Action::Move, "", 0, false});
         if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
 
@@ -636,20 +640,21 @@ struct Solver1v1 {
 
 }  // namespace
 
-EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDepth, int budgetMs) {
+EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDepth, int budgetMs,
+                              const RootContext& ctx) {
     EndgameResult out;
     if (!sideAlive(s.us) || !sideAlive(s.them)) return out;
     battle::calc::clearDamageMemo();
 
-    Solver1v1 solver(dex, evaluate(s, dex));
+    Solver1v1 solver(dex, evaluate(s, dex, ctx), ctx);
     if (budgetMs > 0) {
         solver.timed = true;
         solver.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
     }
-    std::vector<Action> ours = legalActionsFor(s.us, true, dex);
+    std::vector<Action> ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
     std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
-    filterUselessMoves(ours, s, true, dex);
-    filterUselessMoves(theirs, s, false, dex);
+    filterUselessMoves(ours, s, true, dex, ctx);
+    filterUselessMoves(theirs, s, false, dex, ctx);
     if (ours.empty()) return out;
     if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
 
@@ -677,20 +682,21 @@ bool endgameTurnChanceFree(const SimState& s, const Action& ours, const Action& 
     return turnChanceFree(s, ours, theirs, dex);
 }
 
-EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth, int budgetMs) {
+EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth, int budgetMs,
+                           const RootContext& ctx) {
     EndgameResult out;
     if (!sideAlive(s.us) || !sideAlive(s.them)) return out;
     battle::calc::clearDamageMemo();  // per-solve hygiene, same as runSearch
 
-    Solver solver(dex, evaluate(s, dex));
+    Solver solver(dex, evaluate(s, dex, ctx), ctx);
     if (budgetMs > 0) {
         solver.timed = true;
         solver.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
     }
-    std::vector<Action> ours = legalActionsFor(s.us, true, dex);
+    std::vector<Action> ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
     std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
-    filterUselessMoves(ours, s, true, dex);
-    filterUselessMoves(theirs, s, false, dex);
+    filterUselessMoves(ours, s, true, dex, ctx);
+    filterUselessMoves(theirs, s, false, dex, ctx);
     if (ours.empty()) return out;
     if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
 

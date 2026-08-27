@@ -162,12 +162,10 @@ private:
     int maxBattles_;
     int concurrent_;  // target number of simultaneous ladder games
     bool ladder_;
-    bool setTimer_;          // send /timer on at battle start (off for friendlies)
-    std::string agentName_;  // "mcts" (default), "smart", "effective", "random"
-    int searchDepth_;        // SmartAgent ctor args, kept for per-room creation
-    int searchTimeMs_;
-    int sampleWorlds_;
-    bool leafNet_;  // distilled leaf-eval net at MCTS leaves
+    bool setTimer_;                        // send /timer on at battle start (off for friendlies)
+    std::string agentName_;                // "mcts" (default), "smart", "effective", "random"
+    bot::SmartAgentOptions agentOptions_;  // per-room SmartAgent construction
+    unsigned agentsCreated_ = 0;           // per-room seed derivation (config seed != 0)
 
     bot::RandomAgent randomAgent_;
     bot::EffectiveAgent effectiveAgent_;

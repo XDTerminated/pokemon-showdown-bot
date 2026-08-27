@@ -31,8 +31,7 @@ param(
     [int]$SearchTimeMsB = 0,      # 0 = same as A
     [int]$SampleWorldsB = 0,      # 0 = same as A
     [int]$Concurrent = 3,         # simultaneous battles per bot (concurrent_battles)
-    [int]$TimeoutMinutes = 0,     # 0 = auto: Games/Concurrent batches * per-game time + margin
-    [int]$LeafNetB = 0            # 1 = bot B runs with the distilled leaf-eval net
+    [int]$TimeoutMinutes = 0      # 0 = auto: Games/Concurrent batches * per-game time + margin
 )
 
 $ErrorActionPreference = "Stop"
@@ -88,7 +87,6 @@ $wsUrl = "ws://127.0.0.1:$Port/showdown/websocket"
     accept_from = @($nameA); ladder = $false; max_battles = $Games
     concurrent_battles = $Concurrent
     data_dir = $dataDir; log_protocol = $false
-    leaf_net = [bool]$LeafNetB
 } | ConvertTo-Json | Out-File (Join-Path $dirB "config.json") -Encoding utf8
 
 $server = $null; $procA = $null; $procB = $null

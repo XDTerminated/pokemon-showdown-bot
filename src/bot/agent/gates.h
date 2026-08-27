@@ -1,0 +1,28 @@
+#pragma once
+
+namespace bot {
+
+// On/off switches for every heuristic stage of SmartAgent::choose() that
+// pre-empts or rewrites the search (docs/gates.md). All default to true =
+// the shipped behaviour; a false runs the stage's fall-through instead, so a
+// stage can be A/B'd off without a code change. Config keys: gate_<name>.
+struct Gates {
+    bool gko = true;               // gate_gko: the guaranteed-KO shortcut (stage 2)
+    bool priorityFinisher = true;  // gate_priority_finisher: stage 3
+    bool finishRule = true;        // gate_finish_rule: opp < 15% and a finisher exists ->
+                                   // only damaging move rows reach the search
+    bool finishDiscipline = true;  // gate_finish_discipline: opp < 15% and safe -> every
+                                   // switch row vetoed at the root
+    bool rootSwitchVeto = true;    // gate_root_switch_veto: die-on-arrival bench mons never
+                                   // get a switch row (incl. the survival-margin hold)
+    bool scoredSack = true;        // gate_scored_sack: the all-doomed scored-sack branch
+                                   // (choose()'s root mirror and pickSwitch())
+    bool antiChurn = true;         // gate_anti_churn: a repeat switch needs a clear
+                                   // calibrated edge over the best move row
+    bool teraRewrite = true;       // gate_tera_rewrite: teraDiscipline / sweep denial may
+                                   // add or strip the tera the search chose
+    bool withdrawBlock = true;     // gate_withdraw_block: never withdraw the only answer to
+                                   // a live win-condition
+};
+
+}  // namespace bot

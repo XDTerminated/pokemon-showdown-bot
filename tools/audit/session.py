@@ -290,7 +290,8 @@ class Session:
             seen = set()
             out = []
             for d in by[b]:
-                key = (d.get("turn"), d.get("choice"), round(d.get("v", 0), 3),
+                # schema 2 logs v as null for shortcut rows (no search ran)
+                key = (d.get("turn"), d.get("choice"), round(d.get("v") or 0, 3),
                        d.get("our", {}).get("species"))
                 if key not in seen:
                     seen.add(key)

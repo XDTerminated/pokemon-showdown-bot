@@ -23,6 +23,17 @@ ops scripts keep the last paired run's values as documented defaults).
   predicted min..max damage vs what the server actually dealt. Excludes crits,
   KO-clipped observations and Trick-transferred items — each of those, when
   unexcluded, made the bot look broken when it wasn't (see git history).
+- `golden_replay.cpp` — the behaviour-preservation gate for refactors:
+  `golden-replay <data_dir> <out.txt> [--positions N] [--agent M] [--iters I]`
+  builds seeded synthetic positions from the randbats data and dumps the
+  evaluator, the maximin, both endgame solvers, the MCTS root table (fixed
+  iterations, fixed seed) and the full `SmartAgent::choose()` pipeline
+  (stage, reason, v/d/pwin, candidate table) to a text file; two builds are
+  behaviour-identical iff the dumps are byte-identical (`fc` / `diff`). The
+  logged decisions.jsonl archive carries state summaries, not requests, so a
+  replay of real positions is not reconstructible from it — this is the
+  substitute. `--bench T [--benchpos K]` times one production-budget
+  decision (6 s, 8 worlds) on T threads and prints its iteration count.
 
 ## Python: tools/audit/
 
@@ -58,12 +69,11 @@ ops scripts keep the last paired run's values as documented defaults).
   [--out ml/calibration.json]`. Prints held-out AUC/logloss, the calibration
   curve, probability-unit threshold derivations (tera gate, sack, churn) and
   a paste-ready C++ snippet. Formerly `ml/calibrate.py`.
-- `distill_leaf.py` / `export_leaf_net.py` — the leaf-net distillation
-  pipeline (decisions.jsonl -> npz -> src/bot/eval/leaf_net.h with parity
-  vectors). Lane closed by measurement 2026-08-09; kept as the template for
-  any future eval-side attempt (bar: bench-structure features + decision-flip
-  offline metric). Its row filter takes every search-valued reason tag
-  (`search`, `search mix`, `endgame solve`, each with the `switch` variant).
+- The leaf-net distillation pipeline (`distill_leaf.py` / `export_leaf_net.py`,
+  `src/bot/eval/leaf_eval.*`, `leaf_net.h`, `win_prob_net.h`) was removed
+  from the tree in Step 2 of the 2026-08-26 master plan; lane closed by
+  measurement 2026-08-09. Recoverable from branch `archive/leaf-lane`
+  (5083d6134a3e553637a09e223ce6d1e634deaa42).
 - `train_policy.py` / `export_policy_net.py` — the im2 imitation-policy
   pipeline, rebuilt in-repo 2026-08 after the original scratchpad scripts
   (im2_build/train/export.py) were lost. Featurization itself is the C++

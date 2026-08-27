@@ -34,10 +34,18 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg, con
       ladder_(cfg.ladder),
       setTimer_(cfg.set_timer),
       agentName_(cfg.agent),
-      searchDepth_(cfg.search_depth),
-      searchTimeMs_(cfg.search_time_ms),
-      sampleWorlds_(cfg.sample_worlds),
-      leafNet_(cfg.leaf_net),
+      agentOptions_([&] {
+          bot::SmartAgentOptions o;
+          o.searchDepth = cfg.search_depth;
+          o.useMcts = cfg.agent == "mcts";
+          o.searchTimeMs = cfg.search_time_ms;
+          o.sampleWorlds = cfg.sample_worlds;
+          o.searchIterations = cfg.search_iterations;
+          o.searchThreads = cfg.search_threads;
+          o.gates = cfg.gates;
+          o.seed = cfg.seed;
+          return o;
+      }()),
       effectiveAgent_(dex) {
     // Choice worker pool: one worker per concurrent battle so no room ever
     // waits behind another room's search (a queued decision would otherwise
@@ -92,11 +100,13 @@ void BattleManager::searchRetryLoop() {
 std::shared_ptr<bot::SmartAgent> BattleManager::agentFor(const std::string& room) {
     auto it = smartAgents_.find(room);
     if (it == smartAgents_.end()) {
-        it = smartAgents_
-                 .emplace(room, std::make_shared<bot::SmartAgent>(
-                                    dex_, searchDepth_, agentName_ == "mcts", searchTimeMs_,
-                                    sampleWorlds_, leafNet_))
-                 .first;
+        bot::SmartAgentOptions opts = agentOptions_;
+        // A configured seed gives every room its own derived seed (the k-th
+        // agent of the process gets seed + k): reproducible per process, no
+        // two rooms sharing a stream.
+        if (opts.seed != 0) opts.seed += agentsCreated_;
+        ++agentsCreated_;
+        it = smartAgents_.emplace(room, std::make_shared<bot::SmartAgent>(dex_, opts)).first;
     }
     return it->second;
 }
@@ -596,14 +606,7 @@ void BattleManager::workerLoop() {
         // Snapshot the agent's per-decision readouts NOW, while this worker
         // still holds the room's `choosing` claim: once it is released below
         // another worker may start the next choose() on this same agent.
-        const std::string reason = agent->lastDecision();
-        const double searchValue = agent->lastSearchValue();
-        const double searchDelta = agent->lastSearchDelta();
-        const bool teraProposed = agent->lastTeraProposed();
-        const std::string teraClause = agent->lastTeraClause();
-        const double threatTypical = agent->lastThreatTypical();
-        const double threatMax = agent->lastThreatMax();
-        const double pwin = agent->lastPWin();
+        const bot::DecisionReadout readout = agent->readout();
         lock.lock();
 
         auto after = battles_.find(room);
@@ -631,10 +634,9 @@ void BattleManager::workerLoop() {
         }
         if (sent) {
             lock.unlock();
-            std::cout << "[decide] " << room << ": " << choice << " (" << reason << ")\n";
+            std::cout << "[decide] " << room << ": " << choice << " (" << readout.reason << ")\n";
             // Bank the decision for future ML: one JSONL line per choose().
-            decisionLog_.logDecision(room, req, snapshot, choice, reason, searchValue, searchDelta,
-                                     teraProposed, teraClause, threatTypical, threatMax, pwin);
+            decisionLog_.logDecision(room, req, snapshot, choice, readout);
             lock.lock();
         }
     }

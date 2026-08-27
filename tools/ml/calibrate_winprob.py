@@ -74,6 +74,9 @@ def load(path):
         if any(k not in j for k in REQUIRED):
             missing += 1  # older schema or a truncated row: skip, don't crash
             continue
+        if j["v"] is None or j["d"] is None:
+            missing += 1  # schema 2: a shortcut row has no search value
+            continue
         j.setdefault("our", {"hp": 0.0})   # forced replacement after a faint
         j.setdefault("opp", {"hp": 100.0})
         haz = j["hazards"] if isinstance(j["hazards"], dict) else {}

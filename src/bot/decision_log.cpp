@@ -28,6 +28,48 @@ nlohmann::json hazardsJson(const battle::SideConditions& c) {
 
 DecisionLog::DecisionLog(std::string path) : path_(std::move(path)) {}
 
+const char* toString(Stage s) {
+    switch (s) {
+        case Stage::Wait:
+            return "wait";
+        case Stage::TeamPreview:
+            return "teamPreview";
+        case Stage::Bailout:
+            return "bailout";
+        case Stage::Recharge:
+            return "recharge";
+        case Stage::Opening:
+            return "opening";
+        case Stage::Forced:
+            return "forced";
+        case Stage::GuaranteedKO:
+            return "gko";
+        case Stage::PriorityFinisher:
+            return "priorityFinisher";
+        case Stage::SackHold:
+            return "sackHold";
+        case Stage::SackRevenge:
+            return "sackRevenge";
+        case Stage::Sack:
+            return "sack";
+        case Stage::SwitchPick:
+            return "switchPick";
+        case Stage::Endgame1v1:
+            return "endgame1v1";
+        case Stage::EndgameChanceFree:
+            return "endgameChanceFree";
+        case Stage::Mcts:
+            return "mcts";
+        case Stage::MctsMix:
+            return "mctsMix";
+        case Stage::Maximin:
+            return "maximin";
+        case Stage::Fallback:
+            return "fallback";
+    }
+    return "?";
+}
+
 void DecisionLog::write(const std::string& line, bool flush) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!out_.is_open()) out_.open(path_, std::ios::app);
@@ -38,11 +80,10 @@ void DecisionLog::write(const std::string& line, bool flush) {
 
 void DecisionLog::logDecision(const std::string& battleId, const battle::Request& req,
                               const battle::BattleState& state, const std::string& choice,
-                              const std::string& reason, double searchValue, double searchDelta,
-                              bool teraProposed, const std::string& teraClause,
-                              double threatTypical, double threatMax, double pwin) {
+                              const DecisionReadout& r) {
     nlohmann::json j;
     j["type"] = "decision";
+    j["schema"] = 2;
     j["battle"] = battleId;
     j["turn"] = state.turn();
 
@@ -81,18 +122,46 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
     j["weather"] = state.weather();
     j["terrain"] = state.terrain();
     j["choice"] = choice;
-    j["reason"] = reason;
-    j["v"] = searchValue;
-    j["d"] = searchDelta;
+    j["stage"] = toString(r.stage);
+    j["reason"] = r.reason;
+    // null (not 0) when no search ran: a shortcut row has no root value.
+    if (r.v)
+        j["v"] = *r.v;
+    else
+        j["v"] = nullptr;
+    if (r.d)
+        j["d"] = *r.d;
+    else
+        j["d"] = nullptr;
     j["ourTeraUsed"] = ourTeraUsed;
     j["oppTeraUsed"] = oppTeraUsed;
     // Tera gate audit trail + switch-threat calibration data.
-    j["teraProposed"] = teraProposed;
-    j["teraClause"] = teraClause;
-    j["threatTypical"] = threatTypical;
-    j["threatMax"] = threatMax;
+    j["teraProposed"] = r.teraProposed;
+    j["teraClause"] = r.teraClause;
+    j["threatTypical"] = r.threatTypical;
+    j["threatMax"] = r.threatMax;
     // Calibrated win probability at the decision (win_prob.h); -1 = no context.
-    j["pwin"] = pwin;
+    j["pwin"] = r.pwin;
+    j["mixedPick"] = r.mixedPick;
+    // The search root candidate table (empty for shortcut rows).
+    nlohmann::json rows = nlohmann::json::array();
+    for (const auto& c : r.candidates) {
+        nlohmann::json worlds = nlohmann::json::array();
+        for (const auto& w : c.worlds) {
+            worlds.push_back(
+                {{"visits", w.visits}, {"avgScore", w.avgScore}, {"mixProb", w.mixProb}});
+        }
+        rows.push_back({{"key", c.key},
+                        {"visits", c.visits},
+                        {"mixProb", c.mixProb},
+                        {"avgScore", c.avgScore},
+                        {"worlds", std::move(worlds)}});
+    }
+    j["candidates"] = std::move(rows);
+    j["chosen"] = r.chosenKey;
+    j["worldSeeds"] = r.worldSeeds;
+    j["worldIterations"] = r.worldIterations;
+    j["vetoedSwitches"] = r.vetoedSwitches;
     write(j.dump(), /*flush=*/true);  // never leave a torn line behind a crash
 }
 
