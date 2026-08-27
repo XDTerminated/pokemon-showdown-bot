@@ -85,8 +85,8 @@ battle::calc::Combatant toCombatant(const battle::ObservedPokemon& p, const batt
     c.level = p.level();
     c.species = p.species;
     c.hpPercent = p.hpPercent();
-    c.status = p.status;
-    c.teraType = p.teraType;
+    c.status = data::statusFromName(p.status);
+    c.teraType = data::typeFromName(p.teraType);
     c.ability = p.ability;
     c.item = p.item;
     c.boosts = boosts;
@@ -96,7 +96,7 @@ battle::calc::Combatant toCombatant(const battle::ObservedPokemon& p, const batt
         c.weightKg = sp->weightkg;
         c.nfe = sp->nfe;
     }
-    if (!p.typesOverride.empty()) c.types = p.typesOverride;
+    if (!p.typesOverride.empty()) c.types = data::TypeList(p.typesOverride);
     c.itemGone = p.item.empty() && !p.lastItem.empty();
     if (p.active && p.lastItem == "boosterenergy") c.boosterActivated = true;
     if (c.hpPercent < 100) c.disguiseBusted = true;
@@ -450,8 +450,8 @@ private:
                 obs.defenders.push_back(d);
             }
         }
-        obs.ctx.weather = view_[0].weather();
-        obs.ctx.terrain = view_[0].terrain();
+        obs.ctx.weather = data::weatherFromName(view_[0].weather());
+        obs.ctx.terrain = data::terrainFromName(view_[0].terrain());
         obs.ctx.defenderSide = &dView.opponentConditions();
         obs.ctx.movesLast = actedThisTurn_[dSide];
         obs.ctx.defenderSwitchedIn = switchedThisTurn_[dSide];
@@ -479,13 +479,13 @@ private:
                           const data::Dex& dex, double& lo, double& hi) {
         battle::calc::Combatant c = toCombatant(mon, boosts, dex);
         const battle::PredictedSet ps = battle::predictSet(mon, dex);
-        std::vector<std::string> items = {c.item};
+        std::vector<std::string> items = {c.item.str()};
         if (c.item.empty() && !c.itemGone) {
             for (const auto& i : ps.possibleItems) {
                 if (i == "choicescarf" || i == "boosterenergy") items.push_back(i);
             }
         }
-        std::vector<std::string> abilities = {c.ability};
+        std::vector<std::string> abilities = {c.ability.str()};
         if (c.ability.empty()) {
             for (const auto& a : ps.possibleAbilities) abilities.push_back(a);
         }
@@ -496,7 +496,8 @@ private:
                 battle::calc::Combatant v = c;
                 v.item = i;
                 v.ability = a;
-                const double s = battle::calc::effectiveSpeed(v, tailwind, weather, terrain);
+                const double s = battle::calc::effectiveSpeed(
+                    v, tailwind, data::weatherFromName(weather), data::terrainFromName(terrain));
                 lo = std::min(lo, s);
                 hi = std::max(hi, s);
             }
@@ -513,8 +514,8 @@ private:
         // Priority the dex numbers do not carry: Prankster (status moves),
         // Gale Wings (Flying), Triage (healing / drain), Grassy Glide.
         for (const data::MoveData* m : {a, b}) {
-            if (m->category == data::MoveCategory::Status || m->type == "Flying" || m->heals ||
-                m->drainFraction > 0) {
+            if (m->category == data::MoveCategory::Status || m->type == data::Type::Flying ||
+                m->heals || m->drainFraction > 0) {
                 return;
             }
         }

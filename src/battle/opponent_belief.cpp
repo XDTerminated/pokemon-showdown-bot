@@ -186,7 +186,8 @@ void OpponentBelief::onHazards(const ObservedPokemon& mon) {
             if (h.ability == "levitate" || h.item == "airballoon") grounded = false;
         }
         if (speciesData_) {
-            for (const auto& t : speciesData_->types) grounded = grounded && t != "Flying";
+            for (const auto& t : speciesData_->types)
+                grounded = grounded && t != data::Type::Flying;
         }
         if (bootsPossible && (mon.enteredWithStealthRock || grounded)) {
             for (size_t i = 0; i < hyps_.size(); ++i) {
@@ -251,8 +252,8 @@ void OpponentBelief::onDamage(const DamageObservation& obs, const data::Dex& dex
     for (size_t i = 0; i < hyps_.size(); ++i) {
         if (hyps_[i].prior * reveal_[i] * hazards_[i] <= 0) continue;  // already out
         const calc::Combatant a = configure(obs.attacker, i, dex);
-        const std::string key = a.item + "|" + a.ability + "|" + std::to_string(a.stats.atk) + "|" +
-                                std::to_string(a.stats.spa);
+        const std::string key = a.item.str() + "|" + a.ability.str() + "|" +
+                                std::to_string(a.stats.atk) + "|" + std::to_string(a.stats.spa);
         auto it = memo.find(key);
         if (it == memo.end()) {
             double lo = 1e9, hi = -1e9;
@@ -286,7 +287,9 @@ void OpponentBelief::onTurnOrder(const TurnOrderObservation& obs) {
             c.stats = calc::estimateRandbatsStats(speciesData_->baseStats, c.level,
                                                   set_->roles[hyps_[i].role]);
         }
-        const double spe = calc::effectiveSpeed(c, obs.theirTailwind, obs.weather, obs.terrain);
+        const double spe =
+            calc::effectiveSpeed(c, obs.theirTailwind, data::weatherFromName(obs.weather),
+                                 data::terrainFromName(obs.terrain));
         // Moving first with a speed below everything ours could be, or
         // second with a speed above everything ours could be, contradicts
         // the hypothesis (ties are a coin flip: no evidence).
