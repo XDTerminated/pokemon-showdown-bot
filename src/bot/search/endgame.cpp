@@ -301,8 +301,10 @@ bool turnChanceFree(const SimState& s, const Action& ours, const Action& theirs,
     return false;  // speed tie: the order itself is a roll
 }
 
-struct Solver {
-    Solver(const data::Dex& d, double root, const RootContext& c)
+// Budget, clock, memo and leaf shared by both solvers (Q8): the node budget
+// and the wall-clock backstop are one mechanism, not two copies.
+struct SolverBase {
+    SolverBase(const data::Dex& d, double root, const RootContext& c)
         : dex(d), rootEval(root), ctx(c) {}
     const data::Dex& dex;
     const double rootEval;
@@ -335,6 +337,17 @@ struct Solver {
     // Depth-cap / inexact-terminal fallback: the same relative sigmoid the
     // MCTS leaves use.
     double leaf(const SimState& s) const { return leafValue(s, dex, ctx, rootEval); }
+
+    void setDeadline(int budgetMs) {
+        if (budgetMs <= 0) return;
+        timed = true;
+        deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
+    }
+};
+
+// The chance-free solver: exact 0/1 only along provably diceless lines.
+struct Solver : SolverBase {
+    using SolverBase::SolverBase;
 
     // `chanceFree` is true only while EVERY turn on the path to `s` was
     // chance-free. A terminal reached through a coin flip is NOT exact — an
@@ -533,28 +546,10 @@ std::vector<ClickBranch> withProtect(const std::vector<ClickBranch>& in, double 
     return out;
 }
 
-struct Solver1v1 {
-    Solver1v1(const data::Dex& d, double root, const RootContext& c)
-        : dex(d), rootEval(root), ctx(c) {}
-    const data::Dex& dex;
-    const double rootEval;
-    const RootContext& ctx;
-    std::unordered_map<uint64_t, double> memo;
+// The stochastic solver: chance enumerated into probability branches.
+struct Solver1v1 : SolverBase {
+    using SolverBase::SolverBase;
     std::unordered_map<uint64_t, int> onPath;  // repetition guard (heal loops)
-    int simBudget = 60000;
-    bool budgetBlown = false;
-    std::chrono::steady_clock::time_point deadline{};
-    bool timed = false;
-    unsigned clockTick = 0;
-
-    void spend() {
-        if (--simBudget < 0) budgetBlown = true;
-        if (timed && (++clockTick & 0xFFu) == 0 && std::chrono::steady_clock::now() >= deadline) {
-            budgetBlown = true;
-        }
-    }
-
-    double leaf(const SimState& s) const { return leafValue(s, dex, ctx, rootEval); }
 
     // Expected value of one joint action: sum over both sides' click branches
     // (and both speed-tie orders when the tie is real) of the child's value.
@@ -680,19 +675,19 @@ struct Solver1v1 {
     }
 };
 
-}  // namespace
-
-EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDepth, int budgetMs,
-                              const RootContext& ctx) {
+// The root loop both solvers share: legal + useful actions for both sides,
+// every OUR row valued by its EXACT min over their replies (no alpha cut
+// across rows: callers average per-row worst cases across sampled worlds,
+// so every row's value must be the true minimum, not an upper bound from a
+// cutoff). `jointValue(a, b)` is the solver-specific child value.
+template <class Solver, class JointValue>
+EndgameResult rootRows(const SimState& s, const data::Dex& dex, int budgetMs,
+                       const RootContext& ctx, Solver& solver, JointValue jointValue) {
     EndgameResult out;
     if (!sideAlive(s.us) || !sideAlive(s.them)) return out;
-    battle::calc::clearDamageMemo();
+    battle::calc::clearDamageMemo();  // per-solve hygiene, same as runSearch
+    solver.setDeadline(budgetMs);
 
-    Solver1v1 solver(dex, evaluate(s, dex, ctx), ctx);
-    if (budgetMs > 0) {
-        solver.timed = true;
-        solver.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
-    }
     std::vector<Action> ours =
         legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
     std::vector<Action> theirs =
@@ -704,9 +699,7 @@ EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDe
 
     for (const auto& a : ours) {
         double worst = 2.0;
-        for (const auto& b : theirs) {
-            worst = std::min(worst, solver.jointValue(s, a, b, maxDepth - 1));
-        }
+        for (const auto& b : theirs) worst = std::min(worst, jointValue(a, b));
         out.entries.push_back({a, worst});
         if (out.entries.size() == 1 || worst > out.bestValue) {
             out.best = a;
@@ -715,6 +708,16 @@ EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDe
     }
     out.solved = !solver.budgetBlown;
     return out;
+}
+
+}  // namespace
+
+EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDepth, int budgetMs,
+                              const RootContext& ctx) {
+    Solver1v1 solver(dex, evaluate(s, dex, ctx), ctx);
+    return rootRows(s, dex, budgetMs, ctx, solver, [&](const Action& a, const Action& b) {
+        return solver.jointValue(s, a, b, maxDepth - 1);
+    });
 }
 
 uint64_t endgamePositionKey(const SimState& s, int depthLeft, bool chanceFree) {
@@ -728,42 +731,12 @@ bool endgameTurnChanceFree(const SimState& s, const Action& ours, const Action& 
 
 EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth, int budgetMs,
                            const RootContext& ctx) {
-    EndgameResult out;
-    if (!sideAlive(s.us) || !sideAlive(s.them)) return out;
-    battle::calc::clearDamageMemo();  // per-solve hygiene, same as runSearch
-
     Solver solver(dex, evaluate(s, dex, ctx), ctx);
-    if (budgetMs > 0) {
-        solver.timed = true;
-        solver.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
-    }
-    std::vector<Action> ours =
-        legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
-    std::vector<Action> theirs =
-        legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
-    filterUselessMoves(ours, s, true, dex, ctx);
-    filterUselessMoves(theirs, s, false, dex, ctx);
-    if (ours.empty()) return out;
-    if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
-
-    // Root rows keep their EXACT min (no alpha cut across rows): callers
-    // average per-row worst cases across sampled worlds, so every row's value
-    // must be the true minimum, not an upper bound from a cutoff.
-    for (const auto& a : ours) {
-        double worst = 2.0;
-        for (const auto& b : theirs) {
-            solver.spend();
-            const SimState next = simulateTurn(s, a, b, dex, nullptr);
-            worst = std::min(worst, solver.value(next, maxDepth - 1, turnChanceFree(s, a, b, dex)));
-        }
-        out.entries.push_back({a, worst});
-        if (out.entries.size() == 1 || worst > out.bestValue) {
-            out.best = a;
-            out.bestValue = worst;
-        }
-    }
-    out.solved = !solver.budgetBlown;
-    return out;
+    return rootRows(s, dex, budgetMs, ctx, solver, [&](const Action& a, const Action& b) {
+        solver.spend();
+        const SimState next = simulateTurn(s, a, b, dex, nullptr);
+        return solver.value(next, maxDepth - 1, turnChanceFree(s, a, b, dex));
+    });
 }
 
 }  // namespace bot::search

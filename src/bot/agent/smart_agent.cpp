@@ -1596,7 +1596,17 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // carries full bench identity. Measured motivation: 13.2% of games
         // end 1v1 at 35.8% pre-solver WR (S33-S36; paired v3 measured the
         // solver at 33% vs 17% conversion); 2v1-ahead WR is only 67.4%.
-        if (ourAliveCount + oppAliveCount <= 3 && sim.them.hiddenCount == 0) {
+        // One world loop for both solvers (Q6): sample K <= 4 worlds serially
+        // (the agent rng), solve them in parallel, average the per-row worst
+        // cases across the SOLVED worlds (policies over rows, never a single
+        // value), and let the row pick preempt the MCTS when its averaged
+        // value clears `preemptMin`. The wall-clock share is a BONUS pass —
+        // whenever the sheet declines to preempt, the MCTS below still runs
+        // its full budget on top — so it may only spend a fraction of the
+        // decision, split across the worlds; `floorMs` keeps the small
+        // positions the solver exists for solvable at test-scale budgets.
+        const auto endgameSweep = [&](int floorMs, int divisor, auto solve, double preemptMin,
+                                      Stage stage) {
             struct EgAgg {
                 double sum = 0;
                 search::Action action;
@@ -1606,68 +1616,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             int solvedWorlds = 0;
             const int worlds = std::min(sampleWorlds_, 4);
             const int egBudgetMs =
-                searchIterations_ > 0 ? 0 : std::max(150, searchTimeMs_ / 3 / worlds);
-            worldAt(worlds - 1);  // sample serially (the agent rng), solve in parallel
-            std::vector<search::EndgameResult> results(worlds);
-            util::parallelFor(worlds, util::threadsFor(searchThreads_, worlds), [&](int w) {
-                results[w] = search::endgameSolve1v1(sampledWorlds[w], dex_, /*maxDepth=*/24,
-                                                     egBudgetMs, worldCtx[w]);
-            });
-            for (int w = 0; w < worlds; ++w) {
-                const search::SimState& world = sampledWorlds[w];
-                const search::EndgameResult& res = results[w];
-                if (!res.solved) continue;
-                ++solvedWorlds;
-                rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
-                for (const auto& e : res.entries) {
-                    const std::string key = actionKey(e.action);
-                    auto& slot = agg[key];
-                    slot.sum += e.value;
-                    slot.action = e.action;
-                }
-            }
-            if (solvedWorlds > 0 && !agg.empty()) {
-                fillEndgameTable(readout_, results);
-                rootEval = rootEvalSum / solvedWorlds;
-                std::vector<std::pair<search::Action, double>> rows;
-                rows.reserve(agg.size());
-                for (const auto& [k, v] : agg) rows.push_back({v.action, v.sum});
-                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false, ctx);
-                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true, ctx);
-                if (pick >= 0) {
-                    best.action = rows[pick].first;
-                    best.value = search::probToEval(rootEval, rows[pick].second / solvedWorlds);
-                    if (movePick >= 0) {
-                        best.hasBestMove = true;
-                        best.bestMove = rows[movePick].first;
-                        best.bestMoveValue =
-                            search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
-                    }
-                    searchStage = Stage::Endgame1v1;
-                    endgameDecided = true;
-                }
-            }
-        } else if (ourAliveCount <= 2 && oppAliveCount <= 2 && sim.them.hiddenCount == 0) {
-            struct EgAgg {
-                double sum = 0;
-                search::Action action;
-            };
-            std::map<std::string, EgAgg> agg;
-            double rootEvalSum = 0;
-            int solvedWorlds = 0;
-            const int worlds = std::min(sampleWorlds_, 4);
-            // Wall-clock share of this decision. The sweep is a BONUS pass —
-            // whenever the sheet declines to preempt, the MCTS below still runs
-            // its full budget on top — so it may only spend a fraction of the
-            // decision, split across the worlds. The floor keeps the small
-            // positions the solver exists for solvable at test-scale budgets.
-            const int egBudgetMs =
-                searchIterations_ > 0 ? 0 : std::max(100, searchTimeMs_ / 4 / worlds);
+                searchIterations_ > 0 ? 0 : std::max(floorMs, searchTimeMs_ / divisor / worlds);
             worldAt(worlds - 1);
             std::vector<search::EndgameResult> results(worlds);
             util::parallelFor(worlds, util::threadsFor(searchThreads_, worlds), [&](int w) {
-                results[w] = search::endgameSolve(sampledWorlds[w], dex_, /*maxDepth=*/14,
-                                                  egBudgetMs, worldCtx[w]);
+                results[w] = solve(sampledWorlds[w], egBudgetMs, worldCtx[w]);
             });
             for (int w = 0; w < worlds; ++w) {
                 const search::SimState& world = sampledWorlds[w];
@@ -1682,36 +1635,51 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     slot.action = e.action;
                 }
             }
-            if (solvedWorlds > 0 && !agg.empty()) {
-                fillEndgameTable(readout_, results);
-                rootEval = rootEvalSum / solvedWorlds;
-                std::vector<std::pair<search::Action, double>> rows;
-                rows.reserve(agg.size());
-                for (const auto& [k, v] : agg) rows.push_back({v.action, v.sum});
-                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false, ctx);
-                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true, ctx);
-                // A solve may PREEMPT the MCTS only when it found a winning or
-                // holding line. An exact-looking LOSS is far more often an
-                // EV-smearing artifact than a real forced loss (the chance-free
-                // gate in endgame.cpp catches most of it, not all of it), and
-                // playing the solver's move there hands the game away with no
-                // search at all — fall through to MCTS instead.
-                if (pick >= 0 && rows[pick].second / solvedWorlds >= 0.5) {
-                    // Same [0,1] -> eval-scale mapping the MCTS path uses (200
-                    // pts ~ certain), so the pwin/tera/anti-churn plumbing below
-                    // reads endgame values like any search value.
-                    best.action = rows[pick].first;
-                    best.value = search::probToEval(rootEval, rows[pick].second / solvedWorlds);
-                    if (movePick >= 0) {
-                        best.hasBestMove = true;
-                        best.bestMove = rows[movePick].first;
-                        best.bestMoveValue =
-                            search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
-                    }
-                    searchStage = Stage::EndgameChanceFree;
-                    endgameDecided = true;
-                }
+            if (solvedWorlds == 0 || agg.empty()) return;
+            fillEndgameTable(readout_, results);
+            rootEval = rootEvalSum / solvedWorlds;
+            std::vector<std::pair<search::Action, double>> rows;
+            rows.reserve(agg.size());
+            for (const auto& [k, v] : agg) rows.push_back({v.action, v.sum});
+            const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false, ctx);
+            const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true, ctx);
+            if (pick < 0 || rows[pick].second / solvedWorlds < preemptMin) return;
+            // Same [0,1] -> eval-scale mapping the MCTS path uses (200 pts ~
+            // certain), so the pwin/tera/anti-churn plumbing below reads
+            // endgame values like any search value.
+            best.action = rows[pick].first;
+            best.value = search::probToEval(rootEval, rows[pick].second / solvedWorlds);
+            if (movePick >= 0) {
+                best.hasBestMove = true;
+                best.bestMove = rows[movePick].first;
+                best.bestMoveValue =
+                    search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
             }
+            searchStage = stage;
+            endgameDecided = true;
+        };
+        if (ourAliveCount + oppAliveCount <= 3 && sim.them.hiddenCount == 0) {
+            // The stochastic solver's values are honest win probabilities, so
+            // it may act on a losing sheet too (best available gamble).
+            endgameSweep(
+                150, 3,
+                [&](const search::SimState& world, int budgetMs, const search::RootContext& wctx) {
+                    return search::endgameSolve1v1(world, dex_, /*maxDepth=*/24, budgetMs, wctx);
+                },
+                /*preemptMin=*/-1.0, Stage::Endgame1v1);
+        } else if (ourAliveCount <= 2 && oppAliveCount <= 2 && sim.them.hiddenCount == 0) {
+            // The chance-free sheet may PREEMPT the MCTS only when it found a
+            // winning or holding line. An exact-looking LOSS is far more often
+            // an EV-smearing artifact than a real forced loss (the chance-free
+            // gate in endgame.cpp catches most of it, not all of it), and
+            // playing the solver's move there hands the game away with no
+            // search at all — fall through to MCTS instead.
+            endgameSweep(
+                100, 4,
+                [&](const search::SimState& world, int budgetMs, const search::RootContext& wctx) {
+                    return search::endgameSolve(world, dex_, /*maxDepth=*/14, budgetMs, wctx);
+                },
+                /*preemptMin=*/0.5, Stage::EndgameChanceFree);
         }
     }
 
