@@ -188,8 +188,15 @@ Step 4 (code-quality pass) is DONE and merged: **fix33 = ab/bin/botFix33.exe
 run. Left for later by design: choose() into stage objects (after Step 7's
 gate experiments), the P3 damage oracle (the agent mirrors differ in accuracy
 model + pessimistic-set loops — needs a measured change), maximin rng band,
-Q12 id normalization. Step 5 (docs) DONE. Now: Step 6 (POD state, branch
-`step6/pod`, golden-pinned, ships as fix34 which must read even), then Step 7 (gate
+Q12 id normalization. Step 5 (docs) DONE. Step 6 (POD state) DONE and
+merged: **fix34 = ab/bin/botFix34.exe (git eb2b6b3, SHA-256 prefix
+373CA9734420)**, 8 golden-identical commits, SimState trivially copyable,
+~3.5x iterations/decision (not the 5-20x guess: memo hits, per-node maps and
+the prior's string features now dominate). Step 7a (belief state, offline
+half) DONE: item NLL -8% / role -3% / ability -2% vs the uniform sampler
+(docs/belief-state-2026-08-27.md) — under the 10% lane bar, so the live half
+is a paired-run EXPERIMENT. Queued behind the paired run: gauntlets fix33 vs
+fix32 and fix34 vs fix33 (both must read even). Now: Step 7 live work (gate
 off-experiments, belief state, shared tree — each its own paired run).
 Everything RESOLVED before today is in `docs/history.md`; the plan is
 `docs/master-plan-2026-08-26.md`; what the model does not do is
