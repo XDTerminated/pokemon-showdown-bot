@@ -1,0 +1,789 @@
+// selfplay: a full-game driver over the internal turn model (master plan Step
+// 8 / architecture review 4a). Two agents play gen9randombattle games from
+// team generation to the last faint, every turn resolved by the SAMPLED-mode
+// simulator (`search::simulateTurn` with an rng), each agent seeing only what
+// a real game reveals: its own side comes from a synthetic |request|, the
+// opponent's side from a synthetic protocol stream (|switch|, |move|,
+// |-damage|, |-status|, |-boost|, |faint|, hazards, weather, ...) fed to a
+// BattleState exactly as the live bot's would be. Each agent runs its own
+// world sampling and its own search on top of that view, so nothing here is
+// oracle knowledge.
+//
+//   selfplay --data <dir> --games N --seed S [--agent-a mcts|smart|random]
+//            [--agent-b ...] [--iterations K] [--worlds W] [--time-ms T]
+//            [--threads T] [--max-turns 200] [--quick] [--verbose]
+//            [--dump-game I]
+//
+// Deterministic under (seed, iterations > 0): game g uses rng seed(S, g),
+// agent A seed(S, g) + 1, agent B seed(S, g) + 2, and the per-thread schedule
+// does not touch any of them, so `--threads 8` and `--threads 1` produce the
+// same record. Prints the W-L-T record with an exact two-sided binomial p
+// (ties dropped) and the throughput; `--quick` is the ctest smoke mode.
+//
+// What it measures: a regression gate for search / evaluation / simulator
+// changes ("did the new build stop beating the old one under the same
+// model?"). It cannot see the exploitability axis (humans adapt; the pool and
+// this driver do not), and it inherits every simulator gap listed in
+// docs/audit-2026-08-26.md — a change that fixes the model can read as a
+// loss here. Known driver artifacts: post-faint / post-pivot replacements
+// are first brought in greedily by the simulator and then overridden by the
+// agent's pick (a greedy Intimidate / weather entry that was overridden
+// still happened); item reveals are approximated (Leftovers / Life Orb / Air
+// Balloon announce, the rest stay hidden until consumed).
+//
+// Team generation: battle::sampleHiddenTeam with nothing revealed — the
+// world sampler's port of the generator's team rules (species prior per
+// family, type / weakness caps, one SR + one Web setter, <= 1 Tera Blast).
+// Not the generator itself: role weights, level tables and the per-species
+// move-pool quirks are as good as data/gen9randombattle.json.
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "battle/battle_state.h"
+#include "battle/calc.h"
+#include "battle/opponent_model.h"
+#include "battle/request.h"
+#include "bot/agent/smart_agent.h"
+#include "bot/search/search.h"
+#include "bot/search/search_internal.h"
+#include "data/dex.h"
+#include "protocol/message.h"
+
+using namespace bot;
+
+namespace {
+
+struct Options {
+    std::string dataDir = "data";
+    int games = 100;
+    unsigned seed = 1;
+    std::string agentA = "mcts";
+    std::string agentB = "mcts";
+    int iterations = 300;  // per world; 0 = wall clock (timeMs)
+    int worlds = 2;
+    int timeMs = 0;
+    int threads = 1;
+    int maxTurns = 200;
+    bool quick = false;
+    bool verbose = false;
+    int dumpGame = -1;  // print this game's protocol stream to stderr
+};
+
+unsigned gameSeed(unsigned seed, int game) {
+    return seed * 1000003u + static_cast<unsigned>(game) * 7919u + 17u;
+}
+
+// --- team generation ------------------------------------------------------
+
+search::SimMon fromSampled(const battle::SampledOpponent& s, const data::Dex& dex) {
+    search::SimMon m;
+    m.c.level = s.level;
+    m.c.species = s.species;
+    if (const data::Species* sp = dex.species(s.species)) {
+        m.c.types = sp->types;
+        m.c.stats = battle::calc::estimateRandbatsStats(sp->baseStats, s.level);
+        m.c.nfe = sp->nfe;
+        m.c.weightKg = sp->weightkg;
+    }
+    m.c.ability = s.ability;
+    m.c.item = s.item;
+    m.c.itemGone = s.item.empty();
+    m.moves = s.moves;
+    m.pendingTeraType = s.teraType;
+    return m;
+}
+
+search::SimSide makeTeam(const data::Dex& dex, std::mt19937& rng) {
+    search::SimSide side;
+    for (const auto& s : battle::sampleHiddenTeam({}, 6, dex, rng)) {
+        side.mons.push_back(fromSampled(s, dex));
+    }
+    side.teraAvailable = !side.mons.empty();
+    return side;
+}
+
+// --- protocol rendering -----------------------------------------------------
+
+std::string moveName(const data::Dex& dex, const std::string& id) {
+    const data::MoveData* md = dex.move(id);
+    return md ? md->name : id;
+}
+std::string itemName(const data::Dex& dex, const std::string& id) {
+    const data::ItemData* it = dex.item(id);
+    return it ? it->name : id;
+}
+std::string abilityName(const data::Dex& dex, const std::string& id) {
+    const data::AbilityData* ab = dex.ability(id);
+    return ab ? ab->name : id;
+}
+
+// Abilities the server announces on entry (the opponent learns them for free).
+bool announcedOnEntry(const std::string& ability) {
+    static const char* const kList[] = {
+        "intimidate",    "pressure",        "moldbreaker",     "teravolt",      "turboblaze",
+        "unnerve",       "drought",         "drizzle",         "sandstream",    "snowwarning",
+        "electricsurge", "grassysurge",     "psychicsurge",    "mistysurge",    "orichalcumpulse",
+        "hadronengine",  "supremeoverlord", "protosynthesis",  "quarkdrive",    "airlock",
+        "cloudnine",     "frisk",           "screencleaner",   "intrepidsword", "dauntlessshield",
+        "slowstart",     "imposter",        "neutralizinggas", "comatose",      "vesselofruin",
+        "swordofruin",   "tabletsofruin",   "beadsofruin",     "desolateland",  "primordialsea",
+        "deltastream",   "anticipation",    "forewarn",        "download",      "trace",
+        "aurabreak",     "darkaura",        "fairyaura",       "zerotohero"};
+    for (const char* a : kList) {
+        if (ability == a) return true;
+    }
+    return false;
+}
+
+std::string condition(const search::SimMon& m) {
+    if (m.fainted()) return "0 fnt";
+    std::string c = std::to_string(std::max(1, m.c.hpPercent)) + "/100";
+    if (!m.c.status.empty()) c += " " + m.c.status;
+    return c;
+}
+
+// --- the driver ---------------------------------------------------------------
+
+struct Player {
+    std::unique_ptr<SmartAgent> smart;
+    std::mt19937 rng;  // "random" agent
+    bool isRandom = false;
+
+    std::string choose(const battle::Request& req, const battle::BattleState& state) {
+        if (smart) return smart->choose(req, state);
+        // Uniform over the legal clicks, like RandomAgent but seeded.
+        std::vector<std::string> options;
+        if (!req.forceSwitch) {
+            for (size_t i = 0; i < req.moves.size(); ++i) {
+                if (!req.moves[i].disabled) options.push_back("move " + std::to_string(i + 1));
+            }
+        }
+        for (size_t i = 0; i < req.team.size(); ++i) {
+            if (!req.team[i].active && !req.team[i].fainted()) {
+                options.push_back("switch " + std::to_string(i + 1));
+            }
+        }
+        if (options.empty()) return "default";
+        return options[std::uniform_int_distribution<size_t>(0, options.size() - 1)(rng)];
+    }
+};
+
+Player makePlayer(const std::string& kind, const data::Dex& dex, const Options& opt,
+                  unsigned seed) {
+    Player p;
+    if (kind == "random") {
+        p.isRandom = true;
+        p.rng.seed(seed);
+        return p;
+    }
+    SmartAgentOptions ao;
+    ao.useMcts = kind != "smart";
+    ao.searchDepth = 2;
+    ao.sampleWorlds = opt.worlds;
+    ao.searchIterations = opt.iterations;
+    ao.searchTimeMs = opt.timeMs > 0 ? opt.timeMs : 2000;
+    ao.searchThreads = 1;
+    ao.seed = seed;
+    p.smart = std::make_unique<SmartAgent>(dex, ao);
+    return p;
+}
+
+struct GameResult {
+    int winner = -1;  // 0 = A, 1 = B, -1 = tie / turn cap
+    int turns = 0;
+    int decisions = 0;
+    int exceptions = 0;
+    int overrides = 0;  // agent replacement picks that differed from the greedy one
+};
+
+class Game {
+public:
+    Game(const data::Dex& dex, const Options& opt, int index, Player& a, Player& b)
+        : dex_(dex), opt_(opt), index_(index), rng_(gameSeed(opt.seed, index)) {
+        players_[0] = &a;
+        players_[1] = &b;
+    }
+
+    GameResult play() {
+        truth_.us = makeTeam(dex_, rng_);
+        truth_.them = makeTeam(dex_, rng_);
+        for (int s = 0; s < 2; ++s) {
+            const search::SimSide& side = sideOf(truth_, s);
+            pp_[s].assign(side.mons.size(), {});
+            for (size_t i = 0; i < side.mons.size(); ++i) {
+                for (const auto& mv : side.mons[i].moves) {
+                    const data::MoveData* md = dex_.move(mv);
+                    pp_[s][i].push_back(md ? std::max(1, md->maxPp()) : 8);
+                }
+            }
+        }
+        std::string start = "|player|p1|botA|1|\n|player|p2|botB|1|\n";
+        for (int s = 0; s < 2; ++s) {
+            start += switchLine(s, sideOf(truth_, s).active);
+            start += entryLines(s, sideOf(truth_, s).active);
+        }
+        feed(start);
+        // Lead entry effects (Intimidate, weather setters, Booster Energy)
+        // are not applied to the sampled start state: applySwitch is
+        // internal to the simulator and the prelude only runs it for a
+        // switch action. Leads enter clean (documented limitation).
+        GameResult r;
+        int turn = 1;
+        while (turn <= opt_.maxTurns) {
+            feed("|turn|" + std::to_string(turn) + "\n");
+            search::Action acts[2];
+            for (int s = 0; s < 2; ++s) {
+                const battle::Request req = makeRequest(s, false);
+                acts[s] = decide(s, req, r);
+            }
+            const search::SimState pre = truth_;
+            truth_ = search::simulateTurn(pre, acts[0], acts[1], dex_, &rng_);
+            ++r.turns;
+            std::string lines;
+            size_t expected[2];
+            bool replaced[2] = {false, false};
+            for (int s = 0; s < 2; ++s) {
+                const search::SimSide& preS = sideOf(pre, s);
+                const search::SimSide& postS = sideOf(truth_, s);
+                expected[s] =
+                    acts[s].kind == search::Action::Switch ? acts[s].switchTo : preS.active;
+                replaced[s] = postS.active != expected[s];
+                // Chosen switches resolve first.
+                if (acts[s].kind == search::Action::Switch && expected[s] != preS.active) {
+                    lines += switchLine(s, expected[s], &preS.mons[expected[s]]);
+                    lines += entryLines(s, expected[s]);
+                }
+            }
+            for (int s = 0; s < 2; ++s) {
+                const search::SimSide& preS = sideOf(pre, s);
+                const search::SimSide& postS = sideOf(truth_, s);
+                const search::SimMon& actor = postS.mons[expected[s]];
+                const search::SimMon& preActor = preS.mons[expected[s]];
+                if (acts[s].kind == search::Action::Move) {
+                    if (acts[s].tera && preActor.c.teraType.empty() && !actor.c.teraType.empty()) {
+                        lines += "|-terastallize|" + ident(s, expected[s]) + "|" +
+                                 actor.c.teraType + "\n";
+                    }
+                    const bool acted = actor.lastMove == acts[s].moveId ||
+                                       (actor.fainted() && !preActor.fainted());
+                    if (acted) {
+                        // The target is whoever the other side had on the
+                        // field once its own switch (if any) resolved.
+                        lines += "|move|" + ident(s, expected[s]) + "|" +
+                                 moveName(dex_, acts[s].moveId) + "|" +
+                                 ident(1 - s, expected[1 - s]) + "\n";
+                        // Life Orb announces itself on a damaging hit.
+                        const data::MoveData* md = dex_.move(acts[s].moveId);
+                        if (actor.c.item == "lifeorb" && md &&
+                            md->category != data::MoveCategory::Status) {
+                            lines += "|-item|" + ident(s, expected[s]) + "|Life Orb\n";
+                        }
+                    }
+                    // PP is spent on every click that was not a full status loss.
+                    spendPp(s, expected[s], acts[s].moveId);
+                }
+            }
+            // State diffs for every mon that was not brought in by the
+            // simulator's greedy replacement (those are settled below).
+            for (int s = 0; s < 2; ++s) {
+                const search::SimSide& preS = sideOf(pre, s);
+                const search::SimSide& postS = sideOf(truth_, s);
+                for (size_t i = 0; i < postS.mons.size(); ++i) {
+                    if (replaced[s] && i == postS.active) continue;
+                    const bool arrived = i == expected[s] && i != preS.active;
+                    lines +=
+                        diffLines(s, i, preS.mons[i], postS.mons[i], arrived, i == expected[s]);
+                }
+            }
+            lines += fieldLines(pre, truth_);
+            feed(lines);
+
+            // Replacements: the simulator brought in its greedy pick; the
+            // agent now sees the post-turn state and makes the real choice.
+            search::Action repl[2];
+            bool override[2] = {false, false};
+            for (int s = 0; s < 2; ++s) {
+                repl[s].kind = search::Action::Move;
+                repl[s].moveId = "";
+                if (!replaced[s]) continue;
+                search::SimSide& postS = sideOf(truth_, s);
+                const search::SimSide& preS = sideOf(pre, s);
+                const search::SimMon& left = postS.mons[expected[s]];
+                const bool faint = left.fainted();
+                const bool pivot = !faint && acts[s].kind == search::Action::Move &&
+                                   search::isPivotMove(acts[s].moveId) &&
+                                   left.lastMove == acts[s].moveId;
+                if (!faint && !pivot) continue;  // dragged out (phaze): no choice
+                const size_t greedy = postS.active;
+                const battle::Request req = makeRequest(s, true);
+                const search::Action pick = decide(s, req, r);
+                if (pick.kind != search::Action::Switch || pick.switchTo == greedy) continue;
+                // Undo the greedy arrival as far as the state allows: a mon
+                // benched all turn is exactly its pre-turn self.
+                if (greedy != preS.active) postS.mons[greedy] = preS.mons[greedy];
+                repl[s].kind = search::Action::Switch;
+                repl[s].switchTo = pick.switchTo;
+                override[s] = true;
+                ++r.overrides;
+            }
+            if (override[0] || override[1]) {
+                truth_ = search::applyTurnPrelude(truth_, repl[0], repl[1], dex_);
+            }
+            std::string arrivals;
+            for (int s = 0; s < 2; ++s) {
+                if (!replaced[s]) continue;
+                const search::SimSide& postS = sideOf(truth_, s);
+                // (the faint line itself came out of diffLines above)
+                arrivals += switchLine(s, postS.active);
+                arrivals += entryLines(s, postS.active);
+                const search::SimMon& in = postS.mons[postS.active];
+                arrivals += boostLines(s, postS.active, battle::Boosts{}, in.c.boosts);
+            }
+            feed(arrivals);
+
+            const bool aAlive = search::sideAlive(truth_.us);
+            const bool bAlive = search::sideAlive(truth_.them);
+            if (!aAlive || !bAlive) {
+                r.winner = aAlive == bAlive ? -1 : (aAlive ? 0 : 1);
+                break;
+            }
+            ++turn;
+        }
+        r.decisions = decisions_;
+        r.exceptions = exceptions_;
+        return r;
+    }
+
+private:
+    static search::SimSide& sideOf(search::SimState& s, int side) {
+        return side == 0 ? s.us : s.them;
+    }
+    static const search::SimSide& sideOf(const search::SimState& s, int side) {
+        return side == 0 ? s.us : s.them;
+    }
+    std::string ident(int side, size_t idx) const {
+        return "p" + std::to_string(side + 1) + "a: " + sideOf(truth_, side).mons[idx].c.species;
+    }
+    std::string sideIdent(int side) const {
+        return "p" + std::to_string(side + 1) + ": " + (side == 0 ? "botA" : "botB");
+    }
+    std::string switchLine(int side, size_t idx, const search::SimMon* asOf = nullptr) const {
+        const search::SimMon& m = asOf ? *asOf : sideOf(truth_, side).mons[idx];
+        return "|switch|" + ident(side, idx) + "|" + m.c.species + ", L" +
+               std::to_string(m.c.level) + "|" + condition(m) + "\n";
+    }
+    std::string entryLines(int side, size_t idx) const {
+        const search::SimMon& m = sideOf(truth_, side).mons[idx];
+        std::string out;
+        if (announcedOnEntry(m.c.ability)) {
+            out += "|-ability|" + ident(side, idx) + "|" + abilityName(dex_, m.c.ability) + "\n";
+        }
+        if (m.c.item == "airballoon") out += "|-item|" + ident(side, idx) + "|Air Balloon\n";
+        return out;
+    }
+    std::string boostLines(int side, size_t idx, const battle::Boosts& a,
+                           const battle::Boosts& b) const {
+        std::string out;
+        const std::pair<const char*, std::pair<int, int>> stats[] = {{"atk", {a.atk, b.atk}},
+                                                                     {"def", {a.def, b.def}},
+                                                                     {"spa", {a.spa, b.spa}},
+                                                                     {"spd", {a.spd, b.spd}},
+                                                                     {"spe", {a.spe, b.spe}}};
+        for (const auto& [name, v] : stats) {
+            const int d = v.second - v.first;
+            if (d == 0) continue;
+            out += std::string(d > 0 ? "|-boost|" : "|-unboost|") + ident(side, idx) + "|" + name +
+                   "|" + std::to_string(std::abs(d)) + "\n";
+        }
+        return out;
+    }
+    std::string diffLines(int side, size_t idx, const search::SimMon& a, const search::SimMon& b,
+                          bool arrived, bool onField) const {
+        std::string out;
+        const std::string id = ident(side, idx);
+        if (!a.fainted() && b.fainted()) {
+            out += "|-damage|" + id + "|0 fnt\n|faint|" + id + "\n";
+            return out;
+        }
+        if (b.fainted()) return out;
+        if (a.c.hpPercent != b.c.hpPercent || a.c.status != b.c.status) {
+            out += std::string(b.c.hpPercent < a.c.hpPercent ? "|-damage|" : "|-heal|") + id + "|" +
+                   condition(b) + "\n";
+            if (b.c.hpPercent > a.c.hpPercent && onField &&
+                (b.c.item == "leftovers" || b.c.item == "blacksludge")) {
+                out += "|-item|" + id + "|" + itemName(dex_, b.c.item) + "\n";
+            }
+        }
+        if (a.c.status != b.c.status) {
+            if (b.c.status.empty())
+                out += "|-curestatus|" + id + "|" + a.c.status + "\n";
+            else
+                out += "|-status|" + id + "|" + b.c.status + "\n";
+        }
+        if (onField) {
+            out += boostLines(side, idx, arrived ? battle::Boosts{} : a.c.boosts, b.c.boosts);
+            const bool subA = !arrived && a.substitute, seedA = !arrived && a.leechSeed;
+            const bool confA = !arrived && a.confused, encA = !arrived && a.encored;
+            const auto vol = [&](bool was, bool now, const char* what) {
+                if (was == now) return;
+                out += std::string(now ? "|-start|" : "|-end|") + id + "|" + what + "\n";
+            };
+            vol(subA, b.substitute, "Substitute");
+            vol(seedA, b.leechSeed, "move: Leech Seed");
+            vol(confA, b.confused, "confusion");
+            vol(encA, b.encored, "Encore");
+        }
+        if (!a.c.item.empty() && a.c.item != b.c.item) {
+            out += "|-enditem|" + id + "|" + itemName(dex_, a.c.item) + "\n";
+        }
+        return out;
+    }
+    std::string fieldLines(const search::SimState& a, const search::SimState& b) const {
+        std::string out;
+        for (int s = 0; s < 2; ++s) {
+            const battle::SideConditions& x = sideOf(a, s).cond;
+            const battle::SideConditions& y = sideOf(b, s).cond;
+            const std::string sid = sideIdent(s);
+            const auto flag = [&](bool was, bool now, const char* name) {
+                if (was == now) return;
+                out += std::string(now ? "|-sidestart|" : "|-sideend|") + sid + "|move: " + name +
+                       "\n";
+            };
+            flag(x.stealthRock, y.stealthRock, "Stealth Rock");
+            flag(x.stickyWeb, y.stickyWeb, "Sticky Web");
+            flag(x.reflect, y.reflect, "Reflect");
+            flag(x.lightScreen, y.lightScreen, "Light Screen");
+            flag(x.auroraVeil, y.auroraVeil, "Aurora Veil");
+            flag(x.tailwind, y.tailwind, "Tailwind");
+            const auto layers = [&](int was, int now, const char* name) {
+                if (now < was) out += "|-sideend|" + sid + "|move: " + name + "\n";
+                for (int k = std::max(0, now > was ? was : now); k < now; ++k) {
+                    out += "|-sidestart|" + sid + "|move: " + name + "\n";
+                }
+            };
+            layers(x.spikes, y.spikes, "Spikes");
+            layers(x.toxicSpikes, y.toxicSpikes, "Toxic Spikes");
+        }
+        if (a.weather != b.weather) {
+            out += "|-weather|" + (b.weather.empty() ? std::string("none") : b.weather) + "\n";
+        }
+        if (a.terrain != b.terrain) {
+            if (!a.terrain.empty()) out += "|-fieldend|move: " + a.terrain + "\n";
+            if (!b.terrain.empty()) out += "|-fieldstart|move: " + b.terrain + "\n";
+        }
+        if ((a.trickRoomTurns > 0) != (b.trickRoomTurns > 0)) {
+            out += std::string(b.trickRoomTurns > 0 ? "|-fieldstart|" : "|-fieldend|") +
+                   "move: Trick Room\n";
+        }
+        return out;
+    }
+
+    void feed(const std::string& lines) {
+        if (lines.empty()) return;
+        if (opt_.dumpGame == index_) std::fputs(lines.c_str(), stderr);
+        for (const protocol::Message& msg : protocol::parseFrame(lines)) {
+            view_[0].observe(msg, "bota");
+            view_[1].observe(msg, "botb");
+        }
+    }
+
+    void spendPp(int side, size_t idx, const std::string& moveId) {
+        const search::SimSide& s = sideOf(truth_, side);
+        for (size_t j = 0; j < s.mons[idx].moves.size() && j < pp_[side][idx].size(); ++j) {
+            if (s.mons[idx].moves[j] == moveId && pp_[side][idx][j] > 0) --pp_[side][idx][j];
+        }
+    }
+
+    battle::Request makeRequest(int side, bool forceSwitch) const {
+        const search::SimSide& s = sideOf(truth_, side);
+        battle::Request r;
+        r.forceSwitch = forceSwitch;
+        for (size_t i = 0; i < s.mons.size(); ++i) {
+            const search::SimMon& m = s.mons[i];
+            battle::TeamSlot slot;
+            slot.ident = "p" + std::to_string(side + 1) + ": " + m.c.species;
+            slot.details = m.c.species + ", L" + std::to_string(m.c.level);
+            const int maxHp = std::max(1, m.c.stats.hp);
+            if (m.fainted()) {
+                slot.condition = "0 fnt";
+            } else {
+                const int cur =
+                    std::max(1, static_cast<int>(std::lround(maxHp * m.c.hpPercent / 100.0)));
+                slot.condition = std::to_string(cur) + "/" + std::to_string(maxHp);
+                if (!m.c.status.empty()) slot.condition += " " + m.c.status;
+            }
+            slot.active = i == s.active;
+            slot.moves = m.moves;
+            slot.item = m.c.itemGone ? "" : m.c.item;
+            slot.ability = m.c.ability;
+            slot.teraType = m.c.teraType.empty() ? m.pendingTeraType : m.c.teraType;
+            slot.terastallized = !m.c.teraType.empty();
+            slot.stats = {m.c.stats.atk, m.c.stats.def, m.c.stats.spa, m.c.stats.spd,
+                          m.c.stats.spe};
+            r.team.push_back(std::move(slot));
+        }
+        if (forceSwitch) return r;
+        const search::SimMon& active = s.mons[s.active];
+        if (active.mustRecharge) {
+            r.moves.push_back({"recharge", "Recharge", 1, false});
+            return r;
+        }
+        bool anyUsable = false;
+        for (size_t j = 0; j < active.moves.size(); ++j) {
+            const std::string& id = active.moves[j];
+            const data::MoveData* md = dex_.move(id);
+            const int left = j < pp_[side][s.active].size() ? pp_[side][s.active][j] : 1;
+            bool disabled = left <= 0;
+            if (!active.choiceLock.empty() && id != active.choiceLock) disabled = true;
+            if (active.encoreTurns > 0 && !active.lastMove.empty() && id != active.lastMove) {
+                disabled = true;
+            }
+            if (active.tauntTurns > 0 && md && md->category == data::MoveCategory::Status) {
+                disabled = true;
+            }
+            anyUsable = anyUsable || !disabled;
+            r.moves.push_back({id, md ? md->name : id, std::max(0, left), disabled});
+        }
+        if (!anyUsable) r.moves = {{"struggle", "Struggle", 1, false}};
+        if (s.teraAvailable && !s.teraUsed && !active.pendingTeraType.empty()) {
+            r.teraType = active.pendingTeraType;
+        }
+        return r;
+    }
+
+    // Ask the side's agent and translate its "/choose" payload into a legal
+    // sim action (an illegal or unparsable answer falls back to the first
+    // usable move / first living bench mon).
+    search::Action decide(int side, const battle::Request& req, GameResult& r) {
+        std::string choice;
+        try {
+            choice = players_[side]->choose(req, view_[side]);
+        } catch (const std::exception& e) {
+            ++exceptions_;
+            if (opt_.verbose)
+                std::fprintf(stderr, "game %d: choose() threw: %s\n", index_, e.what());
+        }
+        ++decisions_;
+        const search::SimSide& s = sideOf(truth_, side);
+        search::Action a;
+        if (choice.rfind("switch ", 0) == 0) {
+            const int n = std::atoi(choice.c_str() + 7) - 1;
+            if (n >= 0 && n < static_cast<int>(s.mons.size()) && !s.mons[n].fainted() &&
+                static_cast<size_t>(n) != s.active) {
+                a.kind = search::Action::Switch;
+                a.switchTo = static_cast<size_t>(n);
+                return a;
+            }
+        } else if (!req.forceSwitch && choice.rfind("move ", 0) == 0) {
+            const int n = std::atoi(choice.c_str() + 5) - 1;
+            if (n >= 0 && n < static_cast<int>(req.moves.size()) && !req.moves[n].disabled) {
+                a.kind = search::Action::Move;
+                a.moveId = req.moves[n].id;
+                a.tera = choice.find("terastallize") != std::string::npos && !req.teraType.empty();
+                return a;
+            }
+        }
+        (void)r;
+        if (req.forceSwitch) {
+            for (size_t i = 0; i < s.mons.size(); ++i) {
+                if (i != s.active && !s.mons[i].fainted()) {
+                    a.kind = search::Action::Switch;
+                    a.switchTo = i;
+                    return a;
+                }
+            }
+        }
+        a.kind = search::Action::Move;
+        a.moveId = "struggle";
+        for (const auto& mo : req.moves) {
+            if (!mo.disabled) {
+                a.moveId = mo.id;
+                break;
+            }
+        }
+        return a;
+    }
+
+    const data::Dex& dex_;
+    const Options& opt_;
+    int index_;
+    std::mt19937 rng_;
+    search::SimState truth_;
+    battle::BattleState view_[2];
+    std::vector<std::vector<int>> pp_[2];
+    Player* players_[2] = {nullptr, nullptr};
+    int decisions_ = 0;
+    int exceptions_ = 0;
+};
+
+// Exact two-sided binomial p (p0 = 0.5): sum of every point probability no
+// larger than the observed one, in log space so n = 1000 does not underflow.
+double binomialP(int wins, int n) {
+    if (n <= 0) return 1.0;
+    std::vector<double> logPmf(n + 1);
+    for (int k = 0; k <= n; ++k) {
+        logPmf[k] = std::lgamma(n + 1.0) - std::lgamma(k + 1.0) - std::lgamma(n - k + 1.0) +
+                    n * std::log(0.5);
+    }
+    const double obs = logPmf[wins];
+    double p = 0;
+    for (int k = 0; k <= n; ++k) {
+        if (logPmf[k] <= obs + 1e-9) p += std::exp(logPmf[k]);
+    }
+    return std::min(1.0, p);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Options opt;
+    for (int i = 1; i < argc; ++i) {
+        const auto next = [&](const char* flag) -> const char* {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "%s needs a value\n", flag);
+                std::exit(2);
+            }
+            return argv[++i];
+        };
+        if (!std::strcmp(argv[i], "--data"))
+            opt.dataDir = next("--data");
+        else if (!std::strcmp(argv[i], "--games"))
+            opt.games = std::atoi(next("--games"));
+        else if (!std::strcmp(argv[i], "--seed"))
+            opt.seed = static_cast<unsigned>(std::strtoul(next("--seed"), nullptr, 10));
+        else if (!std::strcmp(argv[i], "--agent-a"))
+            opt.agentA = next("--agent-a");
+        else if (!std::strcmp(argv[i], "--agent-b"))
+            opt.agentB = next("--agent-b");
+        else if (!std::strcmp(argv[i], "--iterations"))
+            opt.iterations = std::atoi(next("--iterations"));
+        else if (!std::strcmp(argv[i], "--worlds"))
+            opt.worlds = std::atoi(next("--worlds"));
+        else if (!std::strcmp(argv[i], "--time-ms"))
+            opt.timeMs = std::atoi(next("--time-ms"));
+        else if (!std::strcmp(argv[i], "--threads"))
+            opt.threads = std::atoi(next("--threads"));
+        else if (!std::strcmp(argv[i], "--max-turns"))
+            opt.maxTurns = std::atoi(next("--max-turns"));
+        else if (!std::strcmp(argv[i], "--dump-game"))
+            opt.dumpGame = std::atoi(next("--dump-game"));
+        else if (!std::strcmp(argv[i], "--quick"))
+            opt.quick = true;
+        else if (!std::strcmp(argv[i], "--verbose"))
+            opt.verbose = true;
+        else {
+            std::fprintf(stderr,
+                         "usage: selfplay --data <dir> [--games N] [--seed S] [--agent-a K] "
+                         "[--agent-b K] [--iterations I] [--worlds W] [--time-ms T] "
+                         "[--threads T] [--max-turns N] [--quick] [--verbose] [--dump-game I]\n"
+                         "  agent kinds: mcts (default), smart (maximin), random\n");
+            return 2;
+        }
+    }
+    if (opt.quick) {
+        opt.games = 3;
+        opt.iterations = 50;
+        opt.worlds = 2;
+        opt.threads = 2;
+        opt.timeMs = 0;
+    }
+    if (opt.timeMs > 0) opt.iterations = 0;
+    if (opt.threads <= 0) opt.threads = static_cast<int>(std::thread::hardware_concurrency());
+    if (opt.threads <= 0) opt.threads = 1;
+    for (const std::string* k : {&opt.agentA, &opt.agentB}) {
+        if (*k != "mcts" && *k != "smart" && *k != "random") {
+            std::fprintf(stderr, "unknown agent kind %s\n", k->c_str());
+            return 2;
+        }
+    }
+    data::Dex dex;
+    try {
+        dex = data::Dex::load(opt.dataDir);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "cannot load dex from %s: %s\n", opt.dataDir.c_str(), e.what());
+        return 2;
+    }
+
+    std::printf(
+        "selfplay: A(%s) vs B(%s) games=%d seed=%u iterations=%d worlds=%d time_ms=%d "
+        "threads=%d max_turns=%d\n",
+        opt.agentA.c_str(), opt.agentB.c_str(), opt.games, opt.seed, opt.iterations, opt.worlds,
+        opt.timeMs, opt.threads, opt.maxTurns);
+    std::fflush(stdout);
+
+    std::vector<GameResult> results(opt.games);
+    std::atomic<int> nextGame{0};
+    std::mutex printMutex;
+    const auto t0 = std::chrono::steady_clock::now();
+    auto worker = [&]() {
+        for (;;) {
+            const int g = nextGame.fetch_add(1);
+            if (g >= opt.games) return;
+            const unsigned gs = gameSeed(opt.seed, g);
+            Player a = makePlayer(opt.agentA, dex, opt, gs + 1);
+            Player b = makePlayer(opt.agentB, dex, opt, gs + 2);
+            Game game(dex, opt, g, a, b);
+            results[g] = game.play();
+            if (opt.verbose) {
+                std::lock_guard<std::mutex> lock(printMutex);
+                const GameResult& r = results[g];
+                std::printf("game %d: %s in %d turns (%d decisions, %d overrides, %d exceptions)\n",
+                            g,
+                            r.winner == 0   ? "A"
+                            : r.winner == 1 ? "B"
+                                            : "tie",
+                            r.turns, r.decisions, r.overrides, r.exceptions);
+                std::fflush(stdout);
+            }
+        }
+    };
+    std::vector<std::thread> pool;
+    for (int t = 1; t < opt.threads; ++t) pool.emplace_back(worker);
+    worker();
+    for (auto& t : pool) t.join();
+    const double secs =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+
+    int w = 0, l = 0, ties = 0, turns = 0, decisions = 0, exceptions = 0, overrides = 0;
+    for (const GameResult& r : results) {
+        if (r.winner == 0)
+            ++w;
+        else if (r.winner == 1)
+            ++l;
+        else
+            ++ties;
+        turns += r.turns;
+        decisions += r.decisions;
+        exceptions += r.exceptions;
+        overrides += r.overrides;
+    }
+    const int n = w + l;
+    std::printf(
+        "result: A %d-%d-%d (W-L-T)  WR=%.1f%%  p=%.4f (two-sided exact binomial, ties "
+        "dropped)\n",
+        w, l, ties, n > 0 ? 100.0 * w / n : 0.0, binomialP(w, n));
+    std::printf("avg turns=%.1f  decisions=%d  replacement overrides=%d  choose() exceptions=%d\n",
+                opt.games > 0 ? static_cast<double>(turns) / opt.games : 0.0, decisions, overrides,
+                exceptions);
+    std::printf("wall=%.1fs  games/min=%.1f  decisions/s=%.1f\n", secs,
+                secs > 0 ? 60.0 * opt.games / secs : 0.0, secs > 0 ? decisions / secs : 0.0);
+    if (opt.quick) {
+        const bool ok = exceptions == 0 && turns > 0;
+        std::printf("%s selfplay-smoke\n", ok ? "OK" : "FAIL");
+        return ok ? 0 : 1;
+    }
+    return 0;
+}
