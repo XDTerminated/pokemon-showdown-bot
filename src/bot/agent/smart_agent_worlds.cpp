@@ -106,7 +106,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             // we have never seen) in the hidden slot the Zoroark occupies.
             search::SimMon disguise = active;
             disguise.c.hpPercent = 100;
-            disguise.c.status.clear();
+            disguise.c.status = data::Status::None;
             disguise.c.boosts = {};
             disguise.choiceLock.clear();
             disguise.pendingTeraType = data::Type::None;

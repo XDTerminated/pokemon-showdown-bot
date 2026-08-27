@@ -2587,13 +2587,14 @@ int main(int argc, char** argv) {
         const std::string rest =
             "|move|p2a: Foe|Rest|p2a: Foe\n|-status|p2a: Foe|slp|[from] move: Rest\n|turn|2\n";
         bot::search::SimState root = agent.buildRootSim(req, makeState(base + rest));
-        CHECK(root.them.mons[0].c.status == "slp" && root.them.mons[0].sleepTurns == 2);
+        CHECK(root.them.mons[0].c.status == data::Status::Slp && root.them.mons[0].sleepTurns == 2);
         root = agent.buildRootSim(req, makeState(base + rest + "|cant|p2a: Foe|slp\n|turn|3\n"));
         CHECK(root.them.mons[0].sleepTurns == 1);
         root = agent.buildRootSim(
             req,
             makeState(base + rest + "|cant|p2a: Foe|slp\n|turn|3\n|cant|p2a: Foe|slp\n|turn|4\n"));
-        CHECK(root.them.mons[0].c.status.empty() && root.them.mons[0].sleepTurns == 0);
+        CHECK(root.them.mons[0].c.status == data::Status::None &&
+              root.them.mons[0].sleepTurns == 0);
         // Their counted volatiles, our Taunt on them included.
         root = agent.buildRootSim(
             req, makeState(base + "|move|p1a: Us|Taunt|p2a: Foe\n|-start|p2a: Foe|move: Taunt\n"
@@ -2624,7 +2625,7 @@ int main(int argc, char** argv) {
         CHECK(root.them.reflectTurns == 4 && root.us.tailwindTurns == 3);
         CHECK(root.weatherTurns == 4 && root.trickRoomTurns == 4);
         CHECK(root.us.mons[0].tauntTurns == 3);  // 4 (we had not moved yet) - 1 |turn|
-        CHECK(root.us.mons[0].c.status == "slp" && root.us.mons[0].sleepTurns == 2);
+        CHECK(root.us.mons[0].c.status == data::Status::Slp && root.us.mons[0].sleepTurns == 2);
         // Unknown durations stay 0 (never expire): a reflect the state never
         // saw start keeps the sim's legacy semantics via the flag alone.
         CHECK(agent.buildRootSim(req, makeState(base)).trickRoomTurns == 0);

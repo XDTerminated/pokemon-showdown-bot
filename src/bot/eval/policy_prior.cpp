@@ -124,7 +124,7 @@ std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Ac
     DecisionView view;
     view.actSpecies = act.c.species;
     view.actHpPct = act.c.hpPercent;
-    view.actStatus = act.c.status;
+    view.actStatus = std::string(data::statusName(act.c.status));
     view.actBoostSum = positiveBoostSum(act.c.boosts);
     view.actLastMove = act.lastMove;
     view.oppSpecies = opp.c.species;
@@ -152,7 +152,7 @@ std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Ac
             cand.isSwitch = true;
             cand.tgtSpecies = tgt.c.species;
             cand.tgtHpPct = tgt.c.hpPercent;
-            cand.tgtStatus = tgt.c.status;
+            cand.tgtStatus = std::string(data::statusName(tgt.c.status));
         }
         candidateFeatures(ctx, cand, dex, tables, f);
         scores[ai] = pn::policyScoreNet(f);

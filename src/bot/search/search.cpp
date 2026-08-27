@@ -26,20 +26,20 @@ double boostValue(int stage, double weight) {
 }
 
 double statusValue(const SimMon& m) {
-    const std::string& st = m.c.status;
-    if (st.empty()) return 0;
+    const data::Status st = m.c.status;
+    if (st == data::Status::None) return 0;
     const std::string& a = m.c.ability;
-    if (st == "frz") return -40;
-    if (st == "tox" || st == "psn") {
+    if (st == data::Status::Frz) return -40;
+    if (st == data::Status::Tox || st == data::Status::Psn) {
         if (a == "poisonheal") return 15;  // status abusers WANT their status
         if (a == "guts" || a == "marvelscale" || a == "quickfeet" || a == "toxicboost" ||
             a == "magicguard") {
             return 10;
         }
-        return st == "tox" ? -30 : -10;
+        return st == data::Status::Tox ? -30 : -10;
     }
-    if (st == "slp" || st == "par") return -25;
-    if (st == "brn") {
+    if (st == data::Status::Slp || st == data::Status::Par) return -25;
+    if (st == data::Status::Brn) {
         if (a == "guts" || a == "marvelscale" || a == "quickfeet") return 50;
         return m.c.stats.atk >= m.c.stats.spa ? -25 : -12;
     }
@@ -72,7 +72,7 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
             }
             if (isGrounded(m)) {
                 if (!magicGuard) monScore -= kSpikesLayer * side.cond.spikes;
-                if (side.cond.toxicSpikes > 0 && m.c.status.empty() &&
+                if (side.cond.toxicSpikes > 0 && m.c.status == data::Status::None &&
                     !hasType(types, data::Type::Poison) && !hasType(types, data::Type::Steel)) {
                     monScore -= kTSpikes * side.cond.toxicSpikes;
                 }
@@ -278,7 +278,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     if ((moveId == "fakeout" || moveId == "firstimpression") && user.turnsOnField > 0) {
         return true;
     }
-    if (moveId == "yawn" && (!target.c.status.empty() || target.yawnTurns > 0)) return true;
+    if (moveId == "yawn" && (target.c.status != data::Status::None || target.yawnTurns > 0))
+        return true;
     if (moveId == "taunt" && target.tauntTurns > 0) return true;
 
     // Powder moves: Grass-types, Overcoat, and Safety Goggles are immune
@@ -335,13 +336,15 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     }
     // Near-death boosting is still a losing race (Shiftry SD'd into a ~92% hit).
     if (m->selfBoostSum > 0 && incoming >= 0.85 * user.c.hpPercent) return true;
-    if (!m->inflictsStatus.empty()) {
+    if (m->inflictsStatus != data::Status::None) {
         if (target.substitute) return true;  // status moves fail against a Sub
         // A known Lum Berry cures anything the same turn; Chesto wakes sleep.
         if (target.c.heldItem() == "lumberry") return true;
-        if (target.c.heldItem() == "chestoberry" && m->inflictsStatus == "slp") return true;
-        return !target.c.status.empty() || statusImmune(target, *m, m->inflictsStatus, dex,
-                                                        user.c.ability, s.terrain, s.weather);
+        if (target.c.heldItem() == "chestoberry" && m->inflictsStatus == data::Status::Slp)
+            return true;
+        return target.c.status != data::Status::None ||
+               statusImmune(target, *m, m->inflictsStatus, dex, user.c.ability, s.terrain,
+                            s.weather);
     }
     if (m->selfBoostSum > 0) {
         // Boost shelf-life vs a phazer: stacking a SECOND-plus stage into a
@@ -402,7 +405,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
         const auto& c = atkSide.cond;
         const auto& d = defSide.cond;
         return !(c.stealthRock || c.spikes > 0 || c.toxicSpikes > 0 || c.stickyWeb || d.reflect ||
-                 d.lightScreen || d.auroraVeil || !s.terrain.empty());
+                 d.lightScreen || d.auroraVeil || s.terrain != data::Terrain::None);
     }
     return false;
 }
@@ -424,8 +427,8 @@ double bestMoveDamagePct(const SimState& s, const SimMon& attacker, const SimMon
                          const std::vector<std::string>& moves,
                          const battle::SideConditions* defSide, const data::Dex& dex) {
     double best = 0;
-    const std::string effWeather =
-        battle::calc::weatherNegated(attacker.c, defender.c) ? std::string() : s.weather;
+    const data::Weather effWeather =
+        battle::calc::weatherNegated(attacker.c, defender.c) ? data::Weather::None : s.weather;
     for (const auto& mid : moves) {
         const data::MoveData* md = dex.move(mid);
         if (!md || md->category == data::MoveCategory::Status) continue;
@@ -813,7 +816,8 @@ double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx)
                 break;
             }
             const data::MoveData* md = dex.move(mid);
-            if (md && !md->inflictsStatus.empty() && enemy.c.status.empty() &&
+            if (md && md->inflictsStatus != data::Status::None &&
+                enemy.c.status == data::Status::None &&
                 !statusImmune(enemy, *md, md->inflictsStatus, dex, own.c.ability, s.terrain,
                               s.weather) &&
                 dex.effectiveness(md->type, effectiveTypes(enemy.c)) > 0) {

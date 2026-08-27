@@ -308,8 +308,8 @@ struct SimState {
     const SimSide& other(bool ours) const { return ours ? them : us; }
     SimSide& side(Side w) { return w == Side::Us ? us : them; }
     const SimSide& side(Side w) const { return w == Side::Us ? us : them; }
-    std::string weather;
-    std::string terrain;  // "psychicterrain", "" for none
+    data::Weather weather = data::Weather::None;
+    data::Terrain terrain = data::Terrain::None;
     // Remaining turns (0 = unknown / not expiring within the search).
     int weatherTurns = 0;
     int terrainTurns = 0;

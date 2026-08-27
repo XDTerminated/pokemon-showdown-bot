@@ -140,7 +140,7 @@ int main(int argc, char** argv) {
         // Random-status pools.
         const auto* dc = dex.move("direclaw");
         CHECK(dc && dc->secondaryStatusPool.size() == 3 && dc->secondaryChance == 0.5 &&
-              dc->secondaryStatus.empty());
+              dc->secondaryStatus == data::Status::None);
         const auto* ta = dex.move("triattack");
         CHECK(ta && ta->secondaryStatusPool.size() == 3 &&
               std::abs(ta->secondaryChance - 0.2) < 1e-9);

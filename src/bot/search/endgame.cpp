@@ -54,8 +54,8 @@ struct Hasher {
 // SideConditions must be added here too. The sizes are this toolchain's
 // (msys2 ucrt64 g++, libstdc++, x64); update them WITH the hash.
 #if defined(__GLIBCXX__) && defined(_WIN64)
-static_assert(sizeof(battle::calc::Combatant) == 224, "Combatant changed: update hashSide");
-static_assert(sizeof(SimMon) == 672, "SimMon changed: update hashSide");
+static_assert(sizeof(battle::calc::Combatant) == 192, "Combatant changed: update hashSide");
+static_assert(sizeof(SimMon) == 640, "SimMon changed: update hashSide");
 static_assert(sizeof(SimSide) == 112, "SimSide changed: update hashSide");
 static_assert(sizeof(battle::SideConditions) == 44, "SideConditions changed: update hashSide");
 #endif
@@ -76,7 +76,7 @@ void hashSide(Hasher& k, const SimSide& side) {
     k.num(c.toxicSpikes);
     for (const SimMon& m : side.mons) {
         k.num(m.c.hpPercent);
-        k.str(m.c.status);
+        k.str(data::statusName(m.c.status));
         k.num(m.toxCounter);
         k.num(m.c.disguiseBusted);
         const auto& b = m.c.boosts;
@@ -150,9 +150,9 @@ uint64_t positionKey(const SimState& s, int depthLeft, bool chanceFree) {
     hashSide(k, s.them);
     // Weather / terrain / Trick Room change within a solve now (setters,
     // entry abilities, expiry), so they are state, not per-world constants.
-    k.str(s.weather);
+    k.str(data::weatherName(s.weather));
     k.num(s.weatherTurns);
-    k.str(s.terrain);
+    k.str(data::terrainName(s.terrain));
     k.num(s.terrainTurns);
     k.num(s.trickRoomTurns);
     return k.h;
@@ -185,12 +185,12 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     const SimMon& user = atk.mons[atk.active];
     // Deterministic non-clicks roll nothing: a counted sleep, a flinch, a
     // recharge turn (runTurn skips them without dice).
-    if ((user.c.status == "slp" && user.sleepTurns > 0 && a.moveId != "sleeptalk") ||
+    if ((user.c.status == data::Status::Slp && user.sleepTurns > 0 && a.moveId != "sleeptalk") ||
         user.flinched || user.mustRecharge) {
         return out;
     }
-    if (user.c.status == "slp" || user.c.status == "frz" || user.c.status == "par" ||
-        user.confused) {
+    if (user.c.status == data::Status::Slp || user.c.status == data::Status::Frz ||
+        user.c.status == data::Status::Par || user.confused) {
         out.chanceFree = false;
         return out;
     }
@@ -212,8 +212,8 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     // `def` is already post-prelude, so def.active IS the mon this click lands
     // on and its HP is already hazard-chipped.
     const SimMon& target = def.mons[def.active];
-    const std::string effWeather =
-        battle::calc::weatherNegated(user.c, target.c) ? std::string() : s.weather;
+    const data::Weather effWeather =
+        battle::calc::weatherNegated(user.c, target.c) ? data::Weather::None : s.weather;
     if (battle::calc::moveAccuracy(*m, effWeather, user.c) < 1.0) {
         out.chanceFree = false;
         return out;
@@ -435,17 +435,17 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk, 
     // Deterministic non-clicks (a counted sleep, a flinch, a recharge turn)
     // are one branch that never acts — runTurn skips them without dice and
     // still ticks the sleep counter. Sleep Talk acts through a counted sleep.
-    if ((user.c.status == "slp" && user.sleepTurns > 0 && a.moveId != "sleeptalk") ||
+    if ((user.c.status == data::Status::Slp && user.sleepTurns > 0 && a.moveId != "sleeptalk") ||
         user.flinched || user.mustRecharge) {
         out.push_back({1.0, {false, -1}});
         return out;
     }
     double actP = actChanceOf(user);
-    if (user.c.status == "slp" && user.sleepTurns > 0) actP = 1.0;  // Sleep Talk
+    if (user.c.status == data::Status::Slp && user.sleepTurns > 0) actP = 1.0;  // Sleep Talk
 
     const SimMon& target = def.mons[def.active];
-    const std::string effWeather =
-        battle::calc::weatherNegated(user.c, target.c) ? std::string() : mid.weather;
+    const data::Weather effWeather =
+        battle::calc::weatherNegated(user.c, target.c) ? data::Weather::None : mid.weather;
     const double acc = battle::calc::moveAccuracy(*m, effWeather, user.c);
     const double pLand = actP * acc;
 

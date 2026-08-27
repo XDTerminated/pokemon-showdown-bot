@@ -92,7 +92,7 @@ void Dex::loadMoves(const std::string& dataDir) {
         m.category = cat == "Physical"  ? MoveCategory::Physical
                      : cat == "Special" ? MoveCategory::Special
                                         : MoveCategory::Status;
-        m.inflictsStatus = entry.value("status", "");
+        m.inflictsStatus = statusFromName(entry.value("status", ""));
         m.heals = entry.contains("flags") && entry["flags"].contains("heal");
         if (entry.contains("flags")) {
             const auto& f = entry["flags"];
@@ -203,7 +203,7 @@ void Dex::loadMoves(const std::string& dataDir) {
             if (sec.contains("status") && sec["status"].is_string()) {
                 if (chance > m.secondaryChance) {
                     m.secondaryChance = chance;
-                    m.secondaryStatus = sec["status"].get<std::string>();
+                    m.secondaryStatus = statusFromName(sec["status"].get<std::string>());
                 }
             }
             if (sec.value("volatileStatus", "") == "flinch") m.flinchChance = chance;
@@ -254,10 +254,10 @@ void Dex::loadMoves(const std::string& dataDir) {
         // (their "secondary" is a bare {"chance": N} — no status key — so
         // readSecondary left secondaryChance at 0: set it here.)
         if (id == "direclaw") {
-            m.secondaryStatusPool = {"psn", "par", "slp"};
+            m.secondaryStatusPool = {Status::Psn, Status::Par, Status::Slp};
             m.secondaryChance = 0.5;
         } else if (id == "triattack") {
-            m.secondaryStatusPool = {"brn", "par", "frz"};
+            m.secondaryStatusPool = {Status::Brn, Status::Par, Status::Frz};
             m.secondaryChance = 0.2;
         }
         if (entry.contains("recoil") && entry["recoil"].is_array() && entry["recoil"].size() == 2) {

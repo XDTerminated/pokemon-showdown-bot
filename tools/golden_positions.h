@@ -73,7 +73,7 @@ struct Gen {
         m.moves = p.moves;
         if (active) {
             m.c.boosts = boosts();
-            m.c.status = status();
+            m.c.status = data::statusFromName(status());
         }
         if (!p.set->roles[0].items.empty() && coin(0.5)) {
             m.c.item = p.set->roles[0].items[0];
@@ -93,7 +93,7 @@ struct Gen {
         if (coin(0.15)) s.us.cond.stealthRock = true;
         if (coin(0.15)) s.them.cond.stealthRock = true;
         if (coin(0.2)) s.us.teraAvailable = true;
-        if (coin(0.1)) s.weather = "sunnyday";
+        if (coin(0.1)) s.weather = data::weatherFromName("sunnyday");  // (sic: Unknown)
         s.turn = uni(1, 30);
         return s;
     }

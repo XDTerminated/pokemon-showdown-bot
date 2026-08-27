@@ -325,7 +325,7 @@ int main(int argc, char** argv) {
             s.them.mons.push_back(makeMon(dex, "Garchomp", 78, {"earthquake"}));
             s.them.mons.push_back(makeMon(dex, "Slowbro", 88, {"scald"}));
             s.us.mons[0].c.hpPercent = 63;
-            s.us.mons[0].c.status = "brn";
+            s.us.mons[0].c.status = data::Status::Brn;
             s.us.mons[0].c.boosts.spa = 2;
             s.us.mons[0].lastMove = "magmastorm";
             s.them.mons[0].c.hpPercent = 41;
@@ -333,7 +333,7 @@ int main(int argc, char** argv) {
             s.them.mons[0].c.boosts.spe = 1;
             s.them.mons[0].lastMove = "knockoff";
             s.them.mons[1].c.hpPercent = 77;
-            s.them.mons[1].c.status = "tox";
+            s.them.mons[1].c.status = data::Status::Tox;
             s.them.mons[2].c.hpPercent = 100;
             s.them.hiddenCount = 2;
             s.them.cond.stealthRock = true;

@@ -36,13 +36,13 @@ struct MoveData {
     int priority = 0;
     int selfBoostSum = 0;  // net stat stages a self-targeted move grants (+2 for SD)
     int selfBoostAtk = 0, selfBoostSpa = 0, selfBoostDef = 0, selfBoostSpd = 0,
-        selfBoostSpe = 0;         // per-stat breakdown of the above
-    std::string inflictsStatus;   // "brn" (Will-O-Wisp), "par", "tox", "slp", ...
-    bool heals = false;           // Recover/Roost/etc (flags.heal)
-    double secondaryChance = 0;   // 0..1: chance of the (first) secondary effect
-    std::string secondaryStatus;  // status the secondary can inflict ("par" for Tbolt)
-    double flinchChance = 0;      // 0..1 (Iron Head, Air Slash, ...)
-    double targetDropChance = 0;  // 0..1 chance of dropping a target stat (Moonblast)
+        selfBoostSpe = 0;                   // per-stat breakdown of the above
+    Status inflictsStatus = Status::None;   // Brn (Will-O-Wisp), Par, Tox, Slp, ...
+    bool heals = false;                     // Recover/Roost/etc (flags.heal)
+    double secondaryChance = 0;             // 0..1: chance of the (first) secondary effect
+    Status secondaryStatus = Status::None;  // status the secondary can inflict (Par for Tbolt)
+    double flinchChance = 0;                // 0..1 (Iron Head, Air Slash, ...)
+    double targetDropChance = 0;            // 0..1 chance of dropping a target stat (Moonblast)
     // Per-stat target stage changes: secondary ones at targetDropChance
     // (Moonblast -1 SpA at 30%, Icy Wind -1 Spe at 100%) and the guaranteed
     // ones of foe-targeted status moves (Charm -2 Atk, Parting Shot -1/-1,
@@ -113,7 +113,7 @@ struct MoveData {
     // A secondary that inflicts ONE of several statuses at random (Dire Claw
     // psn/par/slp at 0.5, Tri Attack brn/par/frz at 0.2): secondaryStatus
     // stays empty, secondaryChance carries the overall chance.
-    std::vector<std::string> secondaryStatusPool;
+    FixedVec<Status, 3> secondaryStatusPool;
     bool hasSecondaryEffect() const {
         return secondaryChance > 0 || flinchChance > 0 || targetDropChance > 0;
     }

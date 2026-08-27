@@ -80,7 +80,7 @@ battle::calc::Combatant toCombatant(const battle::ObservedPokemon& p, const batt
     c.level = p.level();
     c.species = p.species;
     c.hpPercent = p.hpPercent();
-    c.status = p.status;
+    c.status = data::statusFromName(p.status);
     c.teraType = data::typeFromName(p.teraType);
     c.ability = p.ability;
     c.item = p.item;
@@ -327,8 +327,8 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                         battle::calc::Combatant A = toCombatant(*atk, aView.opponentBoosts(), dex);
                         battle::calc::Combatant D = toCombatant(*def, dView.opponentBoosts(), dex);
                         battle::calc::DamageContext ctx;
-                        ctx.weather = state[0].weather();
-                        ctx.terrain = state[0].terrain();
+                        ctx.weather = data::weatherFromName(state[0].weather());
+                        ctx.terrain = data::terrainFromName(state[0].terrain());
                         ctx.defenderSide = &dView.opponentConditions();
                         // Turn order is in the log: the defender already
                         // moved or switched this turn -> this is the last

@@ -39,13 +39,13 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex);
 
 // Weather / terrain setters: a same-kind field already up makes the move (or
 // ability) fail, so the timer is NOT refreshed.
-void setWeather(SimState& st, const std::string& w, int turns = 5) {
+void setWeather(SimState& st, data::Weather w, int turns = 5) {
     if (st.weather == w) return;
     st.weather = w;
     st.weatherTurns = turns;
 }
 
-void setTerrain(SimState& st, const std::string& t, int turns = 5) {
+void setTerrain(SimState& st, data::Terrain t, int turns = 5) {
     if (st.terrain == t) return;
     st.terrain = t;
     st.terrainTurns = turns;
@@ -161,21 +161,20 @@ int rollSleepTurns(std::mt19937* rng) {
 
 // Give `target` the status `st` from a foe's move. Lum Berry cures it on the
 // spot (and is gone), Chesto does the same for sleep.
-bool inflictStatus(SimMon& target, const std::string& st, const data::MoveData& move,
-                   const SimMon& user, const SimState& state, std::mt19937* rng,
-                   const data::Dex& dex) {
-    if (!target.c.status.empty() || target.substitute) return false;
+bool inflictStatus(SimMon& target, data::Status st, const data::MoveData& move, const SimMon& user,
+                   const SimState& state, std::mt19937* rng, const data::Dex& dex) {
+    if (target.c.status != data::Status::None || target.substitute) return false;
     if (statusImmune(target, move, st, dex, user.c.ability, state.terrain, state.weather)) {
         return false;
     }
     if (target.c.heldItem() == "lumberry" ||
-        (target.c.heldItem() == "chestoberry" && st == "slp")) {
+        (target.c.heldItem() == "chestoberry" && st == data::Status::Slp)) {
         consumeItem(target);
         return false;
     }
     target.c.status = st;
-    if (st == "slp") target.sleepTurns = rollSleepTurns(rng);
-    if (st == "tox") target.toxCounter = 0;
+    if (st == data::Status::Slp) target.sleepTurns = rollSleepTurns(rng);
+    if (st == data::Status::Tox) target.toxCounter = 0;
     return true;
 }
 
@@ -365,7 +364,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             const double stillAsleep = attacker.c.ability == "earlybird" ? 0.35 : 0.55;
             if (dice.sampled()) {
                 if (!dice.chance(stillAsleep)) {
-                    attacker.c.status.clear();  // woke up: Sleep Talk fails
+                    attacker.c.status = data::Status::None;  // woke up: Sleep Talk fails
                     return false;
                 }
                 o2.forceAct = true;
@@ -387,20 +386,21 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // never reach here asleep — runTurn skips those clicks.)
     double actChance = 1.0;
     bool wakesOnAct = false;
-    if (attacker.c.status == "frz" && move->defrost) {
-        attacker.c.status.clear();  // Flame Wheel / Scald class: the user thaws first
+    if (attacker.c.status == data::Status::Frz && move->defrost) {
+        attacker.c.status = data::Status::None;  // Flame Wheel / Scald class: the user thaws first
     } else {
         actChance = actChanceOf(attacker);
-        wakesOnAct = attacker.c.status == "slp" || attacker.c.status == "frz";
+        wakesOnAct =
+            attacker.c.status == data::Status::Slp || attacker.c.status == data::Status::Frz;
     }
     if (dice.forceAct) {
-        if (wakesOnAct) attacker.c.status.clear();
+        if (wakesOnAct) attacker.c.status = data::Status::None;
         actChance = 1.0;
     } else if (dice.sampled() && actChance < 1.0) {
         // Sampled mode: the status either eats the whole turn or it doesn't —
         // no phantom fractional turns.
         if (!dice.chance(actChance)) return false;
-        if (wakesOnAct) attacker.c.status.clear();
+        if (wakesOnAct) attacker.c.status = data::Status::None;
         actChance = 1.0;
     }
     if (o.actChanceOverride >= 0) actChance = o.actChanceOverride;
@@ -452,9 +452,9 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             } else if (moveId == "skullbash") {
                 applySelfBoosts(attacker, 0, 1, 0, 0, 0, attacker.c.ability == "contrary" ? -1 : 1);
             }
-            const bool instant =
-                (attacker.c.heldItem() == "powerherb") ||
-                ((moveId == "solarbeam" || moveId == "solarblade") && st.weather == "SunnyDay");
+            const bool instant = (attacker.c.heldItem() == "powerherb") ||
+                                 ((moveId == "solarbeam" || moveId == "solarblade") &&
+                                  st.weather == data::Weather::SunnyDay);
             if (!instant) {
                 attacker.chargingMove = moveId;  // the turn is spent charging
                 return false;
@@ -469,7 +469,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         if (attacker.lockedMoveTurns > 0 && attacker.lockedMove == moveId) {
             if (--attacker.lockedMoveTurns == 0) {
                 attacker.lockedMove.clear();
-                if (attacker.c.status != "slp" && attacker.c.ability != "owntempo" &&
+                if (attacker.c.status != data::Status::Slp && attacker.c.ability != "owntempo" &&
                     !attacker.confused) {
                     attacker.confused = true;
                     attacker.confusedTurns = dice.range(2, 5, 3);
@@ -559,12 +559,12 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             if (moveId == "rest") {
                 // (Fails at full HP or when un-sleepable: statusMoveFails.)
                 heal = 100;
-                attacker.c.status.clear();
+                attacker.c.status = data::Status::None;
                 attacker.toxCounter = 0;  // Rest replaces tox: the ramp is gone
                 if (attacker.c.heldItem() == "chestoberry") {
                     consumeItem(attacker);
                 } else {
-                    attacker.c.status = "slp";
+                    attacker.c.status = data::Status::Slp;
                     attacker.sleepTurns = 2;
                 }
             } else if (moveId == "strengthsap") {
@@ -585,15 +585,17 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
                 }
                 heal = 0;
             } else if (moveId == "moonlight" || moveId == "synthesis" || moveId == "morningsun") {
-                heal = st.weather == "SunnyDay" ? 66 : st.weather.empty() ? 50 : 25;
+                heal = st.weather == data::Weather::SunnyDay ? 66
+                       : st.weather == data::Weather::None   ? 50
+                                                             : 25;
             } else if (moveId == "shoreup") {
-                heal = st.weather == "Sandstorm" ? 66 : 50;
+                heal = st.weather == data::Weather::Sandstorm ? 66 : 50;
             } else if (moveId == "junglehealing" || moveId == "lifedew" ||
                        moveId == "lunarblessing") {
                 heal = 25;
-                attacker.c.status.clear();
+                attacker.c.status = data::Status::None;
             } else if (moveId == "healbell" || moveId == "aromatherapy") {
-                for (auto& mon : atkSide.mons) mon.c.status.clear();
+                for (auto& mon : atkSide.mons) mon.c.status = data::Status::None;
                 heal = 0;
             } else if (moveId == "revivalblessing") {
                 // Revives one fainted bench mon at half HP (the first fainted
@@ -606,7 +608,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
                     SimMon& bench = atkSide.mons[i];
                     if (i == atkSide.active || !bench.fainted()) continue;
                     bench.c.hpPercent = 50;
-                    bench.c.status.clear();
+                    bench.c.status = data::Status::None;
                     bench.sleepTurns = 0;
                     revived = true;
                 }
@@ -635,14 +637,15 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         // "landed" branch (pLand), so re-gating here double-counts it and a
         // Hypnosis-class (<70%) landed branch would never inflict.
         const double acc = battle::calc::moveAccuracy(
-            *move, battle::calc::weatherNegated(attacker.c, defender.c) ? "" : st.weather,
+            *move,
+            battle::calc::weatherNegated(attacker.c, defender.c) ? data::Weather::None : st.weather,
             attacker.c);
         const bool inflictionLands =
             dice.forceAct ? protectChance < 0.5
             : dice.sampled()
                 ? dice.chance(acc) && !(protectChance > 0 && dice.chance(protectChance))
                 : acc >= 0.7 && protectChance < 0.5;
-        if (!move->inflictsStatus.empty() && inflictionLands) {
+        if (move->inflictsStatus != data::Status::None && inflictionLands) {
             inflictStatus(defender, move->inflictsStatus, *move, attacker, st, dice.rng, dex);
         }
         // Guaranteed target stage changes (Charm, Parting Shot, Strength Sap).
@@ -665,10 +668,10 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             // mode) and the Protect gate; Grass immunity reads the CURRENT
             // typing — tera-Grass is immune, tera'd off Grass is not.
             defender.leechSeed = true;
-        } else if (id == "yawn" && inflictionLands && defender.c.status.empty() &&
+        } else if (id == "yawn" && inflictionLands && defender.c.status == data::Status::None &&
                    defender.yawnTurns == 0 &&
-                   !statusImmune(defender, *move, "slp", dex, attacker.c.ability, st.terrain,
-                                 st.weather)) {
+                   !statusImmune(defender, *move, data::Status::Slp, dex, attacker.c.ability,
+                                 st.terrain, st.weather)) {
             defender.yawnTurns = 2;  // falls asleep at the end of the next turn
         } else if (id == "encore" && inflictionLands && !defender.encored &&
                    !defender.lastMove.empty() && defender.c.ability != "aromaveil") {
@@ -705,7 +708,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             }
             defSide.cond.reflect = defSide.cond.lightScreen = defSide.cond.auroraVeil = false;
             defSide.reflectTurns = defSide.lightScreenTurns = defSide.auroraVeilTurns = 0;
-            st.terrain.clear();
+            st.terrain = data::Terrain::None;
             st.terrainTurns = 0;
         } else if (id == "tidyup") {
             for (SimSide* side : {&atkSide, &defSide}) {
@@ -727,28 +730,29 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         } else if (id == "lightscreen" && !atkSide.cond.lightScreen) {
             atkSide.cond.lightScreen = true;
             atkSide.lightScreenTurns = screenTurns;
-        } else if (id == "auroraveil" && !atkSide.cond.auroraVeil && st.weather == "Snow") {
+        } else if (id == "auroraveil" && !atkSide.cond.auroraVeil &&
+                   st.weather == data::Weather::Snow) {
             atkSide.cond.auroraVeil = true;
             atkSide.auroraVeilTurns = screenTurns;
         } else if (id == "tailwind" && !atkSide.cond.tailwind) {
             atkSide.cond.tailwind = true;
             atkSide.tailwindTurns = 4;
         } else if (id == "raindance")
-            setWeather(st, "RainDance", attacker.c.heldItem() == "damprock" ? 8 : 5);
+            setWeather(st, data::Weather::RainDance, attacker.c.heldItem() == "damprock" ? 8 : 5);
         else if (id == "sunnyday")
-            setWeather(st, "SunnyDay", attacker.c.heldItem() == "heatrock" ? 8 : 5);
+            setWeather(st, data::Weather::SunnyDay, attacker.c.heldItem() == "heatrock" ? 8 : 5);
         else if (id == "sandstorm")
-            setWeather(st, "Sandstorm");
+            setWeather(st, data::Weather::Sandstorm);
         else if (id == "snowscape" || id == "chillyreception")
-            setWeather(st, "Snow");
+            setWeather(st, data::Weather::Snow);
         else if (id == "electricterrain")
-            setTerrain(st, "electricterrain");
+            setTerrain(st, data::Terrain::Electric);
         else if (id == "psychicterrain")
-            setTerrain(st, "psychicterrain");
+            setTerrain(st, data::Terrain::Psychic);
         else if (id == "grassyterrain")
-            setTerrain(st, "grassyterrain");
+            setTerrain(st, data::Terrain::Grassy);
         else if (id == "mistyterrain")
-            setTerrain(st, "mistyterrain");
+            setTerrain(st, data::Terrain::Misty);
         else if (id == "trickroom")
             st.trickRoomTurns = st.trickRoomTurns > 0 ? 0 : 5;
         // Phazing: Roar/Whirlwind drag the defender out, clearing
@@ -815,7 +819,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         beatUp = *move;
         int power = 0;
         for (const auto& ally : atkSide.mons) {
-            if (ally.fainted() || !ally.c.status.empty()) continue;
+            if (ally.fainted() || ally.c.status != data::Status::None) continue;
             if (const data::Species* sp = dex.species(ally.c.species)) {
                 power += sp->baseStats.atk / 10 + 5;
             }
@@ -889,8 +893,8 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // Weather-dependent accuracy (Thunder/Hurricane in rain, Blizzard in
     // snow), suppressed when an Air Lock / Cloud Nine active negates weather;
     // the attacker's own accuracy modifiers (Hustle, Compound Eyes ...) count.
-    const std::string effWeather =
-        battle::calc::weatherNegated(attacker.c, defender.c) ? std::string() : st.weather;
+    const data::Weather effWeather =
+        battle::calc::weatherNegated(attacker.c, defender.c) ? data::Weather::None : st.weather;
     const double acc = battle::calc::moveAccuracy(*move, effWeather, attacker.c);
     // `hit` is the sampled connect verdict (accuracy roll, then Protect roll);
     // EV mode keeps it true and smears the probabilities into `dealt` instead.
@@ -1085,26 +1089,29 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             const std::string& ua = attacker.c.ability;
             if (move->makesContact && !attacker.fainted()) {
                 if (da == "flamebody" && dice.chance(0.3)) {
-                    inflictStatus(attacker, "brn", kNoMove, defender, st, dice.rng, dex);
+                    inflictStatus(attacker, data::Status::Brn, kNoMove, defender, st, dice.rng,
+                                  dex);
                 } else if (da == "static" && dice.chance(0.3)) {
-                    inflictStatus(attacker, "par", kNoMove, defender, st, dice.rng, dex);
+                    inflictStatus(attacker, data::Status::Par, kNoMove, defender, st, dice.rng,
+                                  dex);
                 } else if (da == "poisonpoint" && dice.chance(0.3)) {
-                    inflictStatus(attacker, "psn", kNoMove, defender, st, dice.rng, dex);
+                    inflictStatus(attacker, data::Status::Psn, kNoMove, defender, st, dice.rng,
+                                  dex);
                 } else if (da == "effectspore" && dice.chance(0.3)) {
                     // 9% slp / 10% par / 11% psn of every contact.
                     const double r = dice.uniform(0.0, 0.3);
                     inflictStatus(attacker,
-                                  r < 0.09   ? "slp"
-                                  : r < 0.19 ? "par"
-                                             : "psn",
+                                  r < 0.09   ? data::Status::Slp
+                                  : r < 0.19 ? data::Status::Par
+                                             : data::Status::Psn,
                                   kNoMove, defender, st, dice.rng, dex);
                 }
             }
             const bool dustProof = da == "shielddust" || defender.c.heldItem() == "covertcloak";
             if (!dustProof && ua == "poisontouch" && move->makesContact && dice.chance(0.3)) {
-                inflictStatus(defender, "psn", kNoMove, attacker, st, dice.rng, dex);
+                inflictStatus(defender, data::Status::Psn, kNoMove, attacker, st, dice.rng, dex);
             } else if (!dustProof && ua == "toxicchain" && dice.chance(0.3)) {
-                inflictStatus(defender, "tox", kNoMove, attacker, st, dice.rng, dex);
+                inflictStatus(defender, data::Status::Tox, kNoMove, attacker, st, dice.rng, dex);
             }
         }
     }
@@ -1117,9 +1124,9 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     }
     // A Fire-type hit (or a Scald-class thawsTarget move) thaws a frozen
     // target; a Substitute taking the hit doesn't.
-    if (defender.c.status == "frz" && connected && est.maxDamage > 0 && (!hadSub || bypassesSub) &&
-        (move->thawsTarget || move->type == data::Type::Fire)) {
-        defender.c.status.clear();
+    if (defender.c.status == data::Status::Frz && connected && est.maxDamage > 0 &&
+        (!hadSub || bypassesSub) && (move->thawsTarget || move->type == data::Type::Fire)) {
+        defender.c.status = data::Status::None;
     }
 
     // Recoil/drain are fractions of damage dealt in real HP; convert across HP pools.
@@ -1179,7 +1186,8 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             return dice.sampled() ? hit && dice.chance(std::min(1.0, p * graceMul))
                                   : std::min(1.0, p * graceMul) * actChance * evConnect >= 0.5;
         };
-        if (!move->secondaryStatus.empty() && !hadSub && procs(move->secondaryChance)) {
+        if (move->secondaryStatus != data::Status::None && !hadSub &&
+            procs(move->secondaryChance)) {
             inflictStatus(defender, move->secondaryStatus, *move, attacker, st, dice.rng, dex);
         }
         // Random-status pool (Dire Claw 50% psn/par/slp, Tri Attack 20%
@@ -1236,7 +1244,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // (onAfterHit; a Substitute taking the hit still counts on the server).
     if (connected && est.maxDamage > 0) {
         if (moveId == "icespinner") {
-            st.terrain.clear();
+            st.terrain = data::Terrain::None;
             st.terrainTurns = 0;
         } else if (moveId == "ceaselessedge") {
             defSide.cond.spikes = std::min(defSide.cond.spikes + 1, 3);
@@ -1252,7 +1260,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         atkSide.cond.stickyWeb = false;
         attacker.leechSeed = false;
         if (moveId == "mortalspin" && !hadSub) {
-            inflictStatus(defender, "psn", *move, attacker, st, dice.rng, dex);
+            inflictStatus(defender, data::Status::Psn, *move, attacker, st, dice.rng, dex);
         }
     }
     // Self stat changes of damaging moves (Leaf Storm -2 SpA, Superpower
@@ -1363,7 +1371,7 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
     if (side.healingWishPending) {
         m.c.hpPercent = 100;
         m.hpUncertainty = 0;
-        m.c.status.clear();
+        m.c.status = data::Status::None;
         m.sleepTurns = 0;
         side.healingWishPending = false;
     }
@@ -1386,8 +1394,8 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
         if (hasType(types, data::Type::Poison)) {
             side.cond.toxicSpikes = 0;
         } else if (!hasType(types, data::Type::Steel) && m.c.heldItem() != "heavydutyboots" &&
-                   m.c.status.empty()) {
-            m.c.status = side.cond.toxicSpikes >= 2 ? "tox" : "psn";
+                   m.c.status == data::Status::None) {
+            m.c.status = side.cond.toxicSpikes >= 2 ? data::Status::Tox : data::Status::Psn;
         }
     }
     if (m.fainted()) return;  // hazards can finish the switch-in
@@ -1397,8 +1405,8 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
     // weather activates the ability first, the item only fires without it).
     if (m.c.heldItem() == "boosterenergy" &&
         (m.c.ability.empty() || m.c.ability == "protosynthesis" || m.c.ability == "quarkdrive") &&
-        !(m.c.ability == "protosynthesis" && st.weather == "SunnyDay") &&
-        !(m.c.ability == "quarkdrive" && st.terrain == "electricterrain")) {
+        !(m.c.ability == "protosynthesis" && st.weather == data::Weather::SunnyDay) &&
+        !(m.c.ability == "quarkdrive" && st.terrain == data::Terrain::Electric)) {
         m.c.boosterActivated = true;
         consumeItem(m);
     }
@@ -1431,21 +1439,21 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
     if (ab == "intimidate")
         intimidate(mirror, m);
     else if (ab == "drizzle")
-        setWeather(st, "RainDance", m.c.heldItem() == "damprock" ? 8 : 5);
+        setWeather(st, data::Weather::RainDance, m.c.heldItem() == "damprock" ? 8 : 5);
     else if (ab == "drought" || ab == "orichalcumpulse")
-        setWeather(st, "SunnyDay", m.c.heldItem() == "heatrock" ? 8 : 5);
+        setWeather(st, data::Weather::SunnyDay, m.c.heldItem() == "heatrock" ? 8 : 5);
     else if (ab == "sandstream")
-        setWeather(st, "Sandstorm");
+        setWeather(st, data::Weather::Sandstorm);
     else if (ab == "snowwarning")
-        setWeather(st, "Snow");
+        setWeather(st, data::Weather::Snow);
     else if (ab == "electricsurge" || ab == "hadronengine")
-        setTerrain(st, "electricterrain");
+        setTerrain(st, data::Terrain::Electric);
     else if (ab == "psychicsurge")
-        setTerrain(st, "psychicterrain");
+        setTerrain(st, data::Terrain::Psychic);
     else if (ab == "grassysurge")
-        setTerrain(st, "grassyterrain");
+        setTerrain(st, data::Terrain::Grassy);
     else if (ab == "mistysurge")
-        setTerrain(st, "mistyterrain");
+        setTerrain(st, data::Terrain::Misty);
     else if (ab == "download" && !mirror.fainted()) {
         // Raises SpA when the foe's Def >= SpD, else Atk (boosted stats).
         const int def = battle::calc::boostMultiplier(mirror.c.boosts.def) * mirror.c.stats.def;
@@ -1530,7 +1538,7 @@ void leaveField(SimMon& out) {
     if (out.fainted()) return;
     if (out.c.ability == "regenerator") out.c.hpPercent = std::min(100, out.c.hpPercent + 33);
     if (out.c.ability == "naturalcure") {
-        out.c.status.clear();
+        out.c.status = data::Status::None;
         out.sleepTurns = 0;
     }
 }
@@ -1601,10 +1609,11 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     const data::TypeList types = effectiveTypes(m.c);
     // Sand chips 1/16 off everything that is not Rock / Ground / Steel or
     // otherwise sand-proof.
-    if (st.weather == "Sandstorm" && !magicGuard && !hasType(types, data::Type::Rock) &&
-        !hasType(types, data::Type::Ground) && !hasType(types, data::Type::Steel) &&
-        m.c.ability != "overcoat" && m.c.ability != "sandrush" && m.c.ability != "sandforce" &&
-        m.c.ability != "sandveil" && m.c.heldItem() != "safetygoggles") {
+    if (st.weather == data::Weather::Sandstorm && !magicGuard &&
+        !hasType(types, data::Type::Rock) && !hasType(types, data::Type::Ground) &&
+        !hasType(types, data::Type::Steel) && m.c.ability != "overcoat" &&
+        m.c.ability != "sandrush" && m.c.ability != "sandforce" && m.c.ability != "sandveil" &&
+        m.c.heldItem() != "safetygoggles") {
         m.c.hpPercent = std::max(0, m.c.hpPercent - 6);
         if (m.fainted()) return;
     }
@@ -1613,7 +1622,7 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     // heal for Poison-types, 1/8 damage for anyone else), Ice Body / Rain
     // Dish / Dry Skin in their weather; Hydration cures in rain. All of them
     // go through healPercent: Heal Block blanks every one.
-    if (st.terrain == "grassyterrain" && isGrounded(m)) healPercent(m, 6);
+    if (st.terrain == data::Terrain::Grassy && isGrounded(m)) healPercent(m, 6);
     if (m.c.heldItem() == "leftovers") {
         healPercent(m, 6);
     } else if (m.c.heldItem() == "blacksludge") {
@@ -1624,22 +1633,23 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
             if (m.fainted()) return;
         }
     }
-    if ((m.c.ability == "icebody" && st.weather == "Snow") ||
-        ((m.c.ability == "raindish" || m.c.ability == "dryskin") && st.weather == "RainDance")) {
+    if ((m.c.ability == "icebody" && st.weather == data::Weather::Snow) ||
+        ((m.c.ability == "raindish" || m.c.ability == "dryskin") &&
+         st.weather == data::Weather::RainDance)) {
         healPercent(m, m.c.ability == "dryskin" ? 12 : 6);
     }
-    if (m.c.ability == "dryskin" && st.weather == "SunnyDay" && !magicGuard) {
+    if (m.c.ability == "dryskin" && st.weather == data::Weather::SunnyDay && !magicGuard) {
         m.c.hpPercent = std::max(0, m.c.hpPercent - 12);
         if (m.fainted()) return;
     }
-    if (m.c.ability == "hydration" && st.weather == "RainDance") {
-        m.c.status.clear();
+    if (m.c.ability == "hydration" && st.weather == data::Weather::RainDance) {
+        m.c.status = data::Status::None;
         m.sleepTurns = 0;
     }
     // Shed Skin: 1/3 per turn (sampled only; EV keeps the status).
-    if (m.c.ability == "shedskin" && rng && !m.c.status.empty() &&
+    if (m.c.ability == "shedskin" && rng && m.c.status != data::Status::None &&
         std::uniform_real_distribution<double>(0.0, 1.0)(*rng) < 1.0 / 3.0) {
-        m.c.status.clear();
+        m.c.status = data::Status::None;
         m.sleepTurns = 0;
     }
     if (m.leechSeed && !magicGuard) {
@@ -1655,16 +1665,16 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     // into 12.5%/turn RECOVERY — the audited sign error charged a tox'd
     // Poison Heal mon residual damage instead and the sim fed it kills all
     // game (a 6-0).
-    const bool poisonHeal =
-        m.c.ability == "poisonheal" && (m.c.status == "psn" || m.c.status == "tox");
+    const bool poisonHeal = m.c.ability == "poisonheal" &&
+                            (m.c.status == data::Status::Psn || m.c.status == data::Status::Tox);
     if (poisonHeal) {
         m.c.hpPercent = std::min(100, m.c.hpPercent + 12);
-        if (m.c.status == "tox") ++m.toxCounter;  // the ramp still ticks silently
-    } else if (m.c.status == "brn") {
+        if (m.c.status == data::Status::Tox) ++m.toxCounter;  // the ramp still ticks silently
+    } else if (m.c.status == data::Status::Brn) {
         if (!magicGuard) m.c.hpPercent = std::max(0, m.c.hpPercent - 6);
-    } else if (m.c.status == "psn") {
+    } else if (m.c.status == data::Status::Psn) {
         if (!magicGuard) m.c.hpPercent = std::max(0, m.c.hpPercent - 12);
-    } else if (m.c.status == "tox") {
+    } else if (m.c.status == data::Status::Tox) {
         // Real toxic ramp: 6.25% x turns served. Switching out resets the
         // counter, so the sim can discover switching as a cure.
         ++m.toxCounter;
@@ -1694,8 +1704,8 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
         }
     }
     // Yawn lands its sleep at the end of the turn after the click.
-    if (m.yawnTurns > 0 && --m.yawnTurns == 0 && m.c.status.empty()) {
-        m.c.status = "slp";
+    if (m.yawnTurns > 0 && --m.yawnTurns == 0 && m.c.status == data::Status::None) {
+        m.c.status = data::Status::Slp;
         m.sleepTurns = rollSleepTurns(rng);
     }
     if (m.encoreTurns > 0 && --m.encoreTurns == 0) m.encored = false;
@@ -1705,14 +1715,14 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     m.lastHitPercent = 0;  // Counter's window is the turn
     m.c.statsLoweredThisTurn = false;
     // A sleeping rampager drops its lock without the fatigue confusion.
-    if (m.lockedMoveTurns > 0 && m.c.status == "slp") {
+    if (m.lockedMoveTurns > 0 && m.c.status == data::Status::Slp) {
         m.lockedMoveTurns = 0;
         m.lockedMove.clear();
     }
     // Harvest: an eaten berry comes back - certain in sun, 50% otherwise
     // (sampled roll; EV takes the >= 0.5 gate and re-issues it).
     if (m.c.ability == "harvest" && m.c.itemGone && !m.consumedBerry.empty() &&
-        (st.weather == "SunnyDay" || !rng ||
+        (st.weather == data::Weather::SunnyDay || !rng ||
          std::uniform_real_distribution<double>(0.0, 1.0)(*rng) < 0.5)) {
         m.c.item = m.consumedBerry;
         m.c.itemGone = false;
@@ -1735,15 +1745,17 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     // status or is immune (Fire vs burn, Poison / Steel vs poison, Comatose,
     // Misty Terrain when grounded ...). A Lum Berry cures it on the spot.
     // Poison Heal + Toxic Orb then heals 1/8 from the NEXT residual on.
-    if ((m.c.heldItem() == "flameorb" || m.c.heldItem() == "toxicorb") && m.c.status.empty()) {
+    if ((m.c.heldItem() == "flameorb" || m.c.heldItem() == "toxicorb") &&
+        m.c.status == data::Status::None) {
         static const data::MoveData kNoMove;  // no move carries the status
-        const std::string st2 = m.c.heldItem() == "flameorb" ? "brn" : "tox";
+        const data::Status st2 =
+            m.c.heldItem() == "flameorb" ? data::Status::Brn : data::Status::Tox;
         if (!statusImmune(m, kNoMove, st2, dex, "", st.terrain, st.weather)) {
             if (m.c.heldItem() == "lumberry") {
                 consumeItem(m);
             } else {
                 m.c.status = st2;
-                if (st2 == "tox") m.toxCounter = 0;
+                if (st2 == data::Status::Tox) m.toxCounter = 0;
             }
         }
     }
@@ -1757,8 +1769,10 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
 
 // Field timers: weather / terrain / Trick Room (0 = unknown: no expiry).
 void tickField(SimState& st) {
-    if (!st.weather.empty() && st.weatherTurns > 0 && --st.weatherTurns == 0) st.weather.clear();
-    if (!st.terrain.empty() && st.terrainTurns > 0 && --st.terrainTurns == 0) st.terrain.clear();
+    if (st.weather != data::Weather::None && st.weatherTurns > 0 && --st.weatherTurns == 0)
+        st.weather = data::Weather::None;
+    if (st.terrain != data::Terrain::None && st.terrainTurns > 0 && --st.terrainTurns == 0)
+        st.terrain = data::Terrain::None;
     if (st.trickRoomTurns > 0) --st.trickRoomTurns;
 }
 
@@ -1885,9 +1899,9 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
             continue;
         }
         bool sleepTalkForced = false;
-        if (mon.c.status == "slp" && mon.sleepTurns > 0) {
-            if (--mon.sleepTurns == 0) mon.c.status.clear();
-            if (mon.c.status == "slp" && turn.action->moveId == "sleeptalk") {
+        if (mon.c.status == data::Status::Slp && mon.sleepTurns > 0) {
+            if (--mon.sleepTurns == 0) mon.c.status = data::Status::None;
+            if (mon.c.status == data::Status::Slp && turn.action->moveId == "sleeptalk") {
                 sleepTalkForced = true;
             } else {
                 mon.lastMove.clear();

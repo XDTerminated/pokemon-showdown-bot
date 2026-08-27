@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
 
     // --- TV3: Greninja Surf vs Blissey in rain: STAB + weather. Min 96, max 114. ---
     DamageContext rain;
-    rain.weather = "RainDance";
+    rain.weather = data::Weather::RainDance;
     auto tv3 = battle::calc::estimateDamage(greninja, blissey, *surf, dex, rain);
     CHECK(tv3.minDamage == 96);
     CHECK(tv3.maxDamage == 114);
@@ -113,9 +113,9 @@ int main(int argc, char** argv) {
         CHECK(facade != nullptr && bodyslam != nullptr);
         Combatant healthy = makeMon(dex, "Garchomp", 80);
         Combatant burned = makeMon(dex, "Garchomp", 80);
-        burned.status = "brn";
+        burned.status = data::Status::Brn;
         Combatant para = makeMon(dex, "Garchomp", 80);
-        para.status = "par";
+        para.status = data::Status::Par;
         Combatant target = makeMon(dex, "Blissey", 80);
 
         const auto fh = battle::calc::estimateDamage(healthy, target, *facade, dex);
@@ -195,7 +195,7 @@ int main(int argc, char** argv) {
     // --- Modifier behaviors ---
     // Burn halves physical damage.
     Combatant burnedChomp = garchomp;
-    burnedChomp.status = "brn";
+    burnedChomp.status = data::Status::Brn;
     auto burned = battle::calc::estimateDamage(burnedChomp, toxapex, *earthquake, dex);
     CHECK(burned.maxDamage == 91);  // floor(182/2)
 
@@ -271,7 +271,7 @@ int main(int argc, char** argv) {
 
     // Guts negates the burn damage drop.
     Combatant gutsChomp = garchomp;
-    gutsChomp.status = "brn";
+    gutsChomp.status = data::Status::Brn;
     gutsChomp.ability = "guts";
     auto guts = battle::calc::estimateDamage(gutsChomp, toxapex, *earthquake, dex);
     CHECK(guts.maxDamage > tv2.maxDamage);  // 1.5x Atk, no burn halving
@@ -282,7 +282,7 @@ int main(int argc, char** argv) {
     const auto* gigadrain = dex.move("Giga Drain");
     CHECK(gigadrain && gigadrain->drainFraction == 0.5);
     const auto* scald = dex.move("Scald");
-    CHECK(scald && scald->secondaryChance == 0.3 && scald->secondaryStatus == "brn");
+    CHECK(scald && scald->secondaryChance == 0.3 && scald->secondaryStatus == data::Status::Brn);
     const auto* bulletseed = dex.move("Bullet Seed");
     CHECK(bulletseed && bulletseed->expectedHits > 3.0 && bulletseed->expectedHits < 3.3);
 
@@ -345,7 +345,7 @@ int main(int argc, char** argv) {
     Combatant flashfire = heatran;
     flashfire.ability = "flashfire";
     DamageContext sun;
-    sun.weather = "SunnyDay";
+    sun.weather = data::Weather::SunnyDay;
     CHECK(battle::calc::estimateDamage(blissey, flashfire, *weatherball, dex, sun).maxDamage == 0);
     CHECK(battle::calc::estimateDamage(blissey, garchomp, *weatherball, dex).maxDamage > 0);
 
@@ -358,7 +358,7 @@ int main(int argc, char** argv) {
     // Fixed damage ignores boosts, burn, and STAB entirely.
     Combatant boostedBliss = blissey;
     boostedBliss.boosts.atk = 6;
-    boostedBliss.status = "brn";
+    boostedBliss.status = data::Status::Brn;
     CHECK(battle::calc::estimateDamage(boostedBliss, garchomp, *seismictoss, dex).maxDamage == 80);
     // ...but NOT type immunity: Seismic Toss still does 0 into Ghost.
     Combatant mismagius = makeMon(dex, "Mismagius", 80);
@@ -570,7 +570,7 @@ int main(int argc, char** argv) {
     {
         const auto* surfMove = dex.move("Surf");
         DamageContext sand;
-        sand.weather = "Sandstorm";
+        sand.weather = data::Weather::Sandstorm;
         const DamageContext calm;
         Combatant teraRock = makeMon(dex, "Blissey", 80);
         teraRock.teraType = data::Type::Rock;
@@ -596,7 +596,7 @@ int main(int argc, char** argv) {
     // it; weather-dependent accuracy (Thunder in rainCtx) is suppressed too. ---
     {
         DamageContext rainCtx;
-        rainCtx.weather = "RainDance";
+        rainCtx.weather = data::Weather::RainDance;
         const auto rainBoosted =
             battle::calc::estimateDamage(greninja, blissey, *surf, dex, rainCtx);
         const auto calm = battle::calc::estimateDamage(greninja, blissey, *surf, dex);
@@ -614,10 +614,10 @@ int main(int argc, char** argv) {
         const data::MoveData* thunder = dex.move("thunder");
         const data::MoveData* blizzard = dex.move("blizzard");
         CHECK(thunder && blizzard);
-        CHECK(battle::calc::moveAccuracy(*thunder, "") == 0.7);
-        CHECK(battle::calc::moveAccuracy(*thunder, "RainDance") == 1.0);
-        CHECK(battle::calc::moveAccuracy(*thunder, "SunnyDay") == 0.5);
-        CHECK(battle::calc::moveAccuracy(*blizzard, "Snow") == 1.0);
+        CHECK(battle::calc::moveAccuracy(*thunder, data::Weather::None) == 0.7);
+        CHECK(battle::calc::moveAccuracy(*thunder, data::Weather::RainDance) == 1.0);
+        CHECK(battle::calc::moveAccuracy(*thunder, data::Weather::SunnyDay) == 0.5);
+        CHECK(battle::calc::moveAccuracy(*blizzard, data::Weather::Snow) == 1.0);
         CHECK(battle::calc::weatherNegated(airLockAtk, blissey));
         CHECK(!battle::calc::weatherNegated(greninja, blissey));
     }
@@ -662,9 +662,9 @@ int main(int argc, char** argv) {
     // --- Speed ---
     Combatant fast = garchomp;  // 209 speed
     CHECK(battle::calc::effectiveSpeed(fast, false) == 209);
-    fast.status = "par";
+    fast.status = data::Status::Par;
     CHECK(battle::calc::effectiveSpeed(fast, false) == 104);  // floor(209/2)
-    fast.status = "";
+    fast.status = data::Status::None;
     fast.boosts.spe = -1;
     CHECK(battle::calc::effectiveSpeed(fast, false) == 139);  // floor(209*2/3)
     fast.boosts.spe = 0;
@@ -756,7 +756,7 @@ int main(int argc, char** argv) {
         const auto* wball = dex.move("Weather Ball");
         CHECK(wball && wball->basePower == 50);
         DamageContext sunCtx;
-        sunCtx.weather = "SunnyDay";
+        sunCtx.weather = data::Weather::SunnyDay;
         data::MoveData fire100 = *wball;
         fire100.name = "Weather Ball Ref";
         fire100.type = data::Type::Fire;
@@ -905,7 +905,7 @@ int main(int argc, char** argv) {
         // HP; Hydro Steam is boosted, not halved, by sun.
         const auto* hex = dex.move("Hex");
         Combatant parPex = toxapex;
-        parPex.status = "par";
+        parPex.status = data::Status::Par;
         CHECK(dmg(greninja, parPex, *hex) > 1.8 * dmg(greninja, toxapex, *hex));
         const auto* eruption = dex.move("Eruption");
         Combatant halfTran = heatran;
@@ -972,8 +972,9 @@ int main(int argc, char** argv) {
         sunTusk.ability = "protosynthesis";
         CHECK(dmg(sunTusk, blissey, *earthquake, sunCtx) > dmg(sunTusk, blissey, *earthquake));
         DamageContext electric;
-        electric.terrain = "electricterrain";
-        CHECK(battle::calc::effectiveSpeed(bundle, false, "", "electricterrain") >
+        electric.terrain = data::Terrain::Electric;
+        CHECK(battle::calc::effectiveSpeed(bundle, false, data::Weather::None,
+                                           data::Terrain::Electric) >
               battle::calc::effectiveSpeed(bundle, false));
 
         // Fluffy halves contact, doubles Fire; Wind Rider blanks wind moves.
@@ -992,13 +993,15 @@ int main(int argc, char** argv) {
         // Attacker accuracy modifiers.
         Combatant hustler = garchomp;
         hustler.ability = "hustle";
-        CHECK(battle::calc::moveAccuracy(*closecombat, "", hustler) == 0.8);
-        CHECK(battle::calc::moveAccuracy(*surf, "", hustler) == 1.0);  // special: unaffected
+        CHECK(battle::calc::moveAccuracy(*closecombat, data::Weather::None, hustler) == 0.8);
+        CHECK(battle::calc::moveAccuracy(*surf, data::Weather::None, hustler) ==
+              1.0);  // special: unaffected
         Combatant eyes = garchomp;
         eyes.ability = "compoundeyes";
         const auto* thunder = dex.move("Thunder");
-        CHECK(std::abs(battle::calc::moveAccuracy(*thunder, "", eyes) - 0.91) < 1e-9);
-        CHECK(battle::calc::moveAccuracy(*thunder, "RainDance", eyes) == 1.0);
+        CHECK(std::abs(battle::calc::moveAccuracy(*thunder, data::Weather::None, eyes) - 0.91) <
+              1e-9);
+        CHECK(battle::calc::moveAccuracy(*thunder, data::Weather::RainDance, eyes) == 1.0);
         CHECK(dmg(hustler, blissey, *earthquake) > dmg(garchomp, blissey, *earthquake));
 
         // Chained final modifiers round ONCE: Reflect + Life Orb on the 182
@@ -1037,7 +1040,7 @@ int main(int argc, char** argv) {
         CHECK(range(mon("Corviknight", "pressure"), chomp, *bodypress, 51, 60));
         CHECK(range(mon("Corviknight", "pressure", "choiceband"), chomp, *bodypress, 76, 90));
         Combatant gutsCorv = mon("Corviknight", "guts");
-        gutsCorv.status = "brn";
+        gutsCorv.status = data::Status::Brn;
         CHECK(range(gutsCorv, chomp, *bodypress, 76, 90));  // Guts, and no burn halving
         CHECK(range(mon("Corviknight", "hugepower"), chomp, *bodypress, 101, 119));
         // No Def-side modifier touches it: Fur Coat, Eviolite, Sword of Ruin,
@@ -1058,7 +1061,7 @@ int main(int argc, char** argv) {
         CHECK(range(mon("Corviknight", "pressure"), mon("Wo-Chien", "tabletsofruin"), *bodypress,
                     74, 88));
         DamageContext snowCtx;
-        snowCtx.weather = "Snow";
+        snowCtx.weather = data::Weather::Snow;
         CHECK(range(mon("Avalugg", "sturdy"), chomp, *bodypress, 80, 95, snowCtx));
         CHECK(range(mon("Avalugg", "sturdy"), chomp, *bodypress, 80, 95));
         // Def stages count, Atk stages do not.
@@ -1079,11 +1082,11 @@ int main(int argc, char** argv) {
         CHECK(range(buzz, mon("Azumarill", "hugepower"), *foulplay, 30, 36));
         CHECK(range(mon("Mandibuzz", "hugepower"), chomp, *foulplay, 211, 250));
         Combatant burnedConk = mon("Conkeldurr", "guts");
-        burnedConk.status = "brn";
+        burnedConk.status = data::Status::Brn;
         CHECK(range(buzz, burnedConk, *foulplay, 57, 67));
         CHECK(range(buzz, mon("Conkeldurr", "ironfist"), *foulplay, 57, 67));
         Combatant burnedBuzz = buzz;
-        burnedBuzz.status = "brn";  // the USER's burn halves it
+        burnedBuzz.status = data::Status::Brn;  // the USER's burn halves it
         CHECK(range(burnedBuzz, chomp, *foulplay, 53, 63));
         Combatant boostedClod = mon("Clodsire", "waterabsorb");
         boostedClod.boosts.atk = 2;
@@ -1241,7 +1244,7 @@ int main(int argc, char** argv) {
         Combatant slowChomp = makeMon(dex, "Garchomp", 79);
         CHECK(slowChomp.stats.spe == 207);
         slowChomp.item = "choicescarf";
-        slowChomp.status = "par";
+        slowChomp.status = data::Status::Par;
         CHECK(battle::calc::effectiveSpeed(slowChomp, false) == 155);
 
         // Tera 60-BP floor: applied AFTER the BasePower chain (Technician's
@@ -1312,7 +1315,7 @@ int main(int argc, char** argv) {
         // Same again for a defender-side key field: a burnedHit attacker's
         // physical hit halves — status must not collide with the clean entry.
         atk.boosts.atk = 0;
-        atk.status = "brn";
+        atk.status = data::Status::Brn;
         const auto burnedHit = battle::calc::estimateDamage(atk, def, *earthquake, dex);
         CHECK(burnedHit.maxDamage < first.maxDamage);
     }

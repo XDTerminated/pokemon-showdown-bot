@@ -35,10 +35,10 @@ struct Combatant {
     data::TypeList types;                    // original typing
     data::Type teraType = data::Type::None;  // set once terastallized
     Boosts boosts;
-    std::string status;   // "brn" halves physical attack damage
-    int hpPercent = 100;  // current HP as % of max
-    std::string ability;  // ability id, "" if unknown
-    std::string item;     // item id, "" if none/unknown
+    data::Status status = data::Status::None;  // Brn halves physical attack damage
+    int hpPercent = 100;                       // current HP as % of max
+    std::string ability;                       // ability id, "" if unknown
+    std::string item;                          // item id, "" if none/unknown
     // An empty `item` is AMBIGUOUS on the opponent's side: it means "none OR
     // not yet pinned down", and in randbats every set carries one. This says
     // we positively KNOW the mon is holding nothing — its item was consumed or
@@ -88,8 +88,8 @@ struct Combatant {
 };
 
 struct DamageContext {
-    std::string weather;                           // "RainDance", "SunnyDay", "Sandstorm", "Snow"
-    std::string terrain;                           // "psychicterrain", "electricterrain", ...
+    data::Weather weather = data::Weather::None;
+    data::Terrain terrain = data::Terrain::None;
     const SideConditions* defenderSide = nullptr;  // screens on the defender's side
     bool defenderSwitchedIn = false;               // Stakeout doubles into switch-ins
     // The attacker's move is the last action of the turn (the defender has
@@ -158,19 +158,19 @@ bool itemUnremovable(const Combatant& mon);
 // Accuracy fraction after weather: Thunder/Hurricane can't miss in rain and
 // drop to 50% in sun; Blizzard can't miss in snow. Pass the effective
 // weather ("" when an Air Lock / Cloud Nine active is suppressing it).
-double moveAccuracy(const data::MoveData& move, const std::string& weather);
+double moveAccuracy(const data::MoveData& move, data::Weather weather);
 // ... plus the attacker's own modifiers: No Guard, Compound Eyes 1.3x,
 // Victory Star 1.1x, Hustle 0.8x on physical moves, Wide Lens 1.1x.
-double moveAccuracy(const data::MoveData& move, const std::string& weather,
-                    const Combatant& attacker);
+double moveAccuracy(const data::MoveData& move, data::Weather weather, const Combatant& attacker);
 
 // Effective speed after boosts, item (Choice Scarf), weather abilities
 // (Swift Swim etc.), Protosynthesis / Quark Drive when Speed is their pick
 // (sun / Electric Terrain / Booster Energy), Unburden (item gone), tailwind,
 // and paralysis — the server's order: one rounded modifier chain, THEN the
 // paralysis halving (conditions.ts par: finalModify then floor(spe/2)).
-double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& weather = "",
-                      const std::string& terrain = "");
+double effectiveSpeed(const Combatant& mon, bool tailwind,
+                      data::Weather weather = data::Weather::None,
+                      data::Terrain terrain = data::Terrain::None);
 
 // Defender ability/item grants full immunity to this move: type absorbers
 // (Levitate/Earth Eater/Volt Absorb...), Bulletproof (ballistic flag),

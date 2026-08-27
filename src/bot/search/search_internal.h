@@ -68,33 +68,38 @@ inline int spikesDamage(int layers) {
 // Immunity / Pastel Veil, Leaf Guard in sun, Shields Down at full HP) and
 // terrain (Misty blocks every status, Electric blocks sleep, on grounded
 // targets) all count.
-inline bool statusImmune(const SimMon& target, const data::MoveData& move, const std::string& st,
+inline bool statusImmune(const SimMon& target, const data::MoveData& move, data::Status st,
                          const data::Dex& dex, const std::string& userAbility = "",
-                         const std::string& terrain = "", const std::string& weather = "") {
+                         data::Terrain terrain = data::Terrain::None,
+                         data::Weather weather = data::Weather::None) {
     const data::TypeList types = effectiveTypes(target.c);
     if (move.respectsTypeImmunity && dex.effectiveness(move.type, types) == 0.0) {
         return true;
     }
-    if ((st == "psn" || st == "tox") && userAbility != "corrosion" &&
+    if ((st == data::Status::Psn || st == data::Status::Tox) && userAbility != "corrosion" &&
         (hasType(types, data::Type::Poison) || hasType(types, data::Type::Steel))) {
         return true;
     }
-    if (st == "brn" && hasType(types, data::Type::Fire)) return true;
-    if (st == "par" && hasType(types, data::Type::Electric)) return true;
-    if (st == "frz" && hasType(types, data::Type::Ice)) return true;
+    if (st == data::Status::Brn && hasType(types, data::Type::Fire)) return true;
+    if (st == data::Status::Par && hasType(types, data::Type::Electric)) return true;
+    if (st == data::Status::Frz && hasType(types, data::Type::Ice)) return true;
     const std::string& a = target.c.ability;
     if (a == "purifyingsalt" || a == "comatose") return true;
-    if (a == "leafguard" && weather == "SunnyDay") return true;
+    if (a == "leafguard" && weather == data::Weather::SunnyDay) return true;
     if (a == "shieldsdown" && target.c.hpPercent > 50) return true;
-    if (st == "brn" && (a == "thermalexchange" || a == "waterveil" || a == "waterbubble")) {
+    if (st == data::Status::Brn &&
+        (a == "thermalexchange" || a == "waterveil" || a == "waterbubble")) {
         return true;
     }
-    if (st == "par" && a == "limber") return true;
-    if (st == "slp" && (a == "insomnia" || a == "vitalspirit" || a == "sweetveil")) return true;
-    if ((st == "psn" || st == "tox") && (a == "immunity" || a == "pastelveil")) return true;
-    if (!terrain.empty() && isGrounded(target)) {
-        if (terrain == "mistyterrain") return true;
-        if (terrain == "electricterrain" && st == "slp") return true;
+    if (st == data::Status::Par && a == "limber") return true;
+    if (st == data::Status::Slp && (a == "insomnia" || a == "vitalspirit" || a == "sweetveil"))
+        return true;
+    if ((st == data::Status::Psn || st == data::Status::Tox) &&
+        (a == "immunity" || a == "pastelveil"))
+        return true;
+    if (terrain != data::Terrain::None && isGrounded(target)) {
+        if (terrain == data::Terrain::Misty) return true;
+        if (terrain == data::Terrain::Electric && st == data::Status::Slp) return true;
     }
     return false;
 }
@@ -105,7 +110,7 @@ inline bool statusImmune(const SimMon& target, const data::MoveData& move, const
 // turn ordering and the 1v1 solver's race checks so both agree on who moves
 // first — the solver's chance-free speed-race exemption depends on it.
 inline double movePriorityOf(const SimMon& user, const data::MoveData& m, const std::string& moveId,
-                             const std::string& terrain) {
+                             data::Terrain terrain) {
     double p = m.priority;
     if (user.c.ability == "prankster" && m.category == data::MoveCategory::Status) {
         p += 1;
@@ -115,13 +120,13 @@ inline double movePriorityOf(const SimMon& user, const data::MoveData& m, const 
     } else if (user.c.ability == "triage" && m.heals) {
         p += 3;
     }
-    if (moveId == "grassyglide" && terrain == "grassyterrain") p += 1;
+    if (moveId == "grassyglide" && terrain == data::Terrain::Grassy) p += 1;
     return p;
 }
 
 // Priority of a whole action: switches resolve before every move (100).
 inline double actionPriority(const SimSide& side, const Action& a, const data::Dex& dex,
-                             const std::string& terrain) {
+                             data::Terrain terrain) {
     if (a.kind == Action::Switch) return 100;
     const data::MoveData* m = dex.move(a.moveId);
     if (!m) return 0;
@@ -241,7 +246,7 @@ inline bool moveFailsBeforeAct(const SimSide& atkSide, const SimMon& attacker,
         return true;
     }
     if (moveId == "wish" && atkSide.wishPending > 0) return true;
-    if (moveId == "sleeptalk" && attacker.c.status != "slp") return true;
+    if (moveId == "sleeptalk" && attacker.c.status != data::Status::Slp) return true;
     return false;
 }
 
@@ -283,7 +288,7 @@ inline bool statusMoveFails(const SimState& s, bool ours, const std::string& mov
     if (moveId == "clangoroussoul" && user.c.hpPercent <= 33) return true;
     if (moveId == "rest") {
         if (user.c.hpPercent >= 100) return true;
-        if (statusImmune(user, move, "slp", dex, "", s.terrain, s.weather)) return true;
+        if (statusImmune(user, move, data::Status::Slp, dex, "", s.terrain, s.weather)) return true;
     }
     return false;
 }
@@ -306,9 +311,9 @@ inline bool themDefeated(const SimState& s) {
 // freeze 0.20, paralysis 0.75; 1.0 otherwise. The ONE table applyMove, the
 // Protect gate in runTurn and the stochastic solver's click branches read.
 inline double actChanceOf(const SimMon& m) {
-    if (m.c.status == "slp") return m.c.ability == "earlybird" ? 0.65 : 0.45;
-    if (m.c.status == "frz") return 0.20;
-    if (m.c.status == "par") return 0.75;
+    if (m.c.status == data::Status::Slp) return m.c.ability == "earlybird" ? 0.65 : 0.45;
+    if (m.c.status == data::Status::Frz) return 0.20;
+    if (m.c.status == data::Status::Par) return 0.75;
     return 1.0;
 }
 
@@ -329,11 +334,11 @@ inline int fallenCount(const SimSide& side) {
 // tick (Magic Guard / Poison Heal / integer truncation live there).
 inline double residualChipPct(const SimMon& m) {
     double chip = 0;
-    if (m.c.status == "tox") {
+    if (m.c.status == data::Status::Tox) {
         chip += 6.25 * (m.toxCounter + 1);
-    } else if (m.c.status == "psn") {
+    } else if (m.c.status == data::Status::Psn) {
         chip += 12;
-    } else if (m.c.status == "brn") {
+    } else if (m.c.status == data::Status::Brn) {
         chip += 6;
     }
     if (m.leechSeed) chip += 12;

@@ -30,10 +30,12 @@ using search::hasType;
 // Sticky Web to a bench arrival before asking.
 inline bool outspeedsAtRoot(const Combatant& ours, const Combatant& theirs,
                             const battle::BattleState& state) {
-    return battle::calc::effectiveSpeed(ours, state.ourConditions().tailwind, state.weather(),
-                                        state.terrain()) >
+    return battle::calc::effectiveSpeed(ours, state.ourConditions().tailwind,
+                                        data::weatherFromName(state.weather()),
+                                        data::terrainFromName(state.terrain())) >
            battle::calc::effectiveSpeed(theirs, state.opponentConditions().tailwind,
-                                        state.weather(), state.terrain());
+                                        data::weatherFromName(state.weather()),
+                                        data::terrainFromName(state.terrain()));
 }
 
 inline int countRemaining(const std::vector<battle::TeamSlot>& team) {

@@ -132,7 +132,7 @@ SimMon toSimMon(const battle::ObservedPokemon& p, const battle::Boosts* boosts,
     }
     m.c.teraType = data::typeFromName(p.teraType);
     if (boosts) m.c.boosts = *boosts;
-    m.c.status = p.status;
+    m.c.status = data::statusFromName(p.status);
     m.c.hpPercent = p.fainted ? 0 : p.hpPercent();
     m.c.ability = !p.ability.empty() ? p.ability : oracleAbility;
     m.c.item = !p.item.empty() ? p.item : (p.lastItem.empty() ? oracleItem : "");
@@ -454,7 +454,7 @@ private:
                 }
                 SimMon sm = toSimMon(mon, nullptr, dex_, oi, oa, 0);
                 sm.c.hpPercent = 100;  // never seen before this turn: fresh
-                sm.c.status.clear();
+                sm.c.status = data::Status::None;
                 sm.substitute = sm.leechSeed = sm.confused = sm.encored = false;
                 sm.lastMove.clear();
                 sm.c.teraType = data::Type::None;
@@ -488,8 +488,8 @@ private:
                     s.mons[act].moves.empty() ? "splash" : s.mons[act].moves[0];
             }
         }
-        pre.weather = pre_.view[0].weather();
-        pre.terrain = pre_.view[0].terrain();
+        pre.weather = data::weatherFromName(pre_.view[0].weather());
+        pre.terrain = data::terrainFromName(pre_.view[0].terrain());
         pre.trickRoomTurns = pre_.view[0].trickRoom() ? 5 : 0;
         // Tera: the pending type is the one the log shows it terastallizing into.
         for (int side = 0; side < 2; ++side) {
@@ -565,8 +565,9 @@ private:
                     check("hp", std::abs(d) <= 1,
                           (d > 0 ? "sim over-damaged " : "sim under-damaged ") + who + " by " +
                               std::to_string(std::abs(d)) + "pp | " + causeMoves);
-                    check("status", real.status == sim.c.status,
-                          "log '" + real.status + "' sim '" + sim.c.status + "' on " + who + " | " +
+                    check("status", real.status == data::statusName(sim.c.status),
+                          "log '" + real.status + "' sim '" +
+                              std::string(data::statusName(sim.c.status)) + "' on " + who + " | " +
                               causeMoves);
                     // Boosts / volatiles only while the mon is still the active one.
                     if (real.active && s.active == a) {
@@ -595,10 +596,12 @@ private:
             }
         }
         const battle::BattleState& v0 = live_.view[0];
-        check("weather", v0.weather() == post.weather,
-              "log '" + v0.weather() + "' sim '" + post.weather + "' | " + causeMoves);
-        check("terrain", v0.terrain() == post.terrain,
-              "log '" + v0.terrain() + "' sim '" + post.terrain + "' | " + causeMoves);
+        check("weather", v0.weather() == data::weatherName(post.weather),
+              "log '" + v0.weather() + "' sim '" + std::string(data::weatherName(post.weather)) +
+                  "' | " + causeMoves);
+        check("terrain", v0.terrain() == data::terrainName(post.terrain),
+              "log '" + v0.terrain() + "' sim '" + std::string(data::terrainName(post.terrain)) +
+                  "' | " + causeMoves);
         for (int side = 0; side < 2; ++side) {
             const battle::SideConditions& rc = viewOf(live_, side).opponentConditions();
             const battle::SideConditions& sc = (side == 0 ? post.us : post.them).cond;

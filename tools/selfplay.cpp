@@ -151,7 +151,7 @@ bool announcedOnEntry(const std::string& ability) {
 std::string condition(const search::SimMon& m) {
     if (m.fainted()) return "0 fnt";
     std::string c = std::to_string(std::max(1, m.c.hpPercent)) + "/100";
-    if (!m.c.status.empty()) c += " " + m.c.status;
+    if (m.c.status != data::Status::None) c += " " + std::string(data::statusName(m.c.status));
     return c;
 }
 
@@ -429,10 +429,11 @@ private:
             }
         }
         if (a.c.status != b.c.status) {
-            if (b.c.status.empty())
-                out += "|-curestatus|" + id + "|" + a.c.status + "\n";
+            if (b.c.status == data::Status::None)
+                out +=
+                    "|-curestatus|" + id + "|" + std::string(data::statusName(a.c.status)) + "\n";
             else
-                out += "|-status|" + id + "|" + b.c.status + "\n";
+                out += "|-status|" + id + "|" + std::string(data::statusName(b.c.status)) + "\n";
         }
         if (onField) {
             out += boostLines(side, idx, arrived ? battle::Boosts{} : a.c.boosts, b.c.boosts);
@@ -479,11 +480,18 @@ private:
             layers(x.toxicSpikes, y.toxicSpikes, "Toxic Spikes");
         }
         if (a.weather != b.weather) {
-            out += "|-weather|" + (b.weather.empty() ? std::string("none") : b.weather) + "\n";
+            out += "|-weather|" +
+                   (b.weather == data::Weather::None ? std::string("none")
+                                                     : std::string(data::weatherName(b.weather))) +
+                   "\n";
         }
         if (a.terrain != b.terrain) {
-            if (!a.terrain.empty()) out += "|-fieldend|move: " + a.terrain + "\n";
-            if (!b.terrain.empty()) out += "|-fieldstart|move: " + b.terrain + "\n";
+            if (a.terrain != data::Terrain::None) {
+                out += "|-fieldend|move: " + std::string(data::terrainName(a.terrain)) + "\n";
+            }
+            if (b.terrain != data::Terrain::None) {
+                out += "|-fieldstart|move: " + std::string(data::terrainName(b.terrain)) + "\n";
+            }
         }
         if ((a.trickRoomTurns > 0) != (b.trickRoomTurns > 0)) {
             out += std::string(b.trickRoomTurns > 0 ? "|-fieldstart|" : "|-fieldend|") +
@@ -524,7 +532,9 @@ private:
                 const int cur =
                     std::max(1, static_cast<int>(std::lround(maxHp * m.c.hpPercent / 100.0)));
                 slot.condition = std::to_string(cur) + "/" + std::to_string(maxHp);
-                if (!m.c.status.empty()) slot.condition += " " + m.c.status;
+                if (m.c.status != data::Status::None) {
+                    slot.condition += " " + std::string(data::statusName(m.c.status));
+                }
             }
             slot.active = i == s.active;
             slot.moves = m.moves;

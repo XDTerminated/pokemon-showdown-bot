@@ -19,8 +19,8 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
     const Combatant defender = ourCombatant(target, state, target.active);
 
     DamageContext ctx;
-    ctx.weather = state.weather();
-    ctx.terrain = state.terrain();
+    ctx.weather = data::weatherFromName(state.weather());
+    ctx.terrain = data::terrainFromName(state.terrain());
     const battle::SideConditions& ourSide = state.ourConditions();
     ctx.defenderSide = &ourSide;
     ctx.defenderSwitchedIn = targetSwitchingIn;              // Stakeout hits switch-ins for 2x
@@ -30,9 +30,11 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
     // included) — Analytic / Payback / Avalanche priced boosted.
     {
         const double atkSpe = battle::calc::effectiveSpeed(
-            baseAttacker, state.opponentConditions().tailwind, state.weather(), state.terrain());
+            baseAttacker, state.opponentConditions().tailwind,
+            data::weatherFromName(state.weather()), data::terrainFromName(state.terrain()));
         const double defSpe = battle::calc::effectiveSpeed(defender, ourSide.tailwind,
-                                                           state.weather(), state.terrain());
+                                                           data::weatherFromName(state.weather()),
+                                                           data::terrainFromName(state.terrain()));
         const bool weFaster = state.trickRoom() ? defSpe < atkSpe : defSpe > atkSpe;
         ctx.movesLast = targetSwitchingIn || !weFaster;
     }
@@ -110,8 +112,8 @@ DamageEstimate SmartAgent::ourDamage(const Combatant& attacker, const battle::Ob
     const Combatant baseDefender = opponentCombatant(opp, state, predicted);
 
     DamageContext ctx;
-    ctx.weather = state.weather();
-    ctx.terrain = state.terrain();
+    ctx.weather = data::weatherFromName(state.weather());
+    ctx.terrain = data::terrainFromName(state.terrain());
     const battle::SideConditions& oppSide = state.opponentConditions();
     ctx.defenderSide = &oppSide;
 
