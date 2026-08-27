@@ -2253,6 +2253,46 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- S15: the server's maybeTrapped hint is not a trap. It must not
+    // delete the switch rows or fire "forced: only move" (only a real
+    // trapped:true does); and it means nothing for a Ghost-type active,
+    // which Shadow Tag / Arena Trap / Magnet Pull cannot hold. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-s15\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Dugtrio, L86|100/100\n"
+            "|turn|1\n");
+        battle::Request req;
+        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird"}, 100, false));
+        req.maybeTrapped = true;
+
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, state);
+        CHECK(agent.lastDecision() != "forced: only move");     // the hint is not a lock
+        CHECK(bot::SmartAgent::maybeTrappedApplies(req, dex));  // Garchomp can be trapped
+
+        battle::Request hard = req;
+        hard.maybeTrapped = false;
+        hard.trapped = true;
+        agent.choose(hard, state);
+        CHECK(agent.lastDecision() == "forced: only move");  // a real trap still is
+
+        battle::Request ghost = req;
+        ghost.team[0] = makeSlot(dex, "Gengar", 80, {"earthquake"}, 100, true);
+        CHECK(!bot::SmartAgent::maybeTrappedApplies(ghost, dex));  // Ghosts are untrappable
+        battle::Request teraGhost = req;
+        teraGhost.team[0].terastallized = true;
+        teraGhost.team[0].teraType = "Ghost";
+        CHECK(!bot::SmartAgent::maybeTrappedApplies(teraGhost, dex));
+        battle::Request noHint = req;
+        noHint.maybeTrapped = false;
+        CHECK(!bot::SmartAgent::maybeTrappedApplies(noHint, dex));
+    }
+
     // --- S12: a Choice lock is a field condition. predictSet collapses to
     // lastMove only while the mon is ACTIVE; on the bench its set is the
     // whole pool again. ---

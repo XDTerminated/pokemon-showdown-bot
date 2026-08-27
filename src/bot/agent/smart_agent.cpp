@@ -1601,6 +1601,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             lastDecision_ = decisionTag +
                             " switch v=" + std::to_string(static_cast<int>(best.value)) +
                             " d=" + std::to_string(static_cast<int>(best.value - rootEval));
+            // The switch may be refused (server hint; S15): the log explains
+            // the "[Unavailable choice]" re-request that follows.
+            if (maybeTrappedApplies(req, dex_)) lastDecision_ += " maybe-trapped";
             if (best.action.switchTo < req.team.size()) {
                 const Threat swThreat = opponentThreat(*opp, req.team[best.action.switchTo], state,
                                                        /*targetSwitchingIn=*/true);

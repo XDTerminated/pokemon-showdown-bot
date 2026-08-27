@@ -73,6 +73,13 @@ struct Request {
                                // pivot/Eject Button/Emergency Exit needs its replacement
     bool teamPreview = false;
     bool trapped = false;  // can't switch (Arena Trap, Shadow Tag, trapping moves)
+    // The server's "a foe MAY be trapping you" hint (it hides the trapper's
+    // ability): sent to every non-Shadow-Tag foe of Gothitelle / Wobbuffet
+    // and every grounded foe of Dugtrio, Ghost-types included, who cannot be
+    // trapped. NOT folded into `trapped`: a switch is still legal to try; a
+    // refusal comes back as "[Unavailable choice]" with a re-sent request
+    // carrying trapped:true, which the manager already handles (S15).
+    bool maybeTrapped = false;
     // The type our active WOULD tera into if we click tera this turn (the
     // request's `canTerastallize`): non-empty means terastallizing is allowed
     // right now. It is NOT the type it has already tera'd to -- see

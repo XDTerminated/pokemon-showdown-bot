@@ -29,7 +29,11 @@ std::optional<Request> Request::parse(const std::string& json) {
 
         if (j.contains("active") && j["active"].is_array() && !j["active"].empty()) {
             const auto& active = j["active"][0];
-            req.trapped = active.value("trapped", false) || active.value("maybeTrapped", false);
+            // maybeTrapped is a hint, not a lock (S15): kept apart so the
+            // agent may still try the switch and "forced: only move" cannot
+            // fire from it.
+            req.trapped = active.value("trapped", false);
+            req.maybeTrapped = active.value("maybeTrapped", false);
             // canTerastallize is the tera type as a string when available
             if (active.contains("canTerastallize") && active["canTerastallize"].is_string()) {
                 req.teraType = active["canTerastallize"].get<std::string>();
