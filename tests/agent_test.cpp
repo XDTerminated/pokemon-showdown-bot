@@ -1464,7 +1464,7 @@ int main(int argc, char** argv) {
         CHECK(them.size() == 1);
         const std::vector<std::string> ice{"Ice"};
         CHECK(them[0].c.types == ice);                               // the live typing
-        CHECK(them[0].proteanUsed);                                  // the change is burned
+        CHECK(them[0].c.proteanUsed);                                // the change is burned
         CHECK(them[0].baseTypes == dex.species("Greninja")->types);  // ...and revertible
     }
 
@@ -2251,6 +2251,68 @@ int main(int argc, char** argv) {
             if (i == zw2.them.active) continue;
             CHECK(zw2.them.mons[i].c.species.rfind("Zoroark", 0) != 0);
         }
+    }
+
+    // --- step1/calc: known-itemless sets and our own Protean at the root. ---
+    {
+        // Jumpluff's roles carry an EMPTY item list: the generator gives it
+        // nothing, so predictSet says so and the root Combatant is priced as
+        // holding nothing (Acrobatics 110, no Knock Off bonus) — while an
+        // ordinary unpinned mon stays "unknown item".
+        battle::ObservedPokemon pluff;
+        pluff.species = "Jumpluff";
+        pluff.details = "Jumpluff, L87";
+        CHECK(battle::predictSet(pluff, dex).knownItemless);
+        battle::ObservedPokemon chomp;
+        chomp.species = "Garchomp";
+        chomp.details = "Garchomp, L80";
+        CHECK(!battle::predictSet(chomp, dex).knownItemless);
+        battle::ObservedPokemon nobody;
+        nobody.species = "Missingno";  // not in the data: nothing is known
+        CHECK(!battle::predictSet(nobody, dex).knownItemless);
+
+        const auto rootFoe = [&](const std::string& foeLine) {
+            const battle::BattleState state = makeState(
+                ">battle-gen9randombattle-pl\n"
+                "|player|p1|OurBot|169|\n"
+                "|switch|p1a: Us|Garchomp, L80|100/100\n" +
+                foeLine + "|turn|1\n");
+            battle::Request req;
+            req.moves.push_back({"earthquake", "Earthquake", 16, false});
+            req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
+            bot::SmartAgent agent(dex, 2);
+            agent.choose(req, state);
+            return agent.lastRootSim().them.mons.at(0).c;
+        };
+        CHECK(rootFoe("|switch|p2a: Foe|Jumpluff, L87|100/100\n").itemGone);
+        CHECK(!rootFoe("|switch|p2a: Foe|Garchomp, L80|100/100\n").itemGone);
+    }
+    {
+        // Our active's standing typechange reaches the root: the sim mon
+        // carries the live typing, the burned Protean flag (no fresh STAB on
+        // the next click) and the base typing to restore on switch-out.
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-pu\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Greninja, L80|100/100\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100\n"
+            "|turn|1\n"
+            "|move|p1a: Us|Ice Beam|p2a: Foe\n"
+            "|-start|p1a: Us|typechange|Ice|[from] ability: Protean\n"
+            "|-damage|p2a: Foe|40/100\n"
+            "|turn|2\n");
+        battle::Request req;
+        req.moves.push_back({"icebeam", "Ice Beam", 16, false});
+        req.moves.push_back({"darkpulse", "Dark Pulse", 24, false});
+        battle::TeamSlot gren = makeSlot(dex, "Greninja", 80, {"icebeam", "darkpulse"}, 100, true);
+        gren.ability = "protean";
+        req.team.push_back(gren);
+        bot::SmartAgent agent(dex, 2);
+        agent.choose(req, state);
+        const auto& us = agent.lastRootSim().us.mons.at(0);
+        CHECK(us.c.types == std::vector<std::string>{"Ice"});
+        CHECK(us.c.proteanUsed);
+        CHECK(us.baseTypes == dex.species("Greninja")->types);
     }
 
     return finishSuite("agent");

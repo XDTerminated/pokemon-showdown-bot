@@ -386,11 +386,11 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // later moves keep the first change's typing. Status moves change it too.
     // Tera locks the typing, so a terastallized user never fires it.
     if ((attacker.c.ability == "protean" || attacker.c.ability == "libero") &&
-        !attacker.proteanUsed && attacker.c.teraType.empty() && !move->type.empty() &&
+        !attacker.c.proteanUsed && attacker.c.teraType.empty() && !move->type.empty() &&
         moveId != "struggle") {
         attacker.baseTypes = attacker.c.types;  // applySwitch puts it back
         attacker.c.types = {move->type};
-        attacker.proteanUsed = true;
+        attacker.c.proteanUsed = true;  // the calc's STAB now reads the typing
     }
 
     // Contrary inverts every stat change applied to its owner: Leaf Storm /
@@ -654,6 +654,12 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     ctx.terrain = st.terrain;
     ctx.defenderSide = &defSide.cond;
     ctx.defenderSwitchedIn = o.defenderSwitchedIn;  // Stakeout doubling
+    // Analytic / Payback / Avalanche: this click is the turn's last action
+    // when the defender already moved, or already switched in (its action is
+    // spent; Payback / Avalanche additionally require a non-switch target,
+    // which the calc checks against defenderSwitchedIn).
+    ctx.movesLast = !o.movesFirst || o.defenderSwitchedIn;
+    ctx.attackerFallen = fallenCount(atkSide);  // Supreme Overlord
     const DamageEstimate est =
         battle::calc::estimateDamage(attacker.c, defender.c, *move, dex, ctx);
     // Weather-dependent accuracy (Thunder/Hurricane in rain, Blizzard in
@@ -724,8 +730,17 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     const int dmg = static_cast<int>(dealt + 1e-9);
     defender.c.hpPercent = std::max(0, defender.c.hpPercent - dmg);
     const bool connected = rng ? hit : (o.forcedDamagePercent >= 0 ? dealt > 0 : acc > 0);
-    // First real hit busts Mimikyu's Disguise: later sim turns deal full damage.
-    if (dmg > 0) defender.c.disguiseBusted = true;
+    // First real hit busts Mimikyu's Disguise: later sim turns deal full
+    // damage. Eiscue's Ice Face breaks on the first PHYSICAL hit that
+    // connects — which the calc prices at zero, so it cannot key on dmg —
+    // and special hits leave it intact.
+    if (defender.c.species.rfind("Eiscue", 0) == 0) {
+        if (connected && move->category == data::MoveCategory::Physical) {
+            defender.c.disguiseBusted = true;
+        }
+    } else if (dmg > 0) {
+        defender.c.disguiseBusted = true;
+    }
     // Items that react to being hit: a Focus Sash that just held at 1 HP is
     // gone, an Air Balloon pops, a Weakness Policy fires on a super-effective
     // hit, a Sitrus Berry restores 25% below half.
@@ -1033,7 +1048,7 @@ void leaveField(SimMon& out) {
         out.c.types = out.roostTypes;
         out.roostTypes.clear();
     }
-    out.proteanUsed = false;  // Protean/Libero re-arms for the next stay
+    out.c.proteanUsed = false;  // Protean/Libero re-arms for the next stay
     out.c.boosterActivated = false;
     // Stat stages don't follow a mon to the bench: without this reset the
     // bench sweep census read phantom +N stages off previously-active mons.

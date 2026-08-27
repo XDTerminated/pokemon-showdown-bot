@@ -141,10 +141,9 @@ struct SimMon {
     // Belly Drum / Fillet Away / Clangorous Soul fail on a repeat); cleared
     // when the mon switches out.
     std::vector<std::string> usedOnceMoves;
-    // Protean/Libero already fired this stay: the type change is ONCE per
-    // switch-in (gen 9), so later moves do NOT re-change the typing. Cleared
+    // Protean/Libero "already fired this stay" lives in c.proteanUsed (the
+    // calc reads it for STAB); the sim sets it on the retype and clears it
     // when the mon switches out.
-    bool proteanUsed = false;
     // Typing this mon had before Protean/Libero retyped it, captured by the
     // retype itself (so no construction site has to fill it in and no dex
     // lookup is needed). applySwitch restores it: the retype ENDS when its

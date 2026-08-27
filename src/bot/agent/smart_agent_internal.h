@@ -36,6 +36,19 @@ inline double slotHpPercent(const battle::TeamSlot& slot) {
     return slot.maxHp() > 0 ? slot.currentHp() * 100.0 / slot.maxHp() : 100.0;
 }
 
+// Fainted mons on each side at the root (DamageContext::attackerFallen —
+// Supreme Overlord's 1 + 0.1 per fallen teammate).
+inline int fallenCount(const std::vector<battle::TeamSlot>& team) {
+    return static_cast<int>(team.size()) - countRemaining(team);
+}
+inline int fallenCount(const std::vector<battle::ObservedPokemon>& team) {
+    int n = 0;
+    for (const auto& m : team) {
+        if (m.fainted) ++n;
+    }
+    return n;
+}
+
 // Sticky Web takes -1 Spe off a grounded, non-Boots switch-in. The sim
 // already models this; agent-side speed comparisons for BENCH mons (revenge
 // ranking, switch outspeed bonus) must price it too.

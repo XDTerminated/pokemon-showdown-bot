@@ -194,6 +194,7 @@ double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex
     ctx.weather = s.weather;
     ctx.terrain = s.terrain;
     ctx.defenderSide = &def.cond;  // screens count here like every other call site
+    ctx.attackerFallen = fallenCount(atk);
     double v =
         battle::calc::estimateDamage(atk.mons[atk.active].c, def.mons[def.active].c, *m, dex, ctx)
             .expected();
@@ -303,6 +304,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
             ctx.weather = s.weather;
             ctx.terrain = s.terrain;
             ctx.defenderSide = &atkSide.cond;  // incoming lands through OUR screens
+            ctx.attackerFallen = fallenCount(defSide);
             const battle::calc::DamageEstimate est =
                 battle::calc::estimateDamage(target.c, user.c, *tm, dex, ctx);
             incoming = std::max(incoming, est.maxPercent);

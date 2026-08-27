@@ -20,6 +20,10 @@ struct PredictedSet {
     std::vector<std::string> possibleItems;      // item ids
     std::vector<std::string> possibleAbilities;  // ability ids
     std::vector<std::string> possibleTeraTypes;
+    // Every compatible role carries an EMPTY item list: the generator gives
+    // this set nothing (Jumpluff) — a known-itemless mon, not an unknown item.
+    // False whenever the species is missing from the data or no role survived.
+    bool knownItemless = false;
 };
 
 // Filters the species' randbats roles down to those consistent with the

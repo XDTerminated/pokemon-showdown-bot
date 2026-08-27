@@ -75,7 +75,7 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(b.spd);
         k.num(b.spe);
         k.num((m.substitute << 4) | (m.leechSeed << 3) | (m.confused << 2) | (m.encored << 1) |
-              m.proteanUsed);
+              m.c.proteanUsed);
         k.num((m.mustRecharge << 3) | (m.saltCure << 2) | (m.flinched << 1) | m.c.boosterActivated);
         k.num(m.sleepTurns);
         k.num(m.protectCount);
@@ -190,11 +190,19 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
         return out;
     }
     if (m->category == data::MoveCategory::Status) return out;
+    // Turn-order-conditional power (Analytic, Payback, Avalanche) is priced
+    // by the sim with the real order; this gate judges the click alone and
+    // would read a different number. Not chance, but not provable here.
+    if (user.c.ability == "analytic" || a.moveId == "payback" || a.moveId == "avalanche") {
+        out.chanceFree = false;
+        return out;
+    }
     battle::calc::DamageContext ctx;
     ctx.weather = s.weather;
     ctx.terrain = s.terrain;
     ctx.defenderSide = &def.cond;
     ctx.defenderSwitchedIn = b.kind == Action::Switch;
+    ctx.attackerFallen = fallenCount(atk);
     const battle::calc::DamageEstimate est =
         battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx);
     // A Substitute absorbs before real HP, and applyMove carries the overflow
@@ -400,6 +408,10 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk, 
     ctx.terrain = mid.terrain;
     ctx.defenderSide = &def.cond;
     ctx.defenderSwitchedIn = b.kind == Action::Switch;
+    ctx.attackerFallen = fallenCount(atk);
+    // movesLast stays false: the branch's forced damage is priced before the
+    // order is known, so Analytic / Payback / Avalanche read their unboosted
+    // power here (conservative for the user).
     const battle::calc::DamageEstimate est =
         battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx);
     // The threshold a KO must clear: real HP plus a standing Substitute's 25%
