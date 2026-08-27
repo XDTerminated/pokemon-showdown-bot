@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <random>
 #include <string>
 
 #include "bot/search/endgame.h"
@@ -3766,6 +3767,65 @@ int main(int argc, char** argv) {
         CHECK(simulateTurn(band, {Action::Move, "earthquake", 0}, kNoopMove, dex)
                   .us.mons[0]
                   .choiceLock.empty());
+    }
+
+    // --- Three-mode pin (Step 4 Dice refactor): one position with every chance
+    // dimension live (sleep, paralysis, accuracy, secondary, Protect chain,
+    // confusion, multi-hit) run through EV, sampled (8 seeds) and forced mode;
+    // the full-identity position hashes are pinned so a refactor of
+    // applyMove's mode dispatch cannot move any of them. ---
+    {
+        SimState s;
+        s.us.mons.push_back(
+            makeMon(dex, "Garchomp", 80, {"earthquake", "focusblast", "protect", "swordsdance"}));
+        s.us.mons.push_back(makeMon(dex, "Toxapex", 80, {"scald", "recover", "toxic", "haze"}));
+        s.them.mons.push_back(
+            makeMon(dex, "Heatran", 80, {"lavaplume", "earthpower", "protect", "stealthrock"}));
+        s.them.mons.push_back(makeMon(dex, "Cloyster", 80, {"iciclespear", "shellsmash"}));
+        s.us.mons[0].c.status = "par";
+        s.them.mons[0].c.status = "slp";
+        s.them.mons[0].confused = true;
+        s.them.mons[0].confusedTurns = 2;
+        s.us.mons[0].protectCount = 1;
+        s.them.mons[0].lastMove = "protect";
+        s.weather = "Sandstorm";
+        s.us.cond.stealthRock = true;
+        const auto hashOf = [](const SimState& st) { return endgamePositionKey(st, 0, true); };
+        const Action eq = Action::move("earthquake");
+        const Action fb = Action::move("focusblast");
+        const Action pro = Action::move("protect");
+        const Action lava = Action::move("lavaplume");
+        const Action spear = Action::move("iciclespear");
+        // EV mode: deterministic.
+        unsigned long long ev = 0;
+        ev ^= hashOf(simulateTurn(s, eq, lava, dex));
+        ev ^= hashOf(simulateTurn(s, fb, pro, dex)) * 3u;
+        ev ^= hashOf(simulateTurn(s, pro, lava, dex)) * 5u;
+        ev ^= hashOf(simulateTurn(s, Action::switchIn(1), spear, dex)) * 7u;
+        // Sampled mode: eight seeds, each rolling accuracy / status / secondaries.
+        unsigned long long sampled = 0;
+        for (unsigned seed = 1; seed <= 8; ++seed) {
+            std::mt19937 rng(seed);
+            sampled ^= hashOf(simulateTurn(s, eq, lava, dex, &rng)) * seed;
+            sampled ^= hashOf(simulateTurn(s, fb, pro, dex, &rng)) * (seed + 8);
+            sampled ^= hashOf(simulateTurn(s, pro, lava, dex, &rng)) * (seed + 16);
+        }
+        // Forced mode: the solver's pre-decided dice.
+        unsigned long long forced = 0;
+        ForcedClick act, miss, blocked, fixed;
+        miss.acts = false;
+        blocked.blocked = true;
+        fixed.damagePercent = 37;
+        forced ^= hashOf(simulateTurnForced(s, eq, lava, act, act, dex));
+        forced ^= hashOf(simulateTurnForced(s, fb, lava, miss, act, dex)) * 3u;
+        forced ^= hashOf(simulateTurnForced(s, eq, pro, blocked, act, dex)) * 5u;
+        forced ^= hashOf(simulateTurnForced(s, fb, lava, fixed, fixed, dex)) * 7u;
+        forced ^= hashOf(simulateTurnForced(s, eq, lava, act, act, dex, true)) * 11u;
+        std::printf("three-mode pin: ev=%016llx sampled=%016llx forced=%016llx\n", ev, sampled,
+                    forced);
+        CHECK(ev == 0x5a543a96a1151025ULL);
+        CHECK(sampled == 0x450aff82c8411911ULL);
+        CHECK(forced == 0x62d1840609a9c969ULL);
     }
 
     return finishSuite("search");
