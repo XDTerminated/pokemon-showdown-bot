@@ -140,7 +140,7 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
             }
         };
         if (active.mustRecharge) {
-            actions.push_back({Action::Move, "", 0, false});  // the turn is lost
+            actions.push_back(Action::noop());  // the turn is lost
         } else {
             std::vector<std::string> pool = active.moves;
             // Hard locks, strongest first (search_internal.h lockedClick —
@@ -537,7 +537,7 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
     if (ours.empty()) return result;
     dropUselessMoves(ours, s, true, dex, ctx);
     dropUselessMoves(theirs, s, false, dex, ctx);
-    if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
+    if (theirs.empty()) theirs.push_back(Action::noop());
 
     if (depth > 1) {
         pruneActions(ours, s, true, root ? 10 : 6, dex);

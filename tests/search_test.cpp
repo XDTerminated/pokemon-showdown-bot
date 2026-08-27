@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
         s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
         s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"recover"}));
         s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"softboiled"}));
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         const Action theirMove{Action::Move, "recover", 0, false};
 
         CHECK(s.themStayStreak == 0);
@@ -125,7 +125,7 @@ int main(int argc, char** argv) {
         s.us.cond.toxicSpikes = 2;
         s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
 
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         SimState after = simulateTurn(s, {Action::Switch, "", 1, false}, noop, dex);
         CHECK(after.us.mons[1].c.status == "tox");  // 2 layers = badly poisoned
 
@@ -312,7 +312,7 @@ int main(int argc, char** argv) {
         s.us.mons.push_back(chomp);
         s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"softboiled"}));
         s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"haze"}));
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         const SimState t1 = simulateTurn(s, noop, noop, dex);
         CHECK(t1.us.mons[0].c.hpPercent == 94);  // 6.25 -> 6
         const SimState t2 = simulateTurn(t1, noop, noop, dex);
@@ -334,7 +334,7 @@ int main(int argc, char** argv) {
         SimMon seeder = makeMon(dex, "Toxapex", 80, {"haze"});
         seeder.c.hpPercent = 50;
         s.them.mons.push_back(seeder);
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         const SimState after = simulateTurn(s, noop, noop, dex);
         CHECK(after.us.mons[0].c.hpPercent == 88);
         CHECK(after.them.mons[0].c.hpPercent == 62);  // seed drain credited
@@ -374,7 +374,7 @@ int main(int argc, char** argv) {
         SimMon pex = makeMon(dex, "Toxapex", 80, {"haze"});
         pex.substitute = true;
         s.them.mons.push_back(pex);
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         const Action eq{Action::Move, "earthquake", 0, false};
         const SimState withSub = simulateTurn(s, eq, noop, dex);
         s.them.mons[0].substitute = false;
@@ -424,8 +424,8 @@ int main(int argc, char** argv) {
         lo.c.item = "lifeorb";
         s.us.mons.push_back(lo);
         s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"haze"}));
-        const SimState after = simulateTurn(s, {Action::Move, "earthquake", 0, false},
-                                            {Action::Move, "", 0, false}, dex);
+        const SimState after =
+            simulateTurn(s, {Action::Move, "earthquake", 0, false}, Action::noop(), dex);
         CHECK(after.us.mons[0].c.hpPercent == 90);
     }
 
@@ -437,7 +437,7 @@ int main(int argc, char** argv) {
         SimMon mimikyu = makeMon(dex, "Mimikyu", 80, {"playrough"});
         mimikyu.c.species = "Mimikyu";
         s.them.mons.push_back(mimikyu);
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         const Action eq{Action::Move, "earthquake", 0, false};
         const SimState t1 = simulateTurn(s, eq, noop, dex);
         CHECK(t1.them.mons[0].c.hpPercent >= 85);  // ~12.5% bust, not the real hit
@@ -455,7 +455,7 @@ int main(int argc, char** argv) {
         s.us.mons.push_back(makeMon(dex, "Corviknight", 80, {"bravebird"}));  // Flying
         s.us.cond.stickyWeb = true;
         s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         SimState after = simulateTurn(s, {Action::Switch, "", 1, false}, noop, dex);
         CHECK(after.us.mons[1].c.boosts.spe == -1);
         after = simulateTurn(s, {Action::Switch, "", 2, false}, noop, dex);
@@ -583,7 +583,7 @@ int main(int argc, char** argv) {
         s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "swordsdance"}));
         s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"haze"}));
         const Action eq{Action::Move, "earthquake", 0, false};
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         const double awake = 100 - simulateTurn(s, eq, noop, dex).them.mons[0].c.hpPercent;
         CHECK(awake > 10);  // sanity: the hit actually lands
         SimState asleep = s;
@@ -648,8 +648,8 @@ int main(int argc, char** argv) {
         chomp.confused = true;
         s.us.mons.push_back(chomp);
         s.them.mons.push_back(makeMon(dex, "Corviknight", 80, {"roost"}));  // EQ-immune
-        const SimState after = simulateTurn(s, {Action::Move, "earthquake", 0, false},
-                                            {Action::Move, "", 0, false}, dex);
+        const SimState after =
+            simulateTurn(s, {Action::Move, "earthquake", 0, false}, Action::noop(), dex);
         CHECK(after.us.mons[0].c.hpPercent < 100);  // expected confusion chip landed
     }
 
@@ -664,7 +664,7 @@ int main(int argc, char** argv) {
         s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));  // dies to 4x EQ
         s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"haze"}));
         const Action eq{Action::Move, "earthquake", 0, false};
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         SimState after = simulateTurn(s, eq, noop, dex);
         CHECK(after.them.mons[0].fainted());
         CHECK(after.us.mons[0].c.boosts.atk == 1);  // Moxie +1 on the KO
@@ -698,7 +698,7 @@ int main(int argc, char** argv) {
         s.us.mons.push_back(serp);
         s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"haze"}));
         const Action storm{Action::Move, "leafstorm", 0, false};
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         const SimState boosted = simulateTurn(s, storm, noop, dex);
         CHECK(boosted.us.mons[0].c.boosts.spa == 2);  // inverted: setup, not drop
         s.us.mons[0].c.ability = "";
@@ -723,7 +723,7 @@ int main(int argc, char** argv) {
         s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"surf"}));
         s.them.cond.stealthRock = true;  // their side's hazards chip the drag-in
         const Action ww{Action::Move, "whirlwind", 0, false};
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         const SimState after = simulateTurn(s, ww, noop, dex);
         CHECK(after.them.active == 1);                // dragged out
         CHECK(after.them.mons[0].c.boosts.atk == 0);  // boosts don't survive the drag
@@ -744,8 +744,8 @@ int main(int argc, char** argv) {
         target.c.boosts.spd = 3;
         s.them.mons.push_back(target);
         s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"surf"}));
-        const SimState after = simulateTurn(s, {Action::Move, "dragontail", 0, false},
-                                            {Action::Move, "", 0, false}, dex);
+        const SimState after =
+            simulateTurn(s, {Action::Move, "dragontail", 0, false}, Action::noop(), dex);
         CHECK(after.them.active == 1);                // dragged out
         CHECK(after.them.mons[0].c.hpPercent < 100);  // after taking the hit
         CHECK(after.them.mons[0].c.boosts.spd == 0);  // boosts cleared on the way out
@@ -766,8 +766,8 @@ int main(int argc, char** argv) {
         s.them.mons.push_back(dying);
         s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"surf"}));
         s.them.cond.stealthRock = true;
-        const SimState after = simulateTurn(s, {Action::Move, "earthquake", 0, false},
-                                            {Action::Move, "", 0, false}, dex);
+        const SimState after =
+            simulateTurn(s, {Action::Move, "earthquake", 0, false}, Action::noop(), dex);
         CHECK(after.them.active == 1);
         CHECK(after.them.mons[1].c.hpPercent < 100);  // SR chipped the replacement
         CHECK(!after.them.mons[0].leechSeed);         // death-stay volatiles gone
@@ -783,9 +783,8 @@ int main(int argc, char** argv) {
         s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
         const ForcedClick lands{true, -1};
         const ForcedClick idle{true, -1};
-        const SimState after =
-            simulateTurnForced(s, {Action::Move, "hypnosis", 0, false},
-                               {Action::Move, "", 0, false}, lands, idle, dex, false);
+        const SimState after = simulateTurnForced(s, {Action::Move, "hypnosis", 0, false},
+                                                  Action::noop(), lands, idle, dex, false);
         CHECK(after.them.mons[0].c.status == "slp");
     }
 
@@ -823,8 +822,8 @@ int main(int argc, char** argv) {
         SimMon teraGrass = makeMon(dex, "Garchomp", 80, {"earthquake"});
         teraGrass.c.teraType = "Grass";
         s.them.mons.push_back(teraGrass);
-        const SimState immune = simulateTurn(s, {Action::Move, "leechseed", 0, false},
-                                             {Action::Move, "", 0, false}, dex);
+        const SimState immune =
+            simulateTurn(s, {Action::Move, "leechseed", 0, false}, Action::noop(), dex);
         CHECK(!immune.them.mons[0].leechSeed);
 
         SimState s2;
@@ -832,8 +831,8 @@ int main(int argc, char** argv) {
         SimMon exGrass = makeMon(dex, "Rillaboom", 80, {"woodhammer"});
         exGrass.c.teraType = "Water";
         s2.them.mons.push_back(exGrass);
-        const SimState seeded = simulateTurn(s2, {Action::Move, "leechseed", 0, false},
-                                             {Action::Move, "", 0, false}, dex);
+        const SimState seeded =
+            simulateTurn(s2, {Action::Move, "leechseed", 0, false}, Action::noop(), dex);
         CHECK(seeded.them.mons[0].leechSeed);
     }
 
@@ -848,7 +847,7 @@ int main(int argc, char** argv) {
         booster.c.boosts.atk = 4;
         s.them.mons.push_back(booster);
         const SimState after =
-            simulateTurn(s, {Action::Move, "haze", 0, false}, {Action::Move, "", 0, false}, dex);
+            simulateTurn(s, {Action::Move, "haze", 0, false}, Action::noop(), dex);
         CHECK(after.them.mons[0].c.boosts.atk == 0);
         CHECK(after.us.mons[0].c.boosts.def == 0);
 
@@ -857,8 +856,8 @@ int main(int argc, char** argv) {
         SimMon smogTarget = makeMon(dex, "Azumarill", 80, {"playrough"});
         smogTarget.c.boosts.atk = 6;
         cs.them.mons.push_back(smogTarget);
-        const SimState smogged = simulateTurn(cs, {Action::Move, "clearsmog", 0, false},
-                                              {Action::Move, "", 0, false}, dex);
+        const SimState smogged =
+            simulateTurn(cs, {Action::Move, "clearsmog", 0, false}, Action::noop(), dex);
         CHECK(smogged.them.mons[0].c.boosts.atk == 0);
         CHECK(smogged.them.mons[0].c.hpPercent < 100);
     }
@@ -903,7 +902,7 @@ int main(int argc, char** argv) {
         s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"softboiled"}));
         s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"surf"}));
         const Action nr{Action::Move, "noretreat", 0, false};
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         const SimState t1 = simulateTurn(s, nr, noop, dex);
         CHECK(t1.us.mons[0].c.boosts.atk == 1);
         const SimState t2 = simulateTurn(t1, nr, noop, dex);
@@ -1088,7 +1087,7 @@ int main(int argc, char** argv) {
         SimMon foe = makeMon(dex, "Blissey", 80, {"seismictoss"});
         foe.c.hpPercent = 90;
         s.them.mons.push_back(foe);
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         SimState after = simulateTurn(s, noop, noop, dex);
         CHECK(after.us.mons[0].c.hpPercent == 62);  // +12, never -6
 
@@ -1116,7 +1115,7 @@ int main(int argc, char** argv) {
         blaz.turnsOnField = 1;  // a lead that has been out: the entry turn grants nothing
         s.us.mons.push_back(blaz);
         s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         SimState after = simulateTurn(s, noop, noop, dex);
         CHECK(after.us.mons[0].c.boosts.spe == 1);
         after = simulateTurn(after, noop, noop, dex);
@@ -1171,7 +1170,7 @@ int main(int argc, char** argv) {
         foe.c.teraType = "Ground";
         s.them.mons.push_back(foe);
         const Action twave{Action::Move, "thunderwave", 0, false};
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         SimState after = simulateTurn(s, twave, noop, dex);
         CHECK(after.them.mons[0].c.status.empty());
 
@@ -1200,7 +1199,7 @@ int main(int argc, char** argv) {
         s.us.mons.push_back(pr);
         s.them.mons.push_back(makeMon(dex, "Umbreon", 84, {"foulplay"}));
         const Action twave{Action::Move, "thunderwave", 0, false};
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         SimState after = simulateTurn(s, twave, noop, dex);
         CHECK(after.them.mons[0].c.status.empty());
         std::vector<Action> acts = legalActionsFor(s.us, false, dex);
@@ -1222,7 +1221,7 @@ int main(int argc, char** argv) {
         gold.c.ability = "goodasgold";
         s.them.mons.push_back(gold);
         const Action twave{Action::Move, "thunderwave", 0, false};
-        const Action noop{Action::Move, "", 0, false};
+        const Action noop = Action::noop();
         SimState after = simulateTurn(s, twave, noop, dex);
         CHECK(after.them.mons[0].c.status.empty());
         std::vector<Action> acts = legalActionsFor(s.us, false, dex);
@@ -1266,7 +1265,7 @@ int main(int argc, char** argv) {
         CHECK(est.minPercent > hp && hp > evDealt && hp >= 1 && hp <= 100);
         s.them.mons[0].c.hpPercent = hp;
         const Action pump{Action::Move, "hydropump", 0, false};
-        const Action none{Action::Move, "", 0, false};
+        const Action none = Action::noop();
 
         // EV mode: the smeared hit is sub-lethal — the documented limitation
         // sampling exists to fix (this CHECK pins the EV contract, not the
@@ -1296,7 +1295,7 @@ int main(int argc, char** argv) {
         s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
         s.them.mons.push_back(makeMon(dex, "Corviknight", 80, {"bravebird"}));  // Flying
         const Action eq{Action::Move, "earthquake", 0, false};
-        const Action none{Action::Move, "", 0, false};
+        const Action none = Action::noop();
         std::mt19937 rng(7);
         for (int i = 0; i < 50; ++i) {
             const SimState out = simulateTurn(s, eq, none, dex, &rng);
@@ -1312,7 +1311,7 @@ int main(int argc, char** argv) {
         s.us.mons.push_back(makeMon(dex, "Slowking", 85, {"futuresight", "scald"}));
         s.them.mons.push_back(makeMon(dex, "Blissey", 85, {"seismictoss"}));
         const Action fs{Action::Move, "futuresight", 0, false};
-        const Action none{Action::Move, "", 0, false};
+        const Action none = Action::noop();
 
         const SimState t1 = simulateTurn(s, fs, none, dex);
         CHECK(t1.us.futureSightPending == 2);
@@ -1347,7 +1346,7 @@ int main(int argc, char** argv) {
         s.us.mons[0].c.hpPercent = 40;
         s.them.mons.push_back(makeMon(dex, "Blissey", 85, {"seismictoss"}));
         const Action wish{Action::Move, "wish", 0, false};
-        const Action none{Action::Move, "", 0, false};
+        const Action none = Action::noop();
 
         const SimState t1 = simulateTurn(s, wish, none, dex);
         CHECK(t1.us.wishPending == 1);
@@ -1387,7 +1386,7 @@ int main(int argc, char** argv) {
         ditto.c.ability = "imposter";
         ditto.c.item = "choicescarf";
         s.them.mons.push_back(ditto);
-        const Action none{Action::Move, "", 0, false};
+        const Action none = Action::noop();
         const Action toDitto{Action::Switch, "", 1, false};
 
         const SimState after = simulateTurn(s, none, toDitto, dex);
@@ -1507,7 +1506,7 @@ int main(int argc, char** argv) {
         s.them.mons.push_back(makeMon(dex, "Blissey", 85, {"seismictoss"}));  // neutral to Ice
         const Action beam{Action::Move, "icebeam", 0, false};
         const Action kick{Action::Move, "lowkick", 0, false};
-        const Action none{Action::Move, "", 0, false};
+        const Action none = Action::noop();
 
         // Same turn without the ability: Protean's Ice Beam must land ~1.5x.
         SimState plain = s;
@@ -1958,7 +1957,7 @@ int main(int argc, char** argv) {
     // Audit 2026-08-26: simulator mechanics that were wrong or absent. Each
     // block pins one rule of the real game against the sim.
     // ======================================================================
-    const Action kNoop{Action::Move, "", 0, false};
+    const Action kNoop = Action::noop();
 
     // --- Residuals: poison is 1/8 per turn, burn 1/16; Black Sludge heals
     // Poison-types and hurts everyone else. ---

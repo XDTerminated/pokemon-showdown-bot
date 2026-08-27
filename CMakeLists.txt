@@ -109,6 +109,7 @@ bot_test(agent-test agent_test.cpp)
 bot_test(mcts-test mcts_test.cpp)
 bot_test(policy-prior-test policy_prior_test.cpp)
 bot_test(request-test request_test.cpp)
+bot_test(protocol-test protocol_test.cpp)
 
 add_executable(send-queue-test tests/send_queue_test.cpp src/net/send_queue.cpp)
 target_include_directories(send-queue-test PRIVATE src)

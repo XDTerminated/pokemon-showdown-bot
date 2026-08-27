@@ -226,7 +226,7 @@ int SmartAgent::pickEndgameRow(const std::vector<std::pair<search::Action, doubl
     // The opponent's reply is not what separates tied rows — what OUR action
     // leaves behind is — so the tie eval runs our row against their no-action
     // filler (the same one the maximin uses for a side with no usable action).
-    const search::Action noop{search::Action::Move, "", 0, false};
+    const search::Action noop = search::Action::noop();
     int best = -1;
     double bestTie = 0;
     for (size_t i = 0; i < rows.size(); ++i) {

@@ -390,6 +390,15 @@ struct Action {
     std::string moveId;   // Move
     size_t switchTo = 0;  // Switch: index into side.mons
     bool tera = false;    // Move only: terastallize while using it
+
+    // Named constructors (still an aggregate: brace-init keeps working).
+    // noop() is the empty Move every "no legal click" path uses: the sim
+    // treats an empty moveId as doing nothing this turn.
+    static Action noop() { return {Move, "", 0, false}; }
+    static Action move(std::string id, bool withTera = false) {
+        return {Move, std::move(id), 0, withTera};
+    }
+    static Action switchIn(size_t index) { return {Switch, "", index, false}; }
 };
 
 // Static position evaluation, our-side minus their-side, using the

@@ -345,7 +345,7 @@ int main(int argc, char** argv) {
                  {search::Action::Move, "swordsdance", 0, false},
                  {search::Action::Move, "knockoff", 0, false},
                  {search::Action::Move, "knockoff", 0, true},
-                 {search::Action::Move, "", 0, false},
+                 search::Action::noop(),
                  {search::Action::Switch, "", 1, false},
                  {search::Action::Switch, "", 2, false}},
                 {0.10195930036554782, 0.099192857822071268, 0.24848356189634271,

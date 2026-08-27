@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 
 import numpy as np
 import pandas as pd
@@ -174,7 +175,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--decisions", required=True, help="decisions.jsonl to fit on")
-    ap.add_argument("--out", default=os.path.join(ROOT, "ml", "calibration.json"))
+    ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "calibration.json"),
+                    help="where to write the fitted coefficients (default: the system temp "
+                         "dir; pass ml/calibration.json explicitly to replace the shipped fit)")
     ap.add_argument("--test-fraction", type=float, default=0.25)
     ap.add_argument("--seed", type=int, default=7)
     args = ap.parse_args()

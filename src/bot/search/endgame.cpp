@@ -387,8 +387,8 @@ struct Solver : SolverBase {
         filterUselessMoves(theirs, s, false, dex, ctx);
         // A side with no usable action still takes the turn (the maximin
         // convention in search.cpp): residuals/heals tick, the game moves on.
-        if (ours.empty()) ours.push_back({Action::Move, "", 0, false});
-        if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
+        if (ours.empty()) ours.push_back(Action::noop());
+        if (theirs.empty()) theirs.push_back(Action::noop());
 
         double best = -1.0;
         for (const auto& a : ours) {
@@ -662,8 +662,8 @@ struct Solver1v1 : SolverBase {
             legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
         filterUselessMoves(ours, s, true, dex, ctx);
         filterUselessMoves(theirs, s, false, dex, ctx);
-        if (ours.empty()) ours.push_back({Action::Move, "", 0, false});
-        if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
+        if (ours.empty()) ours.push_back(Action::noop());
+        if (theirs.empty()) theirs.push_back(Action::noop());
 
         double best = -1.0;
         for (const auto& a : ours) {
@@ -700,7 +700,7 @@ EndgameResult rootRows(const SimState& s, const data::Dex& dex, int budgetMs,
     filterUselessMoves(ours, s, true, dex, ctx);
     filterUselessMoves(theirs, s, false, dex, ctx);
     if (ours.empty()) return out;
-    if (theirs.empty()) theirs.push_back({Action::Move, "", 0, false});
+    if (theirs.empty()) theirs.push_back(Action::noop());
 
     for (const auto& a : ours) {
         double worst = 2.0;

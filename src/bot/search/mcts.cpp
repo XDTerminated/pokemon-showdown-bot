@@ -117,8 +117,8 @@ void initNode(Node& node, const SimState& s, const data::Dex& dex, const RootCon
         search::legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
     search::filterUselessMoves(node.us.actions, s, true, dex, ctx);
     search::filterUselessMoves(node.them.actions, s, false, dex, ctx);
-    if (node.us.actions.empty()) node.us.actions.push_back({Action::Move, "", 0, false});
-    if (node.them.actions.empty()) node.them.actions.push_back({Action::Move, "", 0, false});
+    if (node.us.actions.empty()) node.us.actions.push_back(Action::noop());
+    if (node.them.actions.empty()) node.them.actions.push_back(Action::noop());
     node.us.visits.assign(node.us.actions.size(), 0);
     node.us.total.assign(node.us.actions.size(), 0);
     node.them.visits.assign(node.them.actions.size(), 0);
