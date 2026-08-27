@@ -55,7 +55,7 @@ struct Hasher {
 // (msys2 ucrt64 g++, libstdc++, x64); update them WITH the hash.
 #if defined(__GLIBCXX__) && defined(_WIN64)
 static_assert(sizeof(battle::calc::Combatant) == 192, "Combatant changed: update hashSide");
-static_assert(sizeof(SimMon) == 640, "SimMon changed: update hashSide");
+static_assert(sizeof(SimMon) == 664, "SimMon changed: update hashSide");
 static_assert(sizeof(SimSide) == 112, "SimSide changed: update hashSide");
 static_assert(sizeof(battle::SideConditions) == 44, "SideConditions changed: update hashSide");
 #endif
@@ -94,11 +94,11 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(m.healBlockTurns);
         k.num(m.throatChopTurns);
         k.num(m.lockedMoveTurns);
-        k.str(m.lockedMove);
+        k.str(m.lockedMove.str());
         k.num(m.partialTrapTurns);
         k.num(m.partialTrapDivisor);
         k.num(m.partialTrapBy);
-        k.str(m.chargingMove);
+        k.str(m.chargingMove.str());
         k.num(m.transformed);  // the snapshot itself is implied by the species
         k.num(m.bondTriggered);
         k.str(m.consumedBerry);
@@ -114,13 +114,13 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(m.confusedTurns);
         k.num(m.yawnTurns);
         k.num(static_cast<int64_t>(m.hpUncertainty * 4));
-        k.str(m.choiceLock);
-        k.str(m.lastMove);
+        k.str(m.choiceLock.str());
+        k.str(m.lastMove.str());
         // Every variable-length list mixes its SIZE first: three of them run
         // back to back here, so without a delimiter {a} + {b,c} and {a,b} + {c}
         // fed the hasher the same word stream.
         k.num(static_cast<int64_t>(m.usedOnceMoves.size()));
-        for (const auto& id : m.usedOnceMoves) k.str(id);
+        for (const data::MoveId id : m.usedOnceMoves) k.str(id.str());
         k.num(static_cast<int64_t>(m.c.types.size()));
         for (const data::Type t : m.c.types) k.str(data::typeName(t));
         k.num(static_cast<int64_t>(m.baseTypes.size()));
@@ -137,7 +137,7 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(m.c.stats.spd);
         k.num(m.c.stats.spe);
         k.num(static_cast<int64_t>(m.moves.size()));
-        for (const auto& id : m.moves) k.str(id);
+        for (const data::MoveId id : m.moves) k.str(id.str());
     }
 }
 

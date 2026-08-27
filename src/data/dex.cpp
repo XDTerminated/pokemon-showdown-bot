@@ -404,6 +404,17 @@ void Dex::loadTypeChart(const std::string& dataDir) {
     }
 }
 
+// Symbol indexes: every id AND display name the dex carries is interned
+// (so Sym::str() prints it back) and mapped to its entry by hash. A 32-bit
+// collision inside a namespace is refused by symIntern (throws).
+void Dex::indexSymbols() {
+    for (auto& [id, m] : moves_) {
+        movesBySym_[MoveId::intern(id).h] = &m;
+        const MoveId byName = MoveId::intern(m.name);
+        movesBySym_.emplace(byName.h, &m);
+    }
+}
+
 // Memoize the typeless-forme prefix walk (F1): every cosmetic forme that
 // has a typed base-species prefix resolves to it once, here, instead of
 // on every species() call from the search. Same walk, same answer.
@@ -424,6 +435,7 @@ Dex Dex::load(const std::string& dataDir) {
     dex.loadAbilities(dataDir);
     dex.loadTypeChart(dataDir);
     dex.indexFormeBases();
+    dex.indexSymbols();
     return dex;
 }
 

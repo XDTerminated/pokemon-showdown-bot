@@ -8,13 +8,15 @@
 // (BattleState::observe, Request::parse, /choose emission, the logs); the
 // dex interns every name it loads so `Sym::str()` can print them back.
 //
-// Sym<Tag> is a 64-bit FNV-1a of the RAW id string ("" is 0). Equality is
+// Sym<Tag> is a 32-bit FNV-1a of the RAW id string ("" is 0). Equality is
 // byte-equality of the strings it stands for, so `ability == "magicguard"`
 // keeps its meaning and compiles to one integer compare (the constexpr
 // constructor folds the literal). Symbols are NOT dense indices: the
 // constant-time literal compare without a generated header is worth more
 // than table indexing, and unknown strings (test fixtures, a name the dex
-// does not carry) intern like any other.
+// does not carry) intern like any other. 32 bits keep the move lists small;
+// the dex verifies at load that no two names it carries collide (per
+// namespace) and throws otherwise.
 
 #include <array>
 #include <cstddef>
@@ -27,26 +29,29 @@
 
 namespace data {
 
-constexpr uint64_t symHash(std::string_view s) {
+constexpr uint32_t symHash(std::string_view s) {
     if (s.empty()) return 0;
-    uint64_t h = 1469598103934665603ull;
+    uint32_t h = 2166136261u;
     for (const char c : s) {
         h ^= static_cast<unsigned char>(c);
-        h *= 1099511628211ull;
+        h *= 16777619u;
     }
     return h == 0 ? 1 : h;  // 0 is reserved for the empty string
 }
 
 namespace detail {
-// The process-wide intern table (mutex-protected; the dex fills it at load,
-// the protocol boundary adds what it sees). Unknown hashes print as "?".
-const std::string& symName(uint64_t h);
-void symIntern(uint64_t h, std::string_view s);
+// The process-wide intern tables, one per symbol namespace (mutex-protected;
+// the dex fills them at load, the protocol boundary adds what it sees).
+// Unknown hashes print as "?". Interning a DIFFERENT spelling under an
+// already-taken hash throws std::runtime_error: a 32-bit collision inside one
+// namespace would silently merge two ids, so it is refused at the source.
+const std::string& symName(int ns, uint32_t h);
+void symIntern(int ns, uint32_t h, std::string_view s);
 }  // namespace detail
 
 template <class Tag>
 struct Sym {
-    uint64_t h = 0;
+    uint32_t h = 0;
 
     constexpr Sym() = default;
     constexpr Sym(std::string_view s) : h(symHash(s)) {}               // NOLINT: implicit by design
@@ -56,24 +61,32 @@ struct Sym {
     // Construct AND remember the spelling so str() can print it back.
     static Sym intern(std::string_view s) {
         const Sym x(s);
-        if (!x.empty()) detail::symIntern(x.h, s);
+        if (!x.empty()) detail::symIntern(Tag::kNamespace, x.h, s);
         return x;
     }
     constexpr bool empty() const { return h == 0; }
     constexpr void clear() { h = 0; }
     // The interned spelling ("" for the empty symbol, "?" when nobody
     // interned it — a literal that never met the dex).
-    const std::string& str() const { return detail::symName(h); }
+    const std::string& str() const { return detail::symName(Tag::kNamespace, h); }
 
     friend constexpr bool operator==(Sym a, Sym b) { return a.h == b.h; }
     friend constexpr bool operator!=(Sym a, Sym b) { return a.h != b.h; }
     friend constexpr bool operator<(Sym a, Sym b) { return a.h < b.h; }
 };
 
-struct SpeciesTag;
-struct MoveTag;
-struct ItemTag;
-struct AbilityTag;
+struct SpeciesTag {
+    static constexpr int kNamespace = 0;
+};
+struct MoveTag {
+    static constexpr int kNamespace = 1;
+};
+struct ItemTag {
+    static constexpr int kNamespace = 2;
+};
+struct AbilityTag {
+    static constexpr int kNamespace = 3;
+};
 using SpeciesId = Sym<SpeciesTag>;
 using MoveId = Sym<MoveTag>;
 using ItemId = Sym<ItemTag>;
@@ -210,6 +223,10 @@ struct FixedVec {
     FixedVec(const std::vector<U>& list) {  // NOLINT: assign from a boundary vector
         for (const U& x : list) push_back(T(x));
     }
+    template <size_t M>
+    FixedVec(const FixedVec<T, M>& other) {  // NOLINT: capacity conversion
+        for (const T& x : other) push_back(x);
+    }
     size_t size() const { return n; }
     bool empty() const { return n == 0; }
     static constexpr size_t capacity() { return N; }
@@ -266,7 +283,13 @@ struct FixedVec {
     friend bool operator!=(const FixedVec& a, const FixedVec& b) { return !(a == b); }
 };
 
-using MoveList = FixedVec<MoveId, 4>;
+// A mon's clickable moves. 24 slots: a sampled set is 4, but the ROOT
+// carries their role-narrowed possible-move UNION (20 for Mew) — the
+// evaluator's threat census reads it — until sampleWorld draws a set.
+constexpr size_t kMaxMoveUnion = 24;
+using MoveList = FixedVec<MoveId, kMaxMoveUnion>;
+// Our-side-only lists that never exceed a real move set.
+using MoveList4 = FixedVec<MoveId, 4>;
 
 inline std::vector<std::string> names(const MoveList& moves) {
     std::vector<std::string> out;

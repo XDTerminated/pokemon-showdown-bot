@@ -1460,7 +1460,7 @@ int main(int argc, char** argv) {
         agent.choose(req, fresh);
         const bot::search::SimState root = agent.buildRootSim(req, fresh);
         const auto& active = root.us.mons[root.us.active];
-        CHECK(contains(active.moves, "suckerpunch"));
+        CHECK(active.moves.contains("suckerpunch"));
     }
 
     // --- Empty fail-target capture: their active fainted mid-turn before our
@@ -2652,7 +2652,7 @@ int main(int argc, char** argv) {
         bot::SmartAgent agent(dex, 2);
         const bot::search::SimState root = agent.buildRootSim(req, state);
         const auto& active = root.us.mons[0];
-        CHECK(!contains(active.moves, "fakeout") && !contains(active.moves, "uturn"));
+        CHECK(!active.moves.contains("fakeout") && !active.moves.contains("uturn"));
         CHECK(active.fullMoves == (std::vector<std::string>{"fakeout", "closecombat", "return"}));
         bot::search::Action out;
         out.kind = bot::search::Action::Switch;
@@ -2664,11 +2664,11 @@ int main(int argc, char** argv) {
         theirs.moveId = "splash";
         const bot::search::SimState benched = bot::search::simulateTurn(root, out, theirs, dex);
         CHECK(benched.us.active == 1);
-        CHECK(benched.us.mons[0].moves == active.fullMoves);  // restored on leaving
+        CHECK(benched.us.mons[0].moves == data::MoveList(active.fullMoves));  // restored on leaving
         const bot::search::SimState returned =
             bot::search::simulateTurn(benched, back, theirs, dex);
-        CHECK(returned.us.active == 0 && contains(returned.us.mons[0].moves, "fakeout"));
-        CHECK(!contains(returned.us.mons[0].moves, "uturn"));
+        CHECK(returned.us.active == 0 && returned.us.mons[0].moves.contains("fakeout"));
+        CHECK(!returned.us.mons[0].moves.contains("uturn"));
         // A benched mon's PP is remembered from the request that last had it
         // active: its 0-PP move stays out of its bench list.
         battle::BattleState remembered = state;

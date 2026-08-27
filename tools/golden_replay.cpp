@@ -38,7 +38,7 @@ namespace {
 
 std::string key(const search::Action& a) {
     return a.kind == search::Action::Switch ? "s" + std::to_string(a.switchTo)
-                                            : "m" + a.moveId + (a.tera ? "T" : "");
+                                            : "m" + a.moveId.str() + (a.tera ? "T" : "");
 }
 
 using golden::Gen;  // the seeded position builders live in golden_positions.h

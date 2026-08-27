@@ -130,7 +130,7 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
     std::vector<Action> actions;
     const SimMon& active = side.mons[side.active];
     if (!active.fainted()) {
-        const auto pushMove = [&](const std::string& mId) {
+        const auto pushMove = [&](data::MoveId mId) {
             actions.push_back({Action::Move, mId, 0, false});
             // Terastallizing is a search action for EVERY move: defensive tera
             // alongside a status/utility click is a real line (the old
@@ -143,13 +143,13 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
         if (active.mustRecharge) {
             actions.push_back(Action::noop());  // the turn is lost
         } else {
-            std::vector<std::string> pool = active.moves;
+            data::MoveList pool = active.moves;
             // Hard locks, strongest first (search_internal.h lockedClick —
             // the sim resolves any other click as this move): a two-turn
             // move mid-charge and an Outrage-class rampage allow nothing
             // else at all (not even a switch — see below); Encore and a
             // held Choice item narrow the pool.
-            if (const std::string locked = lockedClick(active); !locked.empty()) {
+            if (const data::MoveId locked = lockedClick(active); !locked.empty()) {
                 pool = {locked};
             }
             const size_t before = actions.size();
@@ -242,7 +242,7 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth, const Roo
 // target, hazards already up, healing at full...). These pollute the search:
 // under maximin their worst case often equals a real move's, so they must be
 // filtered out, not out-scored.
-bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const data::Dex& dex,
+bool uselessMove(const SimState& s, bool ours, data::MoveId moveId, const data::Dex& dex,
                  const RootContext& root) {
     const data::MoveData* m = dex.move(moveId);
     if (!m) return false;
@@ -424,8 +424,8 @@ void dropUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours
 // defender. Extracted from evaluate() so the sweep census is computable
 // outside it (root-band tightening, tests).
 double bestMoveDamagePct(const SimState& s, const SimMon& attacker, const SimMon& defender,
-                         const std::vector<std::string>& moves,
-                         const battle::SideConditions* defSide, const data::Dex& dex) {
+                         const data::MoveList& moves, const battle::SideConditions* defSide,
+                         const data::Dex& dex) {
     double best = 0;
     const data::Weather effWeather =
         battle::calc::weatherNegated(attacker.c, defender.c) ? data::Weather::None : s.weather;
@@ -467,8 +467,8 @@ double sweepCensusOf(const SimState& s, const SimMon& threat, const ThreatFlags&
     if (threat.c.boosts.spe > 0) {
         offStages += std::max(1, threat.c.boosts.spe / 2);
     }
-    const std::vector<std::string>* moves = &threat.moves;
-    std::vector<std::string> withBodyPress;
+    const data::MoveList* moves = &threat.moves;
+    data::MoveList withBodyPress;
     if (bodyPress && !contains(threat.moves, "bodypress")) {
         withBodyPress = threat.moves;
         withBodyPress.push_back("bodypress");  // union threat, not in the sampled set
@@ -627,7 +627,7 @@ double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx)
 
     // Best expected damage (accuracy-weighted %) attacker's moves can do.
     const auto bestMoveDamage = [&s, &dex](const SimMon& attacker, const SimMon& defender,
-                                           const std::vector<std::string>& moves,
+                                           const data::MoveList& moves,
                                            const battle::SideConditions* defSide) {
         return bestMoveDamagePct(s, attacker, defender, moves, defSide, dex);
     };

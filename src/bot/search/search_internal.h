@@ -22,7 +22,8 @@ inline bool hasType(const data::TypeList& types, data::Type t) {
     return types.has(t);
 }
 
-inline bool contains(const std::vector<std::string>& list, const std::string& v) {
+template <class List, class V>
+inline bool contains(const List& list, const V& v) {
     return std::find(list.begin(), list.end(), v) != list.end();
 }
 
@@ -109,7 +110,7 @@ inline bool statusImmune(const SimMon& target, const data::MoveData& move, data:
 // included), Grassy Glide (+1 in grassy terrain). Shared by the simulator's
 // turn ordering and the 1v1 solver's race checks so both agree on who moves
 // first — the solver's chance-free speed-race exemption depends on it.
-inline double movePriorityOf(const SimMon& user, const data::MoveData& m, const std::string& moveId,
+inline double movePriorityOf(const SimMon& user, const data::MoveData& m, data::MoveId moveId,
                              data::Terrain terrain) {
     double p = m.priority;
     if (user.c.ability == "prankster" && m.category == data::MoveCategory::Status) {
@@ -182,7 +183,7 @@ inline bool isTrappedBy(const SimMon& active, const SimMon* trapper) {
 // frozen-action-list case: a node built under one lock state can be
 // descended with another — the illegal click now resolves legally instead
 // of executing a move the server would refuse).
-inline std::string lockedClick(const SimMon& m) {
+inline data::MoveId lockedClick(const SimMon& m) {
     if (!m.chargingMove.empty() && contains(m.moves, m.chargingMove)) return m.chargingMove;
     if (m.lockedMoveTurns > 0 && !m.lockedMove.empty() && contains(m.moves, m.lockedMove)) {
         return m.lockedMove;
@@ -191,7 +192,7 @@ inline std::string lockedClick(const SimMon& m) {
     if (!m.choiceLock.empty() && isChoiceItem(m.c.heldItem()) && contains(m.moves, m.choiceLock)) {
         return m.choiceLock;
     }
-    return std::string();
+    return data::MoveId();
 }
 
 // The turn simulator's three chance modes, in ONE place (Q15). Every dice
@@ -241,7 +242,7 @@ struct Dice {
 // Before the act roll: a delayed move (Future Sight / Doom Desire / Wish)
 // re-clicked while one is pending, and Sleep Talk clicked awake.
 inline bool moveFailsBeforeAct(const SimSide& atkSide, const SimMon& attacker,
-                               const std::string& moveId) {
+                               data::MoveId moveId) {
     if ((moveId == "futuresight" || moveId == "doomdesire") && atkSide.futureSightPending > 0) {
         return true;
     }
@@ -270,7 +271,7 @@ inline bool moveClassDisabled(const SimMon& attacker, const data::MoveData& move
 // cannot be put to sleep. (Revival Blessing with nobody to revive is still
 // the sim's own check: adopting it as a root veto changes the action set in
 // 2/300 golden positions, so it waits for a measured commit.)
-inline bool statusMoveFails(const SimState& s, bool ours, const std::string& moveId,
+inline bool statusMoveFails(const SimState& s, bool ours, data::MoveId moveId,
                             const data::MoveData& move, const data::Dex& dex) {
     const SimSide& atkSide = s.side(ours);
     const SimSide& defSide = s.other(ours);
@@ -366,10 +367,10 @@ inline battle::calc::DamageContext attackContext(const SimState& s, const SimSid
 // not md->heals — drain moves are damage, not recovery — plus drain moves
 // once the user is >= 2 offensive stages up), setup. ONE setter for the
 // root import and the sampled worlds.
-inline ThreatFlags threatFlagsOf(const std::vector<std::string>& moves, int liveOffStages,
-                                 const data::Dex& dex) {
+template <class MoveIds>
+inline ThreatFlags threatFlagsOf(const MoveIds& moves, int liveOffStages, const data::Dex& dex) {
     ThreatFlags tf;
-    for (const auto& mid : moves) {
+    for (const data::MoveId mid : moves) {
         if (mid == "bodypress") tf.bodyPress = true;
         if (isPhazeMove(mid)) tf.phaze = true;
         if (mid == "painsplit") tf.painSplit = true;

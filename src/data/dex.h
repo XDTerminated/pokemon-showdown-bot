@@ -179,6 +179,13 @@ public:
 
     const Species* species(const std::string& nameOrId) const;
     const MoveData* move(const std::string& nameOrId) const;
+    const MoveData* move(const char* nameOrId) const { return move(std::string(nameOrId)); }
+    // By interned symbol (the sim's path): the id's hash and the display
+    // name's hash both resolve; anything else falls back to the string path.
+    const MoveData* move(MoveId id) const {
+        const auto it = movesBySym_.find(id.h);
+        return it != movesBySym_.end() ? it->second : (id.empty() ? nullptr : move(id.str()));
+    }
     const RandbatsSet* randbats(const std::string& nameOrId) const;
     // Full randbats table, keyed by species id: the hidden-team world sampler
     // draws uniformly over every species the format can generate.
@@ -222,6 +229,7 @@ private:
     void loadAbilities(const std::string& dataDir);
     void loadTypeChart(const std::string& dataDir);
     void indexFormeBases();  // speciesBase_ (F1 memo), after loadPokedex
+    void indexSymbols();     // the *BySym_ hash indexes, after every loader
     // The longest typed base-species prefix of `id` (species_.end() if none).
     std::unordered_map<std::string, Species>::const_iterator walkToTypedBase(
         const std::string& id) const;
@@ -232,6 +240,7 @@ private:
     std::unordered_map<std::string, std::string> speciesBase_;
     std::unordered_map<std::string, Species> species_;
     std::unordered_map<std::string, MoveData> moves_;
+    std::unordered_map<uint32_t, const MoveData*> movesBySym_;  // id + name hashes
     std::unordered_map<std::string, RandbatsSet> randbats_;
     std::unordered_map<std::string, ItemData> items_;
     std::unordered_map<std::string, AbilityData> abilities_;

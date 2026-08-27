@@ -180,11 +180,11 @@ bool inflictStatus(SimMon& target, data::Status st, const data::MoveData& move, 
 
 // Sleep Talk's callee: the user's best damaging move into the target, else
 // its first non-Sleep-Talk / non-Rest move.
-std::string sleepTalkPick(const SimMon& user, const SimMon& target, const SimState& st,
-                          const data::Dex& dex) {
-    std::string best;
+data::MoveId sleepTalkPick(const SimMon& user, const SimMon& target, const SimState& st,
+                           const data::Dex& dex) {
+    data::MoveId best;
     double bestDmg = -1;
-    std::string firstOther;
+    data::MoveId firstOther;
     for (const auto& id : user.moves) {
         if (id == "sleeptalk" || id == "rest") continue;
         if (firstOther.empty()) firstOther = id;
@@ -310,7 +310,7 @@ void pivotOut(SimState& st, bool ours, bool passBoosts, bool passSub, const data
 // Chance handling per mode (search.h): EV smears act-chance / accuracy /
 // Protect into fractional damage and >=50% gates for boolean effects; sampled
 // mode rolls every one of them; forced mode executes the solver's branch.
-bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::Dex& dex,
+bool applyMove(SimState& st, bool ours, data::MoveId moveId, const data::Dex& dex,
                const MoveOpts& o) {
     SimSide& atkSide = st.side(ours);
     SimSide& defSide = st.other(ours);
@@ -357,7 +357,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // callee runs in full. A root-observed sleep of unknown length is still
     // asleep 55% of the time (the legacy 0.45 act chance is the wake chance).
     if (moveId == "sleeptalk") {
-        const std::string callee = sleepTalkPick(attacker, defender, st, dex);
+        const data::MoveId callee = sleepTalkPick(attacker, defender, st, dex);
         if (callee.empty()) return false;
         MoveOpts o2 = o;
         if (!dice.forceAct) {
@@ -517,10 +517,10 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         if (move->reflectable && !o.bounced && defender.c.ability == "magicbounce" &&
             !defender.fainted() && (move->targetsFoe || move->targetsSide) &&
             !move->targetsSelfOrAlly) {
-            const std::string keepLast = defender.lastMove;
+            const data::MoveId keepLast = defender.lastMove;
             const int keepProtect = defender.protectCount;
-            const std::string keepChoice = defender.choiceLock;
-            const std::vector<std::string> keepOnce = defender.usedOnceMoves;
+            const data::MoveId keepChoice = defender.choiceLock;
+            const data::MoveList4 keepOnce = defender.usedOnceMoves;
             MoveOpts o2 = o;
             o2.bounced = true;
             o2.defenderProtectChance = 0;
@@ -656,7 +656,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
                                move->targetBoostSpa, move->targetBoostSpd, move->targetBoostSpe);
         }
         // Hazards / removal / screens / field / key volatiles.
-        const std::string& id = moveId;
+        const data::MoveId id = moveId;
         const int screenTurns = attacker.c.heldItem() == "lightclay" ? 8 : 5;
         if (id == "substitute" && !attacker.substitute && attacker.c.hpPercent > 25) {
             attacker.substitute = true;
@@ -1872,12 +1872,12 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
     // The move each side will actually click (a faster Encore can rewrite
     // the slower side's before it resolves). A click the mon's lock forbids
     // (Choice / Encore / rampage / charge) resolves as the locked move.
-    std::string clicks[2] = {ours.kind == Action::Move ? ours.moveId : std::string(),
-                             theirs.kind == Action::Move ? theirs.moveId : std::string()};
+    data::MoveId clicks[2] = {ours.kind == Action::Move ? ours.moveId : data::MoveId(),
+                              theirs.kind == Action::Move ? theirs.moveId : data::MoveId()};
     for (int i = 0; i < 2; ++i) {
         if (clicks[i].empty()) continue;
         const SimSide& side = i == 0 ? next.us : next.them;
-        const std::string locked = lockedClick(side.mons[side.active]);
+        const data::MoveId locked = lockedClick(side.mons[side.active]);
         if (!locked.empty() && clicks[i] != locked) clicks[i] = locked;
     }
     for (size_t idx = 0; idx < order.size(); ++idx) {

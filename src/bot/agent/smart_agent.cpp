@@ -573,7 +573,7 @@ namespace {
 // aggregation key across worlds and the decision log's row id.
 std::string actionKey(const search::Action& a) {
     return a.kind == search::Action::Switch ? "s" + std::to_string(a.switchTo)
-                                            : "m" + a.moveId + (a.tera ? "T" : "");
+                                            : "m" + a.moveId.str() + (a.tera ? "T" : "");
 }
 
 CandidateRow& rowFor(std::vector<CandidateRow>& rows, const std::string& key, size_t worlds) {

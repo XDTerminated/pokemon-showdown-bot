@@ -2,6 +2,7 @@
 
 #include <mutex>
 #include <shared_mutex>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace data {
@@ -17,25 +18,34 @@ std::unordered_map<uint64_t, std::string>& symTable() {
     static std::unordered_map<uint64_t, std::string> t;
     return t;
 }
+uint64_t key(int ns, uint32_t h) {
+    return (static_cast<uint64_t>(ns) << 32) | h;
+}
 }  // namespace
 
-const std::string& symName(uint64_t h) {
+const std::string& symName(int ns, uint32_t h) {
     static const std::string kEmpty;
     static const std::string kUnknown = "?";
     if (h == 0) return kEmpty;
     std::shared_lock lock(symMutex());
     const auto& t = symTable();
-    const auto it = t.find(h);
+    const auto it = t.find(key(ns, h));
     return it == t.end() ? kUnknown : it->second;
 }
 
-void symIntern(uint64_t h, std::string_view s) {
+void symIntern(int ns, uint32_t h, std::string_view s) {
     {
         std::shared_lock lock(symMutex());
-        if (symTable().count(h)) return;
+        const auto& t = symTable();
+        const auto it = t.find(key(ns, h));
+        if (it != t.end()) {
+            if (it->second == s) return;
+            throw std::runtime_error("symbol hash collision: '" + it->second + "' vs '" +
+                                     std::string(s) + "'");
+        }
     }
     std::unique_lock lock(symMutex());
-    symTable().emplace(h, std::string(s));
+    symTable().emplace(key(ns, h), std::string(s));
 }
 
 }  // namespace detail

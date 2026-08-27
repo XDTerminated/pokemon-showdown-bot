@@ -284,7 +284,7 @@ public:
                         // The target is whoever the other side had on the
                         // field once its own switch (if any) resolved.
                         lines += "|move|" + ident(s, expected[s]) + "|" +
-                                 moveName(dex_, acts[s].moveId) + "|" +
+                                 moveName(dex_, acts[s].moveId.str()) + "|" +
                                  ident(1 - s, expected[1 - s]) + "\n";
                         // Life Orb announces itself on a damaging hit.
                         const data::MoveData* md = dex_.move(acts[s].moveId);
@@ -509,7 +509,7 @@ private:
         }
     }
 
-    void spendPp(int side, size_t idx, const std::string& moveId) {
+    void spendPp(int side, size_t idx, data::MoveId moveId) {
         const search::SimSide& s = sideOf(truth_, side);
         for (size_t j = 0; j < s.mons[idx].moves.size() && j < pp_[side][idx].size(); ++j) {
             if (s.mons[idx].moves[j] == moveId && pp_[side][idx][j] > 0) --pp_[side][idx][j];
@@ -537,7 +537,7 @@ private:
                 }
             }
             slot.active = i == s.active;
-            slot.moves = m.moves;
+            slot.moves = data::names(m.moves);
             slot.item = m.c.itemGone ? "" : m.c.item;
             slot.ability = m.c.ability;
             slot.teraType = std::string(data::typeName(
@@ -555,7 +555,7 @@ private:
         }
         bool anyUsable = false;
         for (size_t j = 0; j < active.moves.size(); ++j) {
-            const std::string& id = active.moves[j];
+            const data::MoveId id = active.moves[j];
             const data::MoveData* md = dex_.move(id);
             const int left = j < pp_[side][s.active].size() ? pp_[side][s.active][j] : 1;
             bool disabled = left <= 0;
@@ -567,7 +567,7 @@ private:
                 disabled = true;
             }
             anyUsable = anyUsable || !disabled;
-            r.moves.push_back({id, std::max(0, left), disabled});
+            r.moves.push_back({id.str(), std::max(0, left), disabled});
         }
         if (!anyUsable) r.moves = {{"struggle", 1, false}};
         if (s.teraAvailable && !s.teraUsed && active.pendingTeraType != data::Type::None) {

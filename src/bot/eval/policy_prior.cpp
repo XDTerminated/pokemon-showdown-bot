@@ -126,11 +126,11 @@ std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Ac
     view.actHpPct = act.c.hpPercent;
     view.actStatus = std::string(data::statusName(act.c.status));
     view.actBoostSum = positiveBoostSum(act.c.boosts);
-    view.actLastMove = act.lastMove;
+    view.actLastMove = act.lastMove.str();
     view.oppSpecies = opp.c.species;
     view.oppHpPct = opp.c.hpPercent;
     view.oppBoostSum = positiveBoostSum(opp.c.boosts);
-    view.oppLastMove = opp.lastMove;
+    view.oppLastMove = opp.lastMove.str();
     view.actAlive = aliveCount(s.them);
     view.oppAlive = aliveCount(s.us);
     view.turn = s.turn;
@@ -146,7 +146,7 @@ std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Ac
         CandidateView cand;
         if (a.kind == Action::Move) {
             cand.isSwitch = false;
-            cand.moveId = a.moveId;
+            cand.moveId = a.moveId.str();
         } else {
             const SimMon& tgt = s.them.mons[a.switchTo];
             cand.isSwitch = true;
