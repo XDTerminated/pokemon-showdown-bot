@@ -19,7 +19,10 @@ struct Config {
     int search_iterations = 0;             // > 0: fixed MCTS iterations per world, no clocks
                                            // (golden replays); 0 = search_time_ms
     unsigned seed = 0;                     // 0 = random; else every agent RNG derives from it
-    int search_threads = 0;                // threads for the K sampled worlds; 0 = logical CPUs
+    int search_threads = 1;                // threads for the K sampled worlds; 0 = logical CPUs.
+                                           // Default 1 (serial): 8 threads measured ~58% of the
+                                           // serial node count per decision (contention) — an
+                                           // experiment to pre-register, not a shipped change.
     bot::Gates gates;                      // gate_* keys: heuristic stages on/off (docs/gates.md)
     std::string data_dir = "data";         // pokedex/moves/randbats/typechart JSONs
     std::string challenge_user;            // if set, challenge this user instead of laddering

@@ -33,7 +33,7 @@ Config Config::load(const std::string& path) {
     cfg.sample_worlds = j.value("sample_worlds", 8);
     cfg.search_iterations = j.value("search_iterations", 0);
     cfg.seed = j.value("seed", 0u);
-    cfg.search_threads = j.value("search_threads", 0);
+    cfg.search_threads = j.value("search_threads", 1);
     cfg.gates.gko = j.value("gate_gko", true);
     cfg.gates.priorityFinisher = j.value("gate_priority_finisher", true);
     cfg.gates.finishRule = j.value("gate_finish_rule", true);

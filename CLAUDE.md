@@ -125,12 +125,13 @@ Order matters; earlier stages preempt later ones.
    diceless lines, heuristic sigmoid leaf otherwise; may preempt only with a
    sheet >= 0.5 (its sub-0.5 sheets are usually EV artifacts).
 7. **MCTS** — K=8 sampled opponent worlds (`sampleWorld`), 6000ms budget split
-   across worlds (each world's search runs on its own thread —
-   `search_threads`, default = logical CPUs — with its per-world budget, so
-   a decision takes ~1.3 s wall clock at ~58% of the serial iteration count
-   on this 8-CPU box; `search_threads: 1` restores the serial 7.7 s / 100%;
-   results are aggregated in world order so the root table is bit-identical
-   either way under a fixed `seed`), depth cap 12, open-loop (every visit re-simulates the turn
+   across worlds (the worlds CAN run on a thread pool — `search_threads`,
+   0 = logical CPUs — each with its per-world budget: ~1.3 s wall clock at
+   ~58% of the serial iteration count on this 8-CPU box. **Shipped default
+   is 1 (serial, 7.7 s / 100%)**: banking the wall clock as time or nodes
+   is a pre-registered experiment, not a side effect of fix31. Results are
+   aggregated in world order so the root table is bit-identical either way
+   under a fixed `seed`), depth cap 12, open-loop (every visit re-simulates the turn
    with sampled chance). Leaves: `sigmoid(0.0125 * (evaluate(s) - rootEval))`.
    Our side UCB1; their side PUCT (c=1.25) with the imitation prior. Root
    aggregates **policies, never values**, across worlds: each world's joint
@@ -249,7 +250,7 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
   "data_dir": "C:/ProgramFolder/pokemon-showdown-bot/data", "set_timer":
   true}`. Optional: `"seed"` (0 = random; per-room agents get seed + k, and
   with `"search_iterations": N` > 0 every decision is a pure function of
-  position + seed — golden replays), `"search_threads"` (0 = logical CPUs),
+  position + seed — golden replays), `"search_threads"` (default 1; 0 = logical CPUs),
   `"gate_*"` (docs/gates.md; all true = shipped behaviour). Each bot
   instance needs its own working directory (decisions.jsonl and stop.grind
   live in cwd).
