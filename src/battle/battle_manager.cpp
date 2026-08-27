@@ -282,11 +282,25 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
             client_.sendRoom(msg.room, "/timer on");  // don't let a stalling opponent hang us
         }
     } else if (msg.type == "request") {
-        // A new request supersedes whatever we chose for the previous one.
-        state.pendingChoice.clear();
-        state.pendingChoiceRqid = -1;
+        // handleRequest clears the pending choice once it knows the request
+        // is NEW: a reconnect re-delivers the current one (same rqid) and
+        // that must not restart a search nor drop a choice already sent.
         const std::string json = protocol::joinArgs(msg.args);
         if (!json.empty()) handleRequest(state, msg.room, json);
+    } else if (msg.type == "sentchoice") {
+        // Reconnect only (server/room-battle.ts onConnect): the re-delivered
+        // |request| is followed by "|sentchoice|<choice>" when the server
+        // already holds our choice for it. Nothing is outstanding, so drop
+        // the pending resend, and cancel any queued / in-flight choose() for
+        // this rqid — its answer would only draw "too late".
+        state.sentChoiceRqid = state.rqid;
+        state.pendingChoice.clear();
+        state.pendingChoiceRqid = -1;
+        if (state.queuedRequest && state.queuedRequest->rqid == state.rqid) {
+            state.queuedRequest.reset();
+        }
+        std::cout << "[battle] " << msg.room << ": server already holds our choice for rqid "
+                  << state.rqid << "\n";
     } else if (msg.type == "error") {
         // |error| is the generic command-failure channel. Only fall back to
         // "default" for genuine choice rejections — a default sent after an
@@ -310,7 +324,10 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
             // stale and it has RE-SENT it: sim/side.ts emitChoiceError emits
             // that prefix exactly when updateRequestForPokemon changed the
             // request, and then calls emitRequest(activeRequest, true) — a
-            // fresh |request| (same rqid, update:true) follows the error. The
+            // fresh |request| (update:true) follows the error, and it carries
+            // a NEW rqid: server/room-battle.ts stamps `++this.rqid` on every
+            // |request| it relays, re-sent or not (the only same-rqid
+            // re-delivery is a reconnect's onConnect). The
             // blind "/choose default" here raced that request: whichever the
             // server processed first stood, and default won often enough to
             // replace searched moves. Let the re-sent request drive a new
@@ -473,6 +490,23 @@ void BattleManager::handleRequest(ActiveBattle& state, const std::string& room,
     auto parsed = Request::parse(json);
     if (!parsed) return;
 
+    // A reconnect re-delivers the CURRENT request with its rqid unchanged
+    // (server/room-battle.ts onConnect; every other |request| carries a new
+    // rqid). If that rqid is already being searched, already answered, or
+    // already held by the server (|sentchoice|), running choose() again
+    // would only burn a 6 s search and draw "too late" — skip it. The
+    // pending choice stays: if the server never got it, the watchdog resend
+    // still covers it.
+    if (parsed->rqid > 0 && parsed->rqid == state.rqid &&
+        (state.choosing || state.pendingChoiceRqid == parsed->rqid ||
+         state.sentChoiceRqid == parsed->rqid)) {
+        std::cout << "[battle] " << room << ": request rqid " << parsed->rqid
+                  << " re-delivered; already handled\n";
+        return;
+    }
+    // A new request supersedes whatever we chose for the previous one.
+    state.pendingChoice.clear();
+    state.pendingChoiceRqid = -1;
     state.rqid = parsed->rqid;
 
     // Record our active's effective speed for the turn-order Scarf inference.
@@ -576,13 +610,14 @@ void BattleManager::workerLoop() {
         if (after == battles_.end()) continue;  // room vanished mid-search
         ActiveBattle& st = after->second;
         // Send only if this request is still the live one: a newer |request|
-        // supersedes ours, and a finished battle needs no choice at all. The
+        // supersedes ours, a finished battle needs no choice at all, and a
+        // reconnect's |sentchoice| means the server already holds one. The
         // rqid check and the send stay under the lock; the decision log and
         // the console line do not need it and are done after — the log's
         // JSON build plus a flushed file write sat under mutex_ on every
         // decision, stalling the websocket thread for every other room.
         bool sent = false;
-        if (!st.over && st.rqid == req.rqid && !choice.empty()) {
+        if (!st.over && st.rqid == req.rqid && st.sentChoiceRqid != req.rqid && !choice.empty()) {
             sendChoiceLocked(st, room, choice, req.rqid);
             sent = true;
         }
