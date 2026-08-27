@@ -261,12 +261,16 @@ Dex Dex::load(const std::string& dataDir) {
     for (const auto& [speciesName, entry] : randbats.items()) {
         RandbatsSet set;
         set.level = entry.value("level", 0);
-        // Note: .items() must be called on an lvalue — a temporary would be
-        // destroyed before the loop body runs.
-        const auto roles = entry.value("roles", nlohmann::json::object());
-        for (const auto& [roleName, role] : roles.items()) {
+        // "roles" is a LIST of {"role": name, ...} since 2026-08-26
+        // (scripts/merge_randbats.py: duplicate role names such as
+        // Forretress's two Bulky Supports stay separate sets, as in the
+        // generator's own sets.json); the older pkmn shape — an OBJECT keyed
+        // by role name — still loads. .items() must be called on an lvalue:
+        // a temporary would be destroyed before the loop body runs.
+        const auto roles = entry.value("roles", nlohmann::json::array());
+        for (const auto& [roleKey, role] : roles.items()) {
             RandbatsRole r;
-            r.name = roleName;
+            r.name = roles.is_array() ? role.value("role", "") : roleKey;
             for (const auto& mv : stringList(role.value("moves", nlohmann::json::array()))) {
                 r.moves.push_back(util::toId(mv));  // stored as ids to match battle protocol
             }

@@ -42,3 +42,6 @@ CMakeUserPresets.json
 compile_commands.json
 .cache/
 .venv/
+
+# scripts/schedule-update-data.ps1 log
+data/update-data.log

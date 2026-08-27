@@ -1,12 +1,20 @@
 # Refreshes the game data the bot depends on.
-# Randbats sets change whenever Showdown updates, so re-run this periodically.
+# Randbats sets change whenever Showdown updates, so re-run this periodically
+# (scripts/schedule-update-data.ps1 registers a monthly Task Scheduler entry;
+# the bot warns at startup when gen9randombattle.json is older than 45 days).
+#
+# gen9randombattle.json is MERGED from two sources by scripts/merge_randbats.py:
+# Showdown's own sets.json (levels, roles, movepools, abilities, tera — the
+# generator's actual input, duplicate role names kept separate) and pkmn's
+# mirror (its empirical per-role item lists + evs/ivs, which sets.json lacks).
 $ErrorActionPreference = "Stop"
 $dataDir = Join-Path $PSScriptRoot "..\data"
+$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) "showdown-bot-data"
+New-Item -ItemType Directory -Force $tmpDir | Out-Null
 
 $files = @{
-    "gen9randombattle.json" = "https://pkmn.github.io/randbats/data/gen9randombattle.json"
-    "pokedex.json"          = "https://play.pokemonshowdown.com/data/pokedex.json"
-    "moves.json"            = "https://play.pokemonshowdown.com/data/moves.json"
+    "pokedex.json" = "https://play.pokemonshowdown.com/data/pokedex.json"
+    "moves.json"   = "https://play.pokemonshowdown.com/data/moves.json"
 }
 
 # Items/abilities are only published as JS ("exports.BattleItems = {...};").
@@ -50,4 +58,19 @@ foreach ($name in $jsFiles.Keys) {
     $kb = [Math]::Round((Get-Item $dest).Length / 1KB)
     Write-Host "  -> $dest ($kb KB)"
 }
+
+# Randbats: the two sources land in the temp dir, the merge writes data/.
+$setsTmp = Join-Path $tmpDir "sets.json"
+$pkmnTmp = Join-Path $tmpDir "pkmn-gen9randombattle.json"
+Write-Host "Downloading Showdown sets.json..."
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/smogon/pokemon-showdown/master/data/random-battles/gen9/sets.json" `
+    -OutFile $setsTmp -UseBasicParsing
+Write-Host "Downloading pkmn gen9randombattle.json..."
+Invoke-WebRequest -Uri "https://pkmn.github.io/randbats/data/gen9randombattle.json" `
+    -OutFile $pkmnTmp -UseBasicParsing
+$python = Get-Command python -ErrorAction SilentlyContinue
+if (-not $python) { throw "python not found on PATH (needed for scripts/merge_randbats.py)" }
+& $python.Source (Join-Path $PSScriptRoot "merge_randbats.py") --sets $setsTmp --pkmn $pkmnTmp `
+    --out (Join-Path $dataDir "gen9randombattle.json")
+if ($LASTEXITCODE -ne 0) { throw "merge_randbats.py failed ($LASTEXITCODE)" }
 Write-Host "Done."
