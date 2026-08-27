@@ -38,10 +38,11 @@ A C++20 bot that plays Gen 9 Random Battles on [Pokémon Showdown](https://play.
 └── docs/                 # Design notes; ROADMAP/strategy/round1-plan are historical
 ```
 
-Repo size note: `decisions.jsonl` (~90 MB, every ladder decision of the main
-account) and `ml/imitation_rows*.jsonl` (~80-220 MB each) are tracked in git
-as measurement provenance. Clones are correspondingly heavy; whether to move
-them to LFS or out of the tree is a policy call, not a build concern.
+Repo size note: the measurement provenance (`decisions.jsonl`, ~90 MB of
+every ladder decision of the main account, and `ml/imitation_rows*.jsonl`,
+~80-220 MB each) was untracked on 2026-08-26 (master plan Step 0). It lives
+in the git-ignored `archive/` directory (`archive/decisions-sessions22-37.jsonl`,
+`archive/ml/imitation_rows*.jsonl`) and in git history before that commit.
 
 ## Prerequisites
 

@@ -71,7 +71,7 @@ ops scripts keep the last paired run's values as documented defaults).
 
   ```
   # 1. rows -> per-candidate features + population tables (two-pass)
-  build/release/policy-featurize --rows ml/imitation_rows_v3.jsonl \
+  build/release/policy-featurize --rows archive/ml/imitation_rows_v3.jsonl \
       --data-dir data -o policy_feats.jsonl --tables policy_tables.json
 
   # 2. listwise-softmax training of the 47-32-1 scorer (numpy only)
@@ -88,7 +88,7 @@ ops scripts keep the last paired run's values as documented defaults).
   build + ctest (policy-prior-test pins the C++ forward pass against the
   header's regenerated kTestInputs/kTestOutputs; its golden prior pins
   auto-skip on a non-shipped net). Reconstruction benchmark 2026-08-18 on
-  ml/imitation_rows_v3.jsonl: held-out top-1 0.329 / top-3 0.631 vs the
+  archive/ml/imitation_rows_v3.jsonl: held-out top-1 0.329 / top-3 0.631 vs the
   shipped header's 0.318 / 0.628. The shipped net only changes after a
   pool gauntlet + paired validation (CLAUDE.md methodology) — do not
   overwrite `policy_net.h` outside such a round. Retraining on more data

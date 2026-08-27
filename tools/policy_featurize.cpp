@@ -4,7 +4,7 @@
 // train and serve featurizers can never drift apart again.
 //
 // Usage:
-//   policy-featurize --rows ml/imitation_rows_v3.jsonl --data-dir data
+//   policy-featurize --rows archive/ml/imitation_rows_v3.jsonl --data-dir data
 //                    -o features.jsonl --tables tables.json [--train-pct 80]
 //
 // Candidate set per decision, mirroring what live inference scores (the live

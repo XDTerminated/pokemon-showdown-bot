@@ -102,7 +102,8 @@ ml/
   rejected.jsonl        # fetched-but-discarded ids (never re-requested)
   corpus/<id>.json      # full replay JSON incl. log + inputlog
   calibration.json      # output of tools/ml/calibrate_winprob.py
-  imitation_rows*.jsonl # replay-extract output (tracked; large)
+  imitation_rows*.jsonl # replay-extract output (untracked since 2026-08-26;
+                        # the 2026-08 rows live in archive/ml/)
 ```
 
 The corpus itself is intentionally **not committed** (large, regenerable).

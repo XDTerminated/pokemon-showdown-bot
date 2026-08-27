@@ -29,3 +29,16 @@ ab/bin/
 # Python
 __pycache__/
 *.pyc
+
+# Bot runtime: every instance writes its decision log into its cwd
+decisions.jsonl
+
+# Untracked measurement provenance (Step 0 of docs/master-plan-2026-08-26.md):
+# archive/decisions-sessions22-37.jsonl and archive/ml/imitation_rows*.jsonl
+archive/
+
+# Local CMake / tooling state
+CMakeUserPresets.json
+compile_commands.json
+.cache/
+.venv/
