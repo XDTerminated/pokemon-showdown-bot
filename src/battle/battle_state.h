@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -10,7 +11,31 @@
 #include "battle/request.h"
 #include "protocol/message.h"
 
+namespace data {
+class Dex;
+}
+
 namespace battle {
+
+class BeliefTracker;
+
+// Value-semantics holder of the belief tracker (deep copy: the manager's
+// per-decision snapshot must not share beliefs with the live state). Defined
+// in belief_tracker.cpp, which is where BeliefTracker is complete.
+class BeliefTrackerBox {
+public:
+    BeliefTrackerBox();
+    ~BeliefTrackerBox();
+    BeliefTrackerBox(const BeliefTrackerBox&);
+    BeliefTrackerBox& operator=(const BeliefTrackerBox&);
+    BeliefTrackerBox(BeliefTrackerBox&&) noexcept;
+    BeliefTrackerBox& operator=(BeliefTrackerBox&&) noexcept;
+    BeliefTracker& get() { return *p_; }
+    const BeliefTracker& get() const { return *p_; }
+
+private:
+    std::unique_ptr<BeliefTracker> p_;
+};
 
 // Turn-counted volatiles of a mon ON THE FIELD, as the log exposes them
 // (Step 3 / S18). Each countdown is the server's remaining duration as of the
@@ -193,7 +218,15 @@ public:
     // Back to a never-seen-anything state. A reconnect re-join replays the
     // whole battle log after a second |init|; observing it on top of the live
     // state doubled every counter (PP clicks, spikes layers, action log).
-    void reset() { *this = BattleState{}; }
+    void reset();
+
+    // The live belief state (Step 7): one OpponentBelief per opponent mon,
+    // parallel to opponentTeam(), fed by observe() from the same lines.
+    // Inert until a dex is attached (setDex): tests and offline tools that
+    // never attach one see exactly the pre-Step-7 state. The pointer
+    // survives reset() (a reconnect replays the log into a fresh state).
+    void setDex(const data::Dex* dex);
+    const BeliefTracker& beliefs() const { return beliefs_.get(); }
 
     const std::string& ourSide() const { return ourSide_; }  // "p1"/"p2", "" if unknown
 
@@ -313,6 +346,8 @@ private:
     void observeActiveLine(const protocol::Message& msg);
     void observeOurSideLine(const protocol::Message& msg);
     void observeOpponentLine(const protocol::Message& msg);
+    // observe() minus the belief tracker's before/after hooks.
+    void observeLine(const protocol::Message& msg, const std::string& ourUserId);
     void handleOpponentSwitch(const protocol::Message& msg);
     // |replace|: Illusion broke -- the mon on the field was never the species
     // we had been recording under; move the evidence to the real one.
@@ -388,6 +423,7 @@ private:
     // Pack popped (|-enditem| precedes the switch) or Emergency Exit / Wimp
     // Out fired. Cleared by |turn| and by any |move| of theirs.
     bool oppSwitchForced_ = false;
+    BeliefTrackerBox beliefs_;
 };
 
 }  // namespace battle
