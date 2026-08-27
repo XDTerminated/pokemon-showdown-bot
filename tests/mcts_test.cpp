@@ -130,5 +130,196 @@ int main(int argc, char** argv) {
         CHECK(mcts::legalityKey(charge) != base);
     }
 
+    // --- Step 7 (gate_tree_replacement): a forced-choice node appears
+    // exactly when a faint leaves a bench to choose from. Their Heatran at
+    // 1 HP dies to EQ turn 1 with two living bench mons behind it. ---
+    {
+        search::SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "dragonclaw"}));
+        search::SimMon dying = makeMon(dex, "Heatran", 80, {"magmastorm"});
+        dying.c.hpPercent = 1;
+        s.them.mons.push_back(dying);
+        s.them.mons.push_back(makeMon(dex, "Corviknight", 80, {"bravebird"}));
+        s.them.mons.push_back(makeMon(dex, "Excadrill", 80, {"ironhead"}));
+        search::RootContext on;
+        on.treeReplacement = true;
+        mcts::SearchStats st;
+        mcts::SearchOptions o;
+        o.maxIterations = 400;
+        o.seed = 3;
+        o.stats = &st;
+        const auto policy = mcts::runSearch(s, dex, o, nullptr, on);
+        CHECK(!policy.empty() && st.iterations == 400);
+        CHECK(st.replacementNodes > 0);
+        // Flag off: the greedy physics replace inside the turn, no such node.
+        mcts::SearchStats off;
+        o.stats = &off;
+        (void)mcts::runSearch(s, dex, o, nullptr, search::kNoRoot);
+        CHECK(off.replacementNodes == 0);
+        // Flag on with NO bench (a true 1v1): the faint ends the game, no
+        // replacement is owed, no forced-choice node.
+        search::SimState lone = s;
+        lone.them.mons.resize(1);
+        mcts::SearchStats none;
+        o.stats = &none;
+        (void)mcts::runSearch(lone, dex, o, nullptr, on);
+        CHECK(none.replacementNodes == 0);
+        // The output policy stays keyed by move: no pivot rows here, and
+        // the two moves plus nothing else.
+        CHECK(policy.size() == 2);
+    }
+
+    // --- Step 7: a pivot's targets are rows of the tree (Action::pivotTo)
+    // and fold back into ONE root row per move. ---
+    {
+        search::SimState s;
+        s.us.mons.push_back(makeMon(dex, "Scizor", 80, {"uturn", "bulletpunch"}));
+        s.us.mons.push_back(makeMon(dex, "Slowbro", 80, {"scald"}));
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        // (Heatran only sets rocks: a Magma Storm would KO Scizor before the
+        // slower U-turn ever fires.)
+        s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"stealthrock"}));
+        const std::vector<search::Action> rows = search::expandPivotTargets(
+            {search::Action::move("uturn"), search::Action::move("bulletpunch")}, s.us);
+        CHECK(rows.size() == 3);
+        CHECK(rows[0].moveId == "uturn" && rows[0].pivotTo == 1);
+        CHECK(rows[1].moveId == "uturn" && rows[1].pivotTo == 2);
+        CHECK(rows[2].moveId == "bulletpunch" && rows[2].pivotTo == -1);
+        // Two targets, two canonical keys; the plain move a third.
+        CHECK(mcts::canonicalActionKey(rows[0], s.us) != mcts::canonicalActionKey(rows[1], s.us));
+        CHECK(mcts::canonicalActionKey(rows[0], s.us) !=
+              mcts::canonicalActionKey(search::Action::move("uturn"), s.us));
+        search::RootContext on;
+        on.treeReplacement = true;
+        mcts::SearchOptions o;
+        o.maxIterations = 300;
+        o.seed = 5;
+        const auto policy = mcts::runSearch(s, dex, o, nullptr, on);
+        int uturnRows = 0;
+        double weight = 0;
+        for (const auto& e : policy) {
+            weight += e.weight;
+            if (e.action.moveId == "uturn") ++uturnRows;
+        }
+        CHECK(uturnRows == 1);  // folded (tera rows: Scizor has no tera here)
+        CHECK(std::abs(weight - 300.0) < 1e-9);
+        // The sim honours the chosen target: U-turn into slot 2 brings
+        // Blissey in, not the greedy Slowbro/Blissey pick.
+        search::Action toBlissey = search::Action::move("uturn");
+        toBlissey.pivotTo = 2;
+        const search::SimState next =
+            search::simulateTurn(s, toBlissey, search::Action::move("stealthrock"), dex, nullptr);
+        CHECK(next.us.active == 2);
+    }
+
+    // --- Step 7 (gate_shared_tree): canonical keys do not depend on the
+    // move-list order; the shared tree pools K worlds, is deterministic
+    // under a seed, and skips union actions illegal in the drawn world. ---
+    {
+        search::SimState a;
+        a.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "dragonclaw"}));
+        a.us.mons.push_back(makeMon(dex, "Slowbro", 80, {"scald"}));
+        a.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm", "earthpower"}));
+        search::SimState b = a;
+        b.them.mons[0].moves = {"earthpower", "flashcannon"};
+        // Keys: a move by symbol (+ tera), a switch by the slot's species.
+        CHECK(mcts::canonicalActionKey(search::Action::move("earthpower"), a.them) ==
+              mcts::canonicalActionKey(search::Action::move("earthpower"), b.them));
+        CHECK(mcts::canonicalActionKey(search::Action::move("earthpower", true), a.them) !=
+              mcts::canonicalActionKey(search::Action::move("earthpower"), a.them));
+        CHECK(mcts::canonicalActionKey(search::Action::switchIn(1), a.us) ==
+              mcts::canonicalActionKey(search::Action::switchIn(1), b.us));
+        search::SimState c = a;
+        c.us.mons[1] = makeMon(dex, "Blissey", 80, {"seismictoss"});
+        CHECK(mcts::canonicalActionKey(search::Action::switchIn(1), a.us) !=
+              mcts::canonicalActionKey(search::Action::switchIn(1), c.us));
+
+        search::RootContext ca, cb;
+        mcts::SearchOptions o;
+        o.maxIterations = 400;
+        o.seed = 9;
+        mcts::SearchStats st;
+        o.stats = &st;
+        int iters = 0;
+        const auto p1 = mcts::runSharedSearch({&a, &b}, {&ca, &cb}, dex, o, &iters);
+        CHECK(iters == 400 && st.iterations == 400);
+        // Their union at the root has three moves; each world sees two —
+        // the odd one out is skipped for that world's iterations.
+        CHECK(st.illegalSkips > 0);
+        double weight = 0, mix = 0;
+        for (const auto& e : p1) {
+            weight += e.weight;
+            mix += e.mixProb;
+        }
+        CHECK(std::abs(weight - 400.0) < 1e-9);  // all iterations pooled in one table
+        CHECK(std::abs(mix - 1.0) < 1e-6);
+        // Determinism: the same seed reproduces the table exactly.
+        mcts::SearchStats st2;
+        o.stats = &st2;
+        const auto p2 = mcts::runSharedSearch({&a, &b}, {&ca, &cb}, dex, o, &iters);
+        CHECK(p1.size() == p2.size());
+        bool same = p1.size() == p2.size();
+        for (size_t i = 0; same && i < p1.size(); ++i) {
+            same = p1[i].weight == p2[i].weight && p1[i].avgScore == p2[i].avgScore &&
+                   p1[i].mixProb == p2[i].mixProb;
+        }
+        CHECK(same);
+        // Identical worlds: nothing is ever illegal.
+        mcts::SearchStats st3;
+        o.stats = &st3;
+        (void)mcts::runSharedSearch({&a, &a}, {&ca, &ca}, dex, o, &iters);
+        CHECK(st3.illegalSkips == 0);
+        // K = 1 through the shared entry point IS runSearch (same seed, same
+        // table): the per-world tree is the shared tree with one world.
+        const auto single = mcts::runSearch(a, dex, o, nullptr, ca);
+        const auto shared1 = mcts::runSharedSearch({&a}, {&ca}, dex, o, nullptr);
+        bool eq = single.size() == shared1.size();
+        for (size_t i = 0; eq && i < single.size(); ++i) {
+            eq = single[i].weight == shared1[i].weight && single[i].mixProb == shared1[i].mixProb;
+        }
+        CHECK(eq);
+        // Root-parallel replicas: the total iteration count is the budget
+        // and a fixed seed still reproduces the merged table.
+        o.threads = 2;
+        o.stats = nullptr;
+        int it2 = 0;
+        const auto t1 = mcts::runSharedSearch({&a, &b}, {&ca, &cb}, dex, o, &it2);
+        CHECK(it2 == 400);
+        const auto t2 = mcts::runSharedSearch({&a, &b}, {&ca, &cb}, dex, o, nullptr);
+        bool sameT = t1.size() == t2.size();
+        for (size_t i = 0; sameT && i < t1.size(); ++i) {
+            sameT = t1[i].weight == t2[i].weight && t1[i].mixProb == t2[i].mixProb;
+        }
+        CHECK(sameT);
+        double wt = 0;
+        for (const auto& e : t1) wt += e.weight;
+        CHECK(std::abs(wt - 400.0) < 1e-9);
+    }
+
+    // --- Step 7 (gate_interior_rm): regret matching takes over the descent
+    // once a node's table is populated; the root mix stays a distribution. ---
+    {
+        search::SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "swordsdance"}));
+        s.us.mons.push_back(makeMon(dex, "Slowbro", 80, {"scald"}));
+        s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm", "earthpower"}));
+        mcts::SearchOptions o;
+        o.maxIterations = 600;
+        o.seed = 21;
+        o.interiorRm = true;
+        mcts::SearchStats st;
+        o.stats = &st;
+        const auto policy = mcts::runSearch(s, dex, o);
+        CHECK(st.interiorRmPicks > 0);
+        double mix = 0;
+        for (const auto& e : policy) mix += e.mixProb;
+        CHECK(std::abs(mix - 1.0) < 1e-6);
+        mcts::SearchStats off;
+        o.interiorRm = false;
+        o.stats = &off;
+        (void)mcts::runSearch(s, dex, o);
+        CHECK(off.interiorRmPicks == 0);
+    }
+
     return finishSuite("mcts");
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -9,11 +10,18 @@
 namespace bot::mcts {
 
 // Legality fingerprint of a position: what each active may click right now
-// (lock state, recharge, Taunt / Heal Block / Throat Chop, switch vetoes).
-// Part of the child key so a node built under one lock state is never
-// descended with a state whose legal action set differs (the frozen action
-// lists would otherwise index a move the other state cannot make).
+// (lock state, recharge, Taunt / Heal Block / Throat Chop, switch vetoes,
+// and — Step 7 — whether the side owes a replacement). Part of the child
+// key so a node built under one lock state is never descended with a state
+// whose legal action set differs (the frozen action lists would otherwise
+// index a move the other state cannot make).
 [[nodiscard]] uint64_t legalityKey(const search::SimState& s);
+
+// Canonical action id (Step 7, the shared information-set tree): a key that
+// depends on WHAT the action is, never on the sampled world's move-list
+// order — a move by its symbol (+ tera, + pivot target species), a switch by
+// the species in the slot. Two worlds' nodes pool their statistics per key.
+[[nodiscard]] uint64_t canonicalActionKey(const search::Action& a, const search::SimSide& side);
 
 // Root policy entry: one of OUR actions with its accumulated visit share.
 struct PolicyEntry {
@@ -33,6 +41,20 @@ struct PolicyEntry {
 [[nodiscard]] std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q,
                                                  int iterations = 2000);
 
+// What one search did (tests / audits): filled when SearchOptions::stats is
+// set. Counts are summed over the replicas of a threaded shared search.
+struct SearchStats {
+    int iterations = 0;
+    // Step 7 forced-choice (replacement) nodes visited — 0 unless
+    // RootContext::treeReplacement is on AND a faint left a bench to choose.
+    int replacementNodes = 0;
+    // Shared tree: root-union actions that were illegal in the drawn world
+    // and therefore skipped for that iteration (summed over iterations).
+    int illegalSkips = 0;
+    // Iterations that used a regret-matching strategy at some interior node.
+    int interiorRmPicks = 0;
+};
+
 // How long one runSearch runs and which dice it rolls.
 struct SearchOptions {
     int timeBudgetMs = 0;   // wall clock; 0 = no clock (iterations only)
@@ -43,6 +65,12 @@ struct SearchOptions {
     // (root, seed, iteration count) — what golden replays and the serial-
     // vs-parallel identity test rely on.
     std::optional<unsigned> seed;
+    // Step 7 (gate_interior_rm): regret matching at interior nodes once a
+    // node's joint table is populated (UCB1 / PUCT before that).
+    bool interiorRm = false;
+    // Shared tree only: replicas run in parallel (see runSharedSearch).
+    int threads = 1;
+    SearchStats* stats = nullptr;  // optional readout
 };
 
 // Decoupled-UCT MCTS over the turn simulator (research: foul-play/poke-engine).
@@ -65,5 +93,22 @@ struct SearchOptions {
     o.timeBudgetMs = timeBudgetMs;
     return runSearch(root, dex, o);
 }
+
+// Step 7 (gate_shared_tree): ONE information-set tree over K sampled worlds.
+// Nodes are keyed by canonical action ids; each iteration draws a world (a
+// deterministic quota schedule by RootContext::worldWeight — round-robin
+// when the weights are equal), descends the shared tree re-simulating in
+// that world, and only that world's legal actions are eligible (union
+// actions illegal in the drawn world are skipped: the information-set
+// abstraction). The root joint table pools every world and RM+ runs once
+// on it. `opts.maxIterations` is the TOTAL over worlds; `opts.threads`
+// replicas (root-parallel: independent trees, seeds derived from
+// opts.seed, root tables merged by key before the one RM+) share the
+// budget — the serial result is a pure function of (roots, seed,
+// iterations). runSearch is this with K = 1.
+[[nodiscard]] std::vector<PolicyEntry> runSharedSearch(
+    const std::vector<const search::SimState*>& roots,
+    const std::vector<const search::RootContext*>& ctxs, const data::Dex& dex,
+    const SearchOptions& opts, int* iterationsOut = nullptr);
 
 }  // namespace bot::mcts
