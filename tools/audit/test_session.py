@@ -101,6 +101,57 @@ def test_buckets_and_outcomes():
         assert round(got[2].get("v") or 0, 3) == 0
 
 
+def test_sprt_verdicts_and_bounds():
+    import sprt
+    # Symmetric 5% errors: bounds at +/- ln(19).
+    r = sprt.sprt(0, 0)
+    assert r.verdict == "continue" and abs(r.upper - math.log(19)) < 1e-9
+    assert abs(r.lower + math.log(19)) < 1e-9
+    assert abs(r.p1 - sprt.elo_to_winrate(35)) < 1e-12
+    # A lopsided record crosses the matching boundary; an even one never does.
+    assert sprt.sprt(60, 20).verdict == "H1"
+    assert sprt.sprt(20, 60).verdict == "H0"
+    assert sprt.sprt(30, 30).verdict == "continue"
+    # ...and a long even record DOES reject a +35 Elo edge (that is the point).
+    assert sprt.sprt(300, 300).verdict == "H0"
+    # The LLR is exactly W ln(p1/p0) + L ln((1-p1)/(1-p0)).
+    r = sprt.sprt(10, 5, p0=0.5, p1=0.6)
+    assert abs(r.llr - (10 * math.log(1.2) + 5 * math.log(0.8))) < 1e-12
+    # Elo parameterization and the CLI exit codes.
+    assert abs(sprt.elo_to_winrate(0) - 0.5) < 1e-12
+    assert sprt.main(["--wins", "60", "--losses", "20"]) == 2
+    assert sprt.main(["--wins", "20", "--losses", "60"]) == 1
+    assert sprt.main(["--wins", "30", "--losses", "30", "--elo1", "35"]) == 0
+    # Planning numbers are finite and larger under the harder hypothesis gap.
+    e1 = sprt.expected_games(0.5, 0.55, 0.05, 0.05, 0.55)
+    e2 = sprt.expected_games(0.5, 0.60, 0.05, 0.05, 0.60)
+    assert 0 < e2 < e1 < 10000
+    for bad in ((0.5, 0.5), (0.0, 0.6), (0.5, 1.0)):
+        try:
+            sprt.sprt(1, 1, p0=bad[0], p1=bad[1])
+            assert False, "expected ValueError"
+        except ValueError:
+            pass
+
+
+def test_bootstrap_ci_brackets_point_estimate():
+    import random
+    rnd = random.Random(7)
+    rows_a = [(1300 + rnd.randint(-100, 100), rnd.random() < 0.6) for _ in range(150)]
+    rows_b = [(1300 + rnd.randint(-100, 100), rnd.random() < 0.5) for _ in range(150)]
+    lo, hi = session.bootstrap_diff_ci(rows_a, rows_b, reps=400, seed=3)
+    assert lo < hi
+    ea, _ = session.Session._implied([o for o, _ in rows_a], sum(w for _, w in rows_a))
+    eb, _ = session.Session._implied([o for o, _ in rows_b], sum(w for _, w in rows_b))
+    assert lo < ea - eb < hi
+    # Same seed -> same interval; empty side -> nan.
+    assert session.bootstrap_diff_ci(rows_a, rows_b, reps=400, seed=3) == (lo, hi)
+    assert all(math.isnan(x) for x in session.bootstrap_diff_ci([], rows_b))
+    # A wider level gives a narrower interval.
+    lo80, hi80 = session.bootstrap_diff_ci(rows_a, rows_b, reps=400, seed=3, level=0.8)
+    assert lo <= lo80 and hi80 <= hi
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
