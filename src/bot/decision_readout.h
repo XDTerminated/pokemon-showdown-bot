@@ -32,6 +32,40 @@ enum class Stage {
 };
 const char* toString(Stage s);
 
+// The historical `reason` text of the stages whose reason is a pure label
+// (no numbers, no sub-case). Kept byte-identical so old logs still parse;
+// nullptr for the stages that compose their reason (bailout sub-cases,
+// opening, switch score, search v=/d=, fallback).
+inline const char* stageLabel(Stage s) {
+    switch (s) {
+        case Stage::Wait:
+            return "bailout: wait";
+        case Stage::TeamPreview:
+            return "bailout: team preview";
+        case Stage::Recharge:
+            return "bailout: recharge turn";
+        case Stage::Forced:
+            return "forced: only move";
+        case Stage::GuaranteedKO:
+            return "guaranteed KO";
+        case Stage::PriorityFinisher:
+            return "priority finisher";
+        case Stage::SackHold:
+            return "hold vs unbreakable";
+        case Stage::SackRevenge:
+            return "switch-revenge after sack cap";
+        case Stage::Sack:
+            return "switch-sack lowest-hp chipper vs sweeper";
+        default:
+            return nullptr;
+    }
+}
+
+// Either endgame solver decided.
+inline bool endgameStage(Stage s) {
+    return s == Stage::Endgame1v1 || s == Stage::EndgameChanceFree;
+}
+
 // One world's share of a root candidate row.
 struct CandidateWorld {
     double visits = 0;       // MCTS visits (endgame: 1 = the world solved)
@@ -56,6 +90,11 @@ struct CandidateRow {
 struct DecisionReadout {
     Stage stage = Stage::Bailout;
     std::string reason;  // one-line rationale (the historical `reason` string)
+    // Record a pure-label stage: the stage id and its historical reason text.
+    void decide(Stage s) {
+        stage = s;
+        reason = stageLabel(s);
+    }
     // The search's root value and its delta vs the root eval. Unset when a
     // shortcut answered before any search ran (logged as null).
     std::optional<double> v;

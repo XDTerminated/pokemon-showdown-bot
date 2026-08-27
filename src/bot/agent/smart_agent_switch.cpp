@@ -160,8 +160,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
                 if (!hold || c.survivalMargin > hold->survivalMargin) hold = &c;
             }
             turnsSinceSwitch_ = 0;
-            readout_.stage = Stage::SackHold;
-            readout_.reason = "hold vs unbreakable";
+            readout_.decide(Stage::SackHold);
             readout_.threatTypical = hold->thrTypical;
             readout_.threatMax = hold->thrMax;
             return "switch " + std::to_string(hold->index + 1);
@@ -195,12 +194,10 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
             // Sack cap reached and nobody earns the feed: the best revenge
             // candidate goes, even if doomed — it at least threatens a KO
             // instead of donating another free turn.
-            readout_.stage = Stage::SackRevenge;
-            readout_.reason = "switch-revenge after sack cap";
+            readout_.decide(Stage::SackRevenge);
         } else {
             ++sacksAgainst_[oppId];
-            readout_.stage = Stage::Sack;
-            readout_.reason = "switch-sack lowest-hp chipper vs sweeper";
+            readout_.decide(Stage::Sack);
         }
         readout_.threatTypical = sack->thrTypical;
         readout_.threatMax = sack->thrMax;

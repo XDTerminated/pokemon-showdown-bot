@@ -647,13 +647,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     predictCache_.clear();
     readout_ = DecisionReadout{};
     if (req.wait) {
-        readout_.stage = Stage::Wait;
-        readout_.reason = "bailout: wait";
+        readout_.decide(Stage::Wait);
         return "";
     }
     if (req.teamPreview) {
-        readout_.stage = Stage::TeamPreview;
-        readout_.reason = "bailout: team preview";
+        readout_.decide(Stage::TeamPreview);
         return "default";
     }
     if (req.forceSwitch) return pickSwitch(req, state);
@@ -668,8 +666,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // dropping through every filter to a blind "default".
     for (size_t i = 0; i < req.moves.size(); ++i) {
         if (req.moves[i].id == "recharge" && !req.moves[i].disabled) {
-            readout_.stage = Stage::Recharge;
-            readout_.reason = "bailout: recharge turn";
+            readout_.decide(Stage::Recharge);
             // Forced turn, but log a real pwin instead of the -1 sentinel
             // (it polluted the training rows and every pwin-trace audit).
             readout_.pwin = contextPWin(req, state, 0.0);
@@ -1103,8 +1100,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // still goes through the search: its root sim feeds the decision log and
     // the tera decision.)
     if (evals.size() == 1 && req.trapped) {
-        readout_.stage = Stage::Forced;
-        readout_.reason = "forced: only move";
+        readout_.decide(Stage::Forced);
         return withTera(evals[0]);
     }
 
@@ -1293,8 +1289,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // seq230). Being wrong while slower is a free death.
         if (bestKO.e && !immuneSwitchIn &&
             ((outspeedMaybe && !theyCanPriorityKOUs) || threat.maxPercent < ourHp - 15)) {
-            readout_.stage = Stage::GuaranteedKO;
-            readout_.reason = "guaranteed KO";
+            readout_.decide(Stage::GuaranteedKO);
             return withTera(*bestKO.e);
         }
     }
@@ -1317,8 +1312,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             const double prio = effectivePriority(*e.data, e.option->id, us);
             if (prio > 0 && prio > theirLethalPriority && e.damage.maxDamage > 0 &&
                 e.damage.guaranteedKO(oppHp)) {
-                readout_.stage = Stage::PriorityFinisher;
-                readout_.reason = "priority finisher";
+                readout_.decide(Stage::PriorityFinisher);
                 return withTera(e);
             }
         }

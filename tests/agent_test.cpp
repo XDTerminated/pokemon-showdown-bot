@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
             const battle::BattleState state = makeState(base);
             bot::SmartAgent agent(dex, 2);
             CHECK(agent.choose(req, state) == "move 1");
-            CHECK(agent.readout().reason == "guaranteed KO");
+            CHECK(agent.readout().stage == bot::Stage::GuaranteedKO);
             // Gate flags (docs/gates.md): gate_gko off routes the same
             // position through the search (the click still lands, the stage
             // does not), all other gates untouched.
@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
             bot::SmartAgent noGko(dex, gated);
             noGko.seed(3);
             CHECK(noGko.choose(req, state) == "move 1");
-            CHECK(noGko.readout().reason != "guaranteed KO");
+            CHECK(noGko.readout().stage != bot::Stage::GuaranteedKO);
             CHECK(noGko.readout().reason.rfind("search", 0) == 0);
         }
         {  // EQ-immune Corviknight on their bench, EQ our only damaging move
@@ -128,7 +128,7 @@ int main(int argc, char** argv) {
                           "|switch|p2a: Foe|Magnezone, L80|100/100\n");
             bot::SmartAgent agent(dex, 2);
             agent.choose(req, state);
-            CHECK(agent.readout().reason != "guaranteed KO");
+            CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
         }
         {  // Same immune bench mon, but Stone Edge answers Corviknight: take
            // the free KO — if they switch the immune mon in, we hit it next
@@ -143,7 +143,7 @@ int main(int argc, char** argv) {
                 makeSlot(dex, "Garchomp", 80, {"earthquake", "stoneedge"}, 100, true);
             bot::SmartAgent agent(dex, 2);
             CHECK(agent.choose(reqWithAnswer, state) == "move 1");
-            CHECK(agent.readout().reason == "guaranteed KO");
+            CHECK(agent.readout().stage == bot::Stage::GuaranteedKO);
         }
     }
 
@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
         bot::SmartAgent agent(dex, 2);
         agent.choose(req, state);
-        CHECK(agent.readout().reason != "guaranteed KO");
+        CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
     }
 
     // --- Revenge bonus is ADDITIVE: the opponent's Corviknight sits at 18%;
@@ -229,7 +229,7 @@ int main(int argc, char** argv) {
         bot::SmartAgent fresh(dex, 2);  // fresh sack memory
         fresh.seed(1);
         CHECK(fresh.choose(req, state) == "switch 4");
-        CHECK(fresh.readout().reason == "switch-sack lowest-hp chipper vs sweeper");
+        CHECK(fresh.readout().stage == bot::Stage::Sack);
     }
 
     // --- predictSet: role.moves is the POOL the generator draws 4 from, so a
@@ -759,7 +759,7 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 30, true));
         bot::SmartAgent agent(dex, 2);
         CHECK(agent.choose(req, state) == "move 1");
-        CHECK(agent.readout().reason != "guaranteed KO");
+        CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
     }
 
     // --- Sack memory: after ONE sack against the same enemy mon, the next
@@ -797,7 +797,7 @@ int main(int argc, char** argv) {
         first.team.push_back(makeSlot(dex, "Gengar", 81, {"shadowball"}, 70, false));
         first.team.push_back(makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
         CHECK(agent.choose(first, state) == "switch 2");  // Torkoal: lowest-HP chipper
-        CHECK(agent.readout().reason == "switch-sack lowest-hp chipper vs sweeper");
+        CHECK(agent.readout().stage == bot::Stage::Sack);
 
         battle::Request second;
         second.forceSwitch = true;
@@ -805,7 +805,7 @@ int main(int argc, char** argv) {
         second.team.push_back(makeSlot(dex, "Gengar", 81, {"shadowball"}, 70, false));
         second.team.push_back(makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
         CHECK(agent.choose(second, state) == "switch 3");  // revenge, not another feed
-        CHECK(agent.readout().reason == "switch-revenge after sack cap");
+        CHECK(agent.readout().stage == bot::Stage::SackRevenge);
 
         // A FRESH agent (no sack memory) would have fed Gengar instead.
         bot::SmartAgent fresh(dex, 2);
@@ -848,7 +848,7 @@ int main(int argc, char** argv) {
         first.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 80, false));
         first.team.push_back(makeSlot(dex, "Hippowdon", 80, {"earthquake"}, 95, false));
         CHECK(agent.choose(first, state) == "switch 2");  // sack 1: Torkoal
-        CHECK(agent.readout().reason == "switch-sack lowest-hp chipper vs sweeper");
+        CHECK(agent.readout().stage == bot::Stage::Sack);
 
         battle::Request second;
         second.forceSwitch = true;
@@ -856,7 +856,7 @@ int main(int argc, char** argv) {
         second.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 80, false));
         second.team.push_back(makeSlot(dex, "Hippowdon", 80, {"earthquake"}, 95, false));
         CHECK(agent.choose(second, state) == "switch 2");  // sack 2: Slowbro earns
-        CHECK(agent.readout().reason == "switch-sack lowest-hp chipper vs sweeper");
+        CHECK(agent.readout().stage == bot::Stage::Sack);
 
         battle::Request third;
         third.forceSwitch = true;
@@ -864,12 +864,12 @@ int main(int argc, char** argv) {
         third.team.push_back(makeSlot(dex, "Heatran", 80, {"lavaplume"}, 35, false));
         third.team.push_back(makeSlot(dex, "Hippowdon", 80, {"earthquake"}, 95, false));
         CHECK(agent.choose(third, state) == "switch 3");  // capped: hold, no feed
-        CHECK(agent.readout().reason.rfind("switch-pick", 0) == 0);
+        CHECK(agent.readout().stage == bot::Stage::SwitchPick);
 
         // A FRESH agent (no sack memory) would have fed Heatran instead.
         bot::SmartAgent fresh18(dex, 2);
         CHECK(fresh18.choose(third, state) == "switch 2");
-        CHECK(fresh18.readout().reason == "switch-sack lowest-hp chipper vs sweeper");
+        CHECK(fresh18.readout().stage == bot::Stage::Sack);
     }
 
     // --- teraFlipsDefense fires from the possible-move UNION, not just the
@@ -952,7 +952,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 3; ++i) {
             bot::SmartAgent fresh(dex, 2);  // fresh sack memory each try
             CHECK(fresh.choose(req, state) == "switch 2");
-            CHECK(fresh.readout().reason == "switch-sack lowest-hp chipper vs sweeper");
+            CHECK(fresh.readout().stage == bot::Stage::Sack);
         }
 
         // Survive-to-move: slow Torkoal (40%, chips but dies before acting)
@@ -1075,7 +1075,7 @@ int main(int argc, char** argv) {
                 "|-damage|p2a: Foe|20/100\n");
             bot::SmartAgent agent(dex, 2);
             CHECK(agent.choose(req, state) == "move 1");
-            CHECK(agent.readout().reason == "guaranteed KO");
+            CHECK(agent.readout().stage == bot::Stage::GuaranteedKO);
         }
         {  // Roost in the union + they move first: Seismic Toss covers 20%
            // but not 20+50 — no shortcut, the search prices it. (Slower
@@ -1093,7 +1093,7 @@ int main(int argc, char** argv) {
                 "|-damage|p2a: Foe|20/100\n");
             bot::SmartAgent agent(dex, 2);
             agent.choose(req, state);
-            CHECK(agent.readout().reason != "guaranteed KO");
+            CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
         }
         {  // Wish is NOT immediate recovery: it lands the turn AFTER the
            // click, so it can never beat this turn's KO — a slow gKO into a
@@ -1114,7 +1114,7 @@ int main(int argc, char** argv) {
                 "|-damage|p2a: Foe|10/100\n");
             bot::SmartAgent agent(dex, 2);
             CHECK(agent.choose(req, state) == "move 1");
-            CHECK(agent.readout().reason == "guaranteed KO");
+            CHECK(agent.readout().stage == bot::Stage::GuaranteedKO);
         }
     }
 
@@ -1134,7 +1134,7 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
         bot::SmartAgent agent(dex, 2);
         agent.choose(req, state);
-        CHECK(agent.readout().reason != "guaranteed KO");
+        CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
     }
 
     // --- gKO accuracy hardening: when they can KO us back, a sub-100
@@ -1154,7 +1154,7 @@ int main(int argc, char** argv) {
         reqAir.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
         bot::SmartAgent agent(dex, 2);
         agent.choose(reqAir, state);
-        CHECK(agent.readout().reason != "guaranteed KO");
+        CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
 
         battle::Request reqSB;
         reqSB.moves.push_back({"shadowball", 16, false});
@@ -1162,7 +1162,7 @@ int main(int argc, char** argv) {
         reqSB.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
         bot::SmartAgent agent2(dex, 2);
         CHECK(agent2.choose(reqSB, state) == "move 1");
-        CHECK(agent2.readout().reason == "guaranteed KO");
+        CHECK(agent2.readout().stage == bot::Stage::GuaranteedKO);
     }
 
     // --- Sack breakability gate: when NO living mon's best chip per turn
@@ -1198,7 +1198,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 3; ++i) {
             bot::SmartAgent fresh(dex, 2);
             CHECK(fresh.choose(req, state).rfind("switch", 0) == 0);
-            CHECK(fresh.readout().reason == "hold vs unbreakable");
+            CHECK(fresh.readout().stage == bot::Stage::SackHold);
         }
 
         battle::Request breakable = req;
@@ -1206,7 +1206,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 3; ++i) {
             bot::SmartAgent fresh(dex, 2);
             fresh.choose(breakable, state);
-            CHECK(fresh.readout().reason == "switch-sack lowest-hp chipper vs sweeper");
+            CHECK(fresh.readout().stage == bot::Stage::Sack);
         }
     }
 
@@ -1707,7 +1707,7 @@ int main(int argc, char** argv) {
                                       /*sampleWorlds=*/2);
                 const std::string choice = agent.choose(req, state);
                 CHECK(choice.rfind("move", 0) == 0 || choice.rfind("switch", 0) == 0);
-                solverDecided = agent.readout().reason.rfind("endgame solve", 0) == 0;
+                solverDecided = bot::endgameStage(agent.readout().stage);
             }
             CHECK(solverDecided);
         }
@@ -1729,7 +1729,7 @@ int main(int argc, char** argv) {
                                   /*sampleWorlds=*/2);
             const std::string choice = agent.choose(lostReq, state);
             CHECK(!choice.empty());
-            CHECK(agent.readout().reason.rfind("endgame solve", 0) == 0);
+            CHECK(bot::endgameStage(agent.readout().stage));
         }
         {  // LOSING 2v2 stays on the CHANCE-FREE solver, which may never
            // preempt toward a loss (its exact-looking 0s are usually
@@ -1758,7 +1758,7 @@ int main(int argc, char** argv) {
                                   /*sampleWorlds=*/2);
             const std::string choice = agent.choose(lostReq, state);
             CHECK(!choice.empty());
-            CHECK(agent.readout().reason.rfind("endgame solve", 0) != 0);
+            CHECK(!bot::endgameStage(agent.readout().stage));
         }
         {  // 3 living mons on OUR side: not endgame-small — normal search.
             battle::Request wideReq = req;
@@ -1768,7 +1768,7 @@ int main(int argc, char** argv) {
             bot::SmartAgent agent(dex, 2, /*useMcts=*/true, /*searchTimeMs=*/400,
                                   /*sampleWorlds=*/2);
             agent.choose(wideReq, state);
-            CHECK(agent.readout().reason.rfind("endgame solve", 0) != 0);
+            CHECK(!bot::endgameStage(agent.readout().stage));
         }
         {  // Hidden opponent slots (only their active revealed): no exact
            // solve without full information — normal search.
@@ -1780,7 +1780,7 @@ int main(int argc, char** argv) {
             bot::SmartAgent agent(dex, 2, /*useMcts=*/true, /*searchTimeMs=*/400,
                                   /*sampleWorlds=*/2);
             agent.choose(req, state);
-            CHECK(agent.readout().reason.rfind("endgame solve", 0) != 0);
+            CHECK(!bot::endgameStage(agent.readout().stage));
         }
     }
 
@@ -1855,7 +1855,7 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled"}, 100, false));
         bot::SmartAgent agent(dex, 2);
         agent.choose(req, state);
-        CHECK(agent.readout().reason.find("guaranteed KO") == std::string::npos);
+        CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
         // Same target at 90%: no sash can save it, the shortcut fires.
         const battle::BattleState chipped = makeState(
             ">battle-gen9randombattle-sash2"
@@ -1876,7 +1876,7 @@ int main(int argc, char** argv) {
             "\n");
         bot::SmartAgent agent2(dex, 2);
         agent2.choose(req, chipped);
-        CHECK(agent2.readout().reason == "guaranteed KO");
+        CHECK(agent2.readout().stage == bot::Stage::GuaranteedKO);
     }
 
     // --- Priority finisher: never while asleep (a 45% act chance is no
@@ -1904,20 +1904,20 @@ int main(int argc, char** argv) {
         bot::SmartAgent awake(dex, 2);
         awake.choose(req, makeState(base + "|turn|1"
                                            "\n"));
-        CHECK(awake.readout().reason == "priority finisher");
+        CHECK(awake.readout().stage == bot::Stage::PriorityFinisher);
         // Our own status rides on the request slot's condition, not the log.
         battle::Request sleeping = req;
         sleeping.team[0].condition += " slp";
         bot::SmartAgent asleep(dex, 2);
         asleep.choose(sleeping, makeState(base + "|turn|1"
                                                  "\n"));
-        CHECK(asleep.readout().reason != "priority finisher");
+        CHECK(asleep.readout().stage != bot::Stage::PriorityFinisher);
         bot::SmartAgent subbed(dex, 2);
         subbed.choose(req, makeState(base + "|-start|p2a: Foe|Substitute"
                                             "\n"
                                             "|turn|1"
                                             "\n"));
-        CHECK(subbed.readout().reason != "priority finisher");
+        CHECK(subbed.readout().stage != bot::Stage::PriorityFinisher);
         // Their revealed +2 Extreme Speed KOs us first: our +1 is no finisher
         // (Arcanine is Water-weak too — without the priority rule it fires).
         const battle::BattleState espeed = makeState(
@@ -1939,7 +1939,7 @@ int main(int argc, char** argv) {
             "\n");
         bot::SmartAgent outsped(dex, 2);
         outsped.choose(req, espeed);
-        CHECK(outsped.readout().reason != "priority finisher");
+        CHECK(outsped.readout().stage != bot::Stage::PriorityFinisher);
     }
 
     // --- Trapped: switch rows never enter the tree (the root sim vetoes the
@@ -1971,7 +1971,7 @@ int main(int argc, char** argv) {
         one.moves = {{"seismictoss", 32, false}};
         bot::SmartAgent forced(dex, 2);
         CHECK(forced.choose(one, state) == "move 1");
-        CHECK(forced.readout().reason == "forced: only move");
+        CHECK(forced.readout().stage == bot::Stage::Forced);
     }
 
     // --- Sucker Punch is no revenge coverage: it fails into the status click
@@ -2249,14 +2249,14 @@ int main(int argc, char** argv) {
 
         bot::SmartAgent agent(dex, 2);
         agent.choose(req, state);
-        CHECK(agent.readout().reason != "forced: only move");   // the hint is not a lock
+        CHECK(agent.readout().stage != bot::Stage::Forced);     // the hint is not a lock
         CHECK(bot::SmartAgent::maybeTrappedApplies(req, dex));  // Garchomp can be trapped
 
         battle::Request hard = req;
         hard.maybeTrapped = false;
         hard.trapped = true;
         agent.choose(hard, state);
-        CHECK(agent.readout().reason == "forced: only move");  // a real trap still is
+        CHECK(agent.readout().stage == bot::Stage::Forced);  // a real trap still is
 
         battle::Request ghost = req;
         ghost.team[0] = makeSlot(dex, "Gengar", 80, {"earthquake"}, 100, true);
