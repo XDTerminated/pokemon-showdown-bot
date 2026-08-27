@@ -29,6 +29,7 @@ struct MoveOpts {
     bool forcedBlocked = false;        // the solver's "Protect intercepted" branch
     double actChanceOverride = -1;     // Sleep Talk: the still-asleep share
     bool movesFirst = false;           // a flinch can only cancel a slower target
+    bool bounced = false;              // Magic Bounce reflection: cannot bounce again
 };
 
 void applySwitch(SimState& st, bool ours, size_t to, const data::Dex& dex);
@@ -53,6 +54,14 @@ void setTerrain(SimState& st, const std::string& t, int turns = 5) {
 void consumeItem(SimMon& m) {
     m.c.item.clear();
     m.c.itemGone = true;
+}
+
+// Every HP gain goes through here: Heal Block blanks ALL healing on its
+// target (server healblock onTryHeal returns false for drain, Leftovers,
+// Grassy Terrain, Wish, Leech Seed's drain, Ice Body, berries ...).
+void healPercent(SimMon& m, int amount) {
+    if (amount <= 0 || m.healBlockTurns > 0) return;
+    m.c.hpPercent = std::min(100, m.c.hpPercent + amount);
 }
 
 // --- stat stages ------------------------------------------------------------
@@ -296,6 +305,9 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         return false;
     }
     if (attacker.tauntTurns > 0 && move->category == data::MoveCategory::Status) return false;
+    // Heal Block / Throat Chop: the disabled class fails outright (|cant|).
+    if (attacker.healBlockTurns > 0 && move->heals) return false;
+    if (attacker.throatChopTurns > 0 && move->isSound) return false;
 
     // Sleep Talk: only works asleep, and calls another move. A COUNTED sleep
     // (Rest, an inflicted sleep) reaches here via runTurn with forceAct — the
@@ -389,8 +401,50 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         if (attacker.fainted()) return false;
     }
     attacker.lastMove = moveId;
-    if (isChoiceItem(attacker.c.item)) attacker.choiceLock = moveId;
+    if (isChoiceItem(attacker.c.item) && !attacker.c.itemGone) attacker.choiceLock = moveId;
     if (!isProtectMove(moveId)) attacker.protectCount = 0;  // the chain breaks
+
+    // Two-turn moves (flags.charge): the first click charges — Meteor Beam
+    // +1 SpA, Skull Bash +1 Def — and the move fires on the NEXT click; a
+    // Power Herb (consumed) or Solar Beam / Solar Blade in sun fire at once.
+    if (move->charge) {
+        const bool firing = attacker.chargingMove == moveId;
+        attacker.chargingMove.clear();
+        if (!firing) {
+            if (moveId == "meteorbeam") {
+                applySelfBoosts(attacker, 0, 0, 1, 0, 0, attacker.c.ability == "contrary" ? -1 : 1);
+            } else if (moveId == "skullbash") {
+                applySelfBoosts(attacker, 0, 1, 0, 0, 0, attacker.c.ability == "contrary" ? -1 : 1);
+            }
+            const bool instant =
+                (attacker.c.item == "powerherb" && !attacker.c.itemGone) ||
+                ((moveId == "solarbeam" || moveId == "solarblade") && st.weather == "SunnyDay");
+            if (!instant) {
+                attacker.chargingMove = moveId;  // the turn is spent charging
+                return false;
+            }
+            if (attacker.c.item == "powerherb") consumeItem(attacker);
+        }
+    }
+    // Outrage class: the first click starts a 2-3 click rampage (server
+    // trueDuration random(2,4) = 2 or 3 total); the last click ends in
+    // fatigue confusion. A click made while already locked counts down.
+    if (move->locksUser) {
+        if (attacker.lockedMoveTurns > 0 && attacker.lockedMove == moveId) {
+            if (--attacker.lockedMoveTurns == 0) {
+                attacker.lockedMove.clear();
+                if (attacker.c.status != "slp" && attacker.c.ability != "owntempo" &&
+                    !attacker.confused) {
+                    attacker.confused = true;
+                    attacker.confusedTurns =
+                        rng ? 2 + std::uniform_int_distribution<int>(0, 3)(*rng) : 3;
+                }
+            }
+        } else {
+            attacker.lockedMove = moveId;
+            attacker.lockedMoveTurns = rng ? 1 + std::uniform_int_distribution<int>(0, 1)(*rng) : 1;
+        }
+    }
 
     // Protean / Libero: the user BECOMES the move's type as it uses it — the
     // changed move gets fresh STAB and the user's DEFENSIVE typing is the new
@@ -420,6 +474,31 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         // them at the act chance. Paralysis (0.75) keeps its effects, with
         // the heal fraction scaled below.
         if (actChance < 0.5) return false;
+        // Magic Bounce: a reflectable status move (hazards, status, Taunt,
+        // Encore, Leech Seed ...) aimed at the bouncer's side is used BY the
+        // bouncer against its user instead. The bouncer's own click state
+        // (lastMove / Protect chain / Choice lock / once-per-stay) is not
+        // spent by the bounce, and a bounced move cannot bounce back.
+        if (move->reflectable && !o.bounced && defender.c.ability == "magicbounce" &&
+            !defender.fainted() && (move->targetsFoe || move->targetsSide) &&
+            !move->targetsSelfOrAlly) {
+            const std::string keepLast = defender.lastMove;
+            const int keepProtect = defender.protectCount;
+            const std::string keepChoice = defender.choiceLock;
+            const std::vector<std::string> keepOnce = defender.usedOnceMoves;
+            MoveOpts o2 = o;
+            o2.bounced = true;
+            o2.defenderProtectChance = 0;
+            o2.forcedBlocked = false;
+            o2.forceAct = true;
+            applyMove(st, !ours, moveId, dex, o2);
+            SimMon& bouncer = (ours ? st.them : st.us).mons[(ours ? st.them : st.us).active];
+            bouncer.lastMove = keepLast;
+            bouncer.protectCount = keepProtect;
+            bouncer.choiceLock = keepChoice;
+            bouncer.usedOnceMoves = keepOnce;
+            return false;
+        }
         // Foe-targeted status moves are blanked outright by Good as Gold and
         // by Soundproof (sound flag); Prankster-boosted status fails into
         // Dark types (tera included). Self/side/field effects are unaffected.
@@ -521,7 +600,9 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
                 }
                 if (!revived) return false;
             }
-            if (heal != 0) {
+            if (heal > 0) {
+                healPercent(attacker, static_cast<int>(heal * actChance));
+            } else if (heal < 0) {
                 attacker.c.hpPercent =
                     std::clamp(attacker.c.hpPercent + static_cast<int>(heal * actChance), 0, 100);
             }
@@ -827,7 +908,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             consumeItem(defender);
         }
         if (defender.c.item == "sitrusberry" && !defender.fainted() && defender.c.hpPercent <= 50) {
-            defender.c.hpPercent = std::min(100, defender.c.hpPercent + 25);
+            healPercent(defender, 25);
             consumeItem(defender);
         }
         // Knock Off removes what it can (when it actually dealt damage).
@@ -836,6 +917,23 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             consumeItem(defender);
         }
         if (moveId == "saltcure") defender.saltCure = true;
+        // Throat Chop: 2 turns of no sound moves for the target.
+        if (moveId == "throatchop") defender.throatChopTurns = 2;
+        // Partial trapping (Fire Spin class): 5-6 turns of 1/8 chip (Binding
+        // Band 1/6) and no switching while the trapper stays in.
+        if (move->partialTrap && !defender.fainted() && defender.partialTrapTurns == 0) {
+            defender.partialTrapTurns =
+                rng ? 5 + std::uniform_int_distribution<int>(0, 1)(*rng) : 5;
+            defender.partialTrapDivisor = attacker.c.item == "bindingband" ? 6 : 8;
+            defender.partialTrapBy = static_cast<int>(atkSide.active);
+        }
+    }
+    // Psychic Noise: 2 turns of Heal Block ride the hit (sound: through a
+    // sub; Sheer Force deletes it like any secondary).
+    if (moveId == "psychicnoise" && connected && est.maxDamage > 0 && !defender.fainted() &&
+        attacker.c.ability != "sheerforce" && defender.c.ability != "shielddust" &&
+        defender.c.item != "covertcloak") {
+        defender.healBlockTurns = 2;
     }
     // A Fire-type hit (or a Scald-class thawsTarget move) thaws a frozen
     // target; a Substitute taking the hit doesn't.
@@ -854,8 +952,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             0, attacker.c.hpPercent - static_cast<int>(dealtHp * move->recoilFraction * hpRatio));
     }
     if (move->drainFraction > 0 && defender.c.ability != "liquidooze") {
-        attacker.c.hpPercent = std::min(
-            100, attacker.c.hpPercent + static_cast<int>(dealtHp * move->drainFraction * hpRatio));
+        healPercent(attacker, static_cast<int>(dealtHp * move->drainFraction * hpRatio));
     }
     // Connect-gated chip (Life Orb, contact punishment) is EV-scaled by the
     // same accuracy/Protect fraction as the damage it accompanies — a 70%
@@ -1163,6 +1260,11 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
 void leaveField(SimMon& out) {
     out.substitute = out.leechSeed = out.confused = out.encored = false;
     out.subHpLeft = 0;
+    out.healBlockTurns = out.throatChopTurns = out.lockedMoveTurns = 0;
+    out.lockedMove.clear();
+    out.partialTrapTurns = 0;
+    out.partialTrapBy = -1;
+    out.chargingMove.clear();
     out.encoreTurns = out.tauntTurns = out.confusedTurns = out.yawnTurns = 0;
     out.saltCure = out.flinched = out.mustRecharge = false;
     out.toxCounter = 0;  // the toxic ramp restarts after a switch
@@ -1272,18 +1374,17 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
         m.c.hpPercent = std::max(0, m.c.hpPercent - 6);
         if (m.fainted()) return;
     }
-    if (wishLands) m.c.hpPercent = std::min(100, m.c.hpPercent + 50);
+    if (wishLands) healPercent(m, 50);
     // Residual heals: Grassy Terrain (grounded), Leftovers, Black Sludge (a
     // heal for Poison-types, 1/8 damage for anyone else), Ice Body / Rain
-    // Dish / Dry Skin in their weather; Hydration cures in rain.
-    if (st.terrain == "grassyterrain" && isGrounded(m)) {
-        m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
-    }
+    // Dish / Dry Skin in their weather; Hydration cures in rain. All of them
+    // go through healPercent: Heal Block blanks every one.
+    if (st.terrain == "grassyterrain" && isGrounded(m)) healPercent(m, 6);
     if (m.c.item == "leftovers") {
-        m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
+        healPercent(m, 6);
     } else if (m.c.item == "blacksludge") {
         if (hasType(types, "Poison")) {
-            m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
+            healPercent(m, 6);
         } else if (!magicGuard) {
             m.c.hpPercent = std::max(0, m.c.hpPercent - 12);
             if (m.fainted()) return;
@@ -1291,7 +1392,7 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     }
     if ((m.c.ability == "icebody" && st.weather == "Snow") ||
         ((m.c.ability == "raindish" || m.c.ability == "dryskin") && st.weather == "RainDance")) {
-        m.c.hpPercent = std::min(100, m.c.hpPercent + (m.c.ability == "dryskin" ? 12 : 6));
+        healPercent(m, m.c.ability == "dryskin" ? 12 : 6);
     }
     if (m.c.ability == "dryskin" && st.weather == "SunnyDay" && !magicGuard) {
         m.c.hpPercent = std::max(0, m.c.hpPercent - 12);
@@ -1312,7 +1413,7 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
         // The seed drain feeds the other side's active (audit: ignoring the
         // heal made Leech Seed stall look beatable by staying in).
         SimMon& seeder = other.mons[other.active];
-        if (!seeder.fainted()) seeder.c.hpPercent = std::min(100, seeder.c.hpPercent + 12);
+        if (!seeder.fainted()) healPercent(seeder, 12);
         if (m.fainted()) return;
     }
     // Status damage: burn 1/16, poison 1/8, toxic 1/16 x turns served. Magic
@@ -1343,6 +1444,21 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
         m.c.hpPercent = std::max(0, m.c.hpPercent - (doubled ? 25 : 12));
         if (m.fainted()) return;
     }
+    // Partial trapping: 1/8 (Binding Band 1/6) per turn while the trapper is
+    // still the other side's active; it ends the moment the trapper leaves.
+    if (m.partialTrapTurns > 0) {
+        if (m.partialTrapBy < 0 || static_cast<size_t>(m.partialTrapBy) != other.active ||
+            other.mons[other.active].fainted()) {
+            m.partialTrapTurns = 0;
+            m.partialTrapBy = -1;
+        } else {
+            if (!magicGuard) {
+                m.c.hpPercent = std::max(0, m.c.hpPercent - 100 / m.partialTrapDivisor);
+                if (m.fainted()) return;
+            }
+            if (--m.partialTrapTurns == 0) m.partialTrapBy = -1;
+        }
+    }
     // Yawn lands its sleep at the end of the turn after the click.
     if (m.yawnTurns > 0 && --m.yawnTurns == 0 && m.c.status.empty()) {
         m.c.status = "slp";
@@ -1350,6 +1466,13 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     }
     if (m.encoreTurns > 0 && --m.encoreTurns == 0) m.encored = false;
     if (m.tauntTurns > 0) --m.tauntTurns;
+    if (m.healBlockTurns > 0) --m.healBlockTurns;
+    if (m.throatChopTurns > 0) --m.throatChopTurns;
+    // A sleeping rampager drops its lock without the fatigue confusion.
+    if (m.lockedMoveTurns > 0 && m.c.status == "slp") {
+        m.lockedMoveTurns = 0;
+        m.lockedMove.clear();
+    }
     // Speed Boost: +1 Spe at every end of turn after the entry turn (capped
     // +6). The sim priced Blaziken/Yanmega-class sweepers at their base speed
     // tier forever.

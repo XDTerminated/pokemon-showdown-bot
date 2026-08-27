@@ -80,6 +80,14 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num((m.swordShieldFired << 2) | (m.truantNext << 1) | m.c.slowStartDone);
         k.num(m.slowStartTurns);
         k.num(m.subHpLeft);
+        k.num(m.healBlockTurns);
+        k.num(m.throatChopTurns);
+        k.num(m.lockedMoveTurns);
+        k.str(m.lockedMove);
+        k.num(m.partialTrapTurns);
+        k.num(m.partialTrapDivisor);
+        k.num(m.partialTrapBy);
+        k.str(m.chargingMove);
         k.num(m.sleepTurns);
         k.num(m.protectCount);
         k.num(m.turnsOnField);

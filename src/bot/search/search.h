@@ -181,6 +181,33 @@ struct SimMon {
     // unknown health imports 25 (subHp()). ---
     int subHpLeft = 0;
     int subHp() const { return !substitute ? 0 : subHpLeft > 0 ? subHpLeft : 25; }
+    // --- Step 3 volatiles (all on the encoreTurns template: > 0 = active,
+    // ticked in endOfTurn, cleared by leaveField). ---
+    // Heal Block (Psychic Noise: 2): heal-flagged moves are unselectable and
+    // fail, and NO healing lands on this mon (server onTryHeal: drain,
+    // Leftovers, Grassy Terrain, Wish, Leech Seed's drain, Ice Body ...).
+    int healBlockTurns = 0;
+    // Throat Chop (2): sound moves are unselectable and fail.
+    int throatChopTurns = 0;
+    // Outrage class: turns of forced repetition LEFT after this one (the
+    // server locks 2-3 clicks total: 1-2 more after the first). While > 0
+    // the only legal click is `lockedMove` and the mon cannot switch; when
+    // the lock runs out the user is confused (fatigue) unless asleep.
+    int lockedMoveTurns = 0;
+    std::string lockedMove;
+    // Partial trapping (Fire Spin / Whirlpool / Infestation / Sand Tomb /
+    // Magma Storm): residual 1/8 (Binding Band 1/6) for 5-6 turns and no
+    // switching (Ghost-types and Shed Shell exempt) while the trapper
+    // (`partialTrapBy`, the other side's mon index) stays on the field.
+    int partialTrapTurns = 0;
+    int partialTrapDivisor = 8;
+    int partialTrapBy = -1;
+    // Two-turn move in progress (Meteor Beam / Solar Beam / Skull Bash ...
+    // without Power Herb): the next click is forced to be this move and
+    // fires. Semi-invulnerable turns (Fly / Dig / Dive / Bounce / Phantom
+    // Force) are NOT modeled as invulnerability — the user just spends the
+    // turn.
+    std::string chargingMove;
     bool fainted() const { return c.hpPercent <= 0; }
 };
 

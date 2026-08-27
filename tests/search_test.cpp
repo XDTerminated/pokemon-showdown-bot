@@ -3082,5 +3082,151 @@ int main(int argc, char** argv) {
               hit.them.mons[0].c.hpPercent == 10);
     }
 
+    // --- Step 3 volatiles: Heal Block (Psychic Noise) blanks Recover AND
+    // Leftovers for 2 turns; Outrage locks 2-3 clicks, vetoes switching and
+    // ends in confusion; Throat Chop silences sound moves; Fire Spin traps
+    // and chips (Ghost exempt); Meteor Beam charges (+1 SpA) then fires,
+    // Power Herb fires at once and is consumed; Magic Bounce reflects
+    // Stealth Rock onto the user's side. ---
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Heal Block.
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Hatterene", 80, {"psychicnoise"}));
+        SimMon pex = makeMon(dex, "Toxapex", 80, {"recover", "splash"});
+        pex.c.hpPercent = 50;
+        pex.c.item = "leftovers";
+        s.them.mons.push_back(pex);
+        const SimState blocked =
+            simulateTurn(s, {Action::Move, "psychicnoise", 0}, {Action::Move, "recover", 0}, dex);
+        CHECK(blocked.them.mons[0].healBlockTurns > 0);
+        const int hpAfterHit = blocked.them.mons[0].c.hpPercent;
+        // Next turn: Recover is not even legal; the click fails; no Leftovers.
+        std::vector<Action> acts = legalActionsFor(blocked.them, false, dex);
+        bool hasRecover = false;
+        for (const auto& a : acts) hasRecover = hasRecover || a.moveId == "recover";
+        CHECK(!hasRecover);
+        const SimState still = simulateTurn(blocked, kNoopMove, {Action::Move, "recover", 0}, dex);
+        CHECK(still.them.mons[0].c.hpPercent == hpAfterHit);
+        // Once it expires, Leftovers heal again.
+        SimState expired = still;
+        expired.them.mons[0].healBlockTurns = 0;
+        const SimState healed = simulateTurn(expired, kNoopMove, kNoopMove, dex);
+        CHECK(healed.them.mons[0].c.hpPercent > hpAfterHit);
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Outrage lock: EV mode = 2 clicks total (1 left after the first).
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"outrage", "earthquake"}));
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        s.them.mons.push_back(makeMon(dex, "Corviknight", 80, {"splash"}));
+        const SimState t1 = simulateTurn(s, {Action::Move, "outrage", 0}, kNoopMove, dex);
+        CHECK(t1.us.mons[0].lockedMoveTurns == 1 && t1.us.mons[0].lockedMove == "outrage");
+        std::vector<Action> acts = legalActionsFor(t1.us, true, dex);
+        bool onlyOutrage = !acts.empty();
+        for (const auto& a : acts)
+            onlyOutrage = onlyOutrage && a.kind == Action::Move && a.moveId == "outrage";
+        CHECK(onlyOutrage);
+        const SimState t2 = simulateTurn(t1, {Action::Move, "outrage", 0}, kNoopMove, dex);
+        CHECK(t2.us.mons[0].lockedMoveTurns == 0 && t2.us.mons[0].confused);
+        acts = legalActionsFor(t2.us, true, dex);
+        bool canSwitch = false;
+        for (const auto& a : acts) canSwitch = canSwitch || a.kind == Action::Switch;
+        CHECK(canSwitch);
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Throat Chop.
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Kingambit", 80, {"throatchop"}));
+        s.them.mons.push_back(makeMon(dex, "Toxtricity", 80, {"boomburst", "splash"}));
+        const SimState chopped = simulateTurn(s, {Action::Move, "throatchop", 0}, kNoopMove, dex);
+        CHECK(chopped.them.mons[0].throatChopTurns > 0);
+        std::vector<Action> acts = legalActionsFor(chopped.them, false, dex);
+        bool hasBoom = false;
+        for (const auto& a : acts) hasBoom = hasBoom || a.moveId == "boomburst";
+        CHECK(!hasBoom);
+        const SimState silent =
+            simulateTurn(chopped, kNoopMove, {Action::Move, "boomburst", 0}, dex);
+        CHECK(silent.us.mons[0].c.hpPercent == chopped.us.mons[0].c.hpPercent);
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Fire Spin traps a Blissey (no switch rows, residual chip); a Ghost
+        // keeps its switch rows.
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Heatran", 80, {"firespin"}));
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"splash"}));
+        const SimState trapped = simulateTurn(s, {Action::Move, "firespin", 0}, kNoopMove, dex);
+        CHECK(trapped.them.mons[0].partialTrapTurns > 0);
+        std::vector<Action> acts = legalActionsFor(trapped.them, true, dex);
+        bool canSwitch = false;
+        for (const auto& a : acts) canSwitch = canSwitch || a.kind == Action::Switch;
+        CHECK(!canSwitch);
+        const int hpT = trapped.them.mons[0].c.hpPercent;
+        const SimState chip = simulateTurn(trapped, kNoopMove, kNoopMove, dex);
+        CHECK(chip.them.mons[0].c.hpPercent <= hpT - 12);
+        SimState ghost = trapped;
+        ghost.them.mons[0].c.types = {"Ghost"};
+        acts = legalActionsFor(ghost.them, true, dex);
+        canSwitch = false;
+        for (const auto& a : acts) canSwitch = canSwitch || a.kind == Action::Switch;
+        CHECK(canSwitch);
+        // The trap ends when the trapper leaves.
+        SimState gone = trapped;
+        gone.us.mons.push_back(makeMon(dex, "Corviknight", 80, {"splash"}));
+        const SimState freed = simulateTurn(gone, {Action::Switch, "", 1}, kNoopMove, dex);
+        CHECK(freed.them.mons[0].partialTrapTurns == 0);
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Meteor Beam: charge turn (+1 SpA, no damage), then fires.
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Glimmora", 80, {"meteorbeam", "splash"}));
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        s.them.mons.push_back(makeMon(dex, "Corviknight", 80, {"splash"}));
+        const SimState charge = simulateTurn(s, {Action::Move, "meteorbeam", 0}, kNoopMove, dex);
+        CHECK(charge.us.mons[0].chargingMove == "meteorbeam");
+        CHECK(charge.us.mons[0].c.boosts.spa == 1);
+        CHECK(charge.them.mons[0].c.hpPercent == 100);
+        std::vector<Action> acts = legalActionsFor(charge.us, true, dex);
+        bool onlyBeam = !acts.empty();
+        for (const auto& a : acts)
+            onlyBeam = onlyBeam && a.kind == Action::Move && a.moveId == "meteorbeam";
+        CHECK(onlyBeam);
+        const SimState fire = simulateTurn(charge, {Action::Move, "meteorbeam", 0}, kNoopMove, dex);
+        CHECK(fire.us.mons[0].chargingMove.empty());
+        CHECK(fire.us.mons[0].c.boosts.spa == 1);  // no second +1
+        CHECK(fire.them.mons[0].c.hpPercent < 100);
+        // Power Herb: fires at once, herb consumed ONCE.
+        SimState herb = s;
+        herb.us.mons[0].c.item = "powerherb";
+        const SimState now = simulateTurn(herb, {Action::Move, "meteorbeam", 0}, kNoopMove, dex);
+        CHECK(now.us.mons[0].chargingMove.empty() && now.us.mons[0].c.itemGone);
+        CHECK(now.them.mons[0].c.hpPercent < 100 && now.us.mons[0].c.boosts.spa == 1);
+        const SimState again = simulateTurn(now, {Action::Move, "meteorbeam", 0}, kNoopMove, dex);
+        CHECK(again.us.mons[0].chargingMove == "meteorbeam");  // herb gone: charges again
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Magic Bounce: our Stealth Rock into Hatterene lands on OUR side.
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"stealthrock", "earthquake"}));
+        SimMon hat = makeMon(dex, "Hatterene", 80, {"splash"});
+        hat.c.ability = "magicbounce";
+        s.them.mons.push_back(hat);
+        const SimState bounced = simulateTurn(s, {Action::Move, "stealthrock", 0}, kNoopMove, dex);
+        CHECK(bounced.us.cond.stealthRock && !bounced.them.cond.stealthRock);
+        CHECK(bounced.them.mons[0].lastMove == "splash");  // the bouncer's own click stands
+        // uselessMove keeps the reflectable click out of the tree entirely.
+        std::vector<Action> acts = legalActionsFor(s.us, false, dex);
+        filterUselessMoves(acts, s, true, dex);
+        bool hasSr = false;
+        for (const auto& a : acts) hasSr = hasSr || a.moveId == "stealthrock";
+        CHECK(!hasSr);
+    }
+
     return finishSuite("search");
 }

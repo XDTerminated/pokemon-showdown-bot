@@ -143,11 +143,19 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
             actions.push_back({Action::Move, "", 0, false});  // the turn is lost
         } else {
             std::vector<std::string> pool = active.moves;
-            if (active.encored && !active.lastMove.empty() &&
-                contains(active.moves, active.lastMove)) {
+            // Hard locks, strongest first: a two-turn move mid-charge and an
+            // Outrage-class rampage allow nothing else at all (not even a
+            // switch — see below); Encore and a Choice item narrow the pool.
+            if (!active.chargingMove.empty() && contains(active.moves, active.chargingMove)) {
+                pool = {active.chargingMove};
+            } else if (active.lockedMoveTurns > 0 && !active.lockedMove.empty() &&
+                       contains(active.moves, active.lockedMove)) {
+                pool = {active.lockedMove};
+            } else if (active.encored && !active.lastMove.empty() &&
+                       contains(active.moves, active.lastMove)) {
                 pool = {active.lastMove};
             } else if (!active.choiceLock.empty() && isChoiceItem(active.c.item) &&
-                       contains(active.moves, active.choiceLock)) {
+                       !active.c.itemGone && contains(active.moves, active.choiceLock)) {
                 pool = {active.choiceLock};
             }
             const size_t before = actions.size();
@@ -156,6 +164,10 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
                 if (m && active.tauntTurns > 0 && m->category == data::MoveCategory::Status) {
                     continue;
                 }
+                // Heal Block disables heal-flagged moves (drain moves too);
+                // Throat Chop disables sound moves.
+                if (m && active.healBlockTurns > 0 && m->heals) continue;
+                if (m && active.throatChopTurns > 0 && m->isSound) continue;
                 if ((mId == "fakeout" || mId == "firstimpression") && active.turnsOnField > 0) {
                     continue;
                 }
@@ -169,7 +181,15 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
             }
         }
     }
-    if (allowSwitch) {
+    // A rampaging (Outrage) or charging (Meteor Beam) active cannot switch;
+    // a partially trapped one cannot either unless it is a Ghost-type or
+    // holds a Shed Shell (server: tryTrap / Ghost immunity to trapping).
+    const bool cannotSwitch =
+        !active.fainted() &&
+        (active.lockedMoveTurns > 0 || !active.chargingMove.empty() ||
+         (active.partialTrapTurns > 0 && !hasType(effectiveTypes(active.c), "Ghost") &&
+          active.c.item != "shedshell"));
+    if (allowSwitch && !cannotSwitch) {
         for (size_t i = 0; i < side.mons.size(); ++i) {
             const bool vetoed = switchVeto && i < switchVeto->size() && (*switchVeto)[i];
             if (i != side.active && !side.mons[i].fainted() && !vetoed) {
@@ -293,6 +313,10 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
         }
     }
 
+    // Reflectable status (hazards, Thunder Wave, Spore, Taunt, Encore ...)
+    // into a Magic Bounce target comes straight back at the user: never a
+    // useful click (the sim reflects it too; this keeps it out of the tree).
+    if (m->reflectable && target.c.ability == "magicbounce") return true;
     // Foe-targeted status clicks that provably fail: Good as Gold blanks
     // them, Soundproof blocks sound-flag ones, and a Prankster user's status
     // moves fail into Dark types (tera included).
