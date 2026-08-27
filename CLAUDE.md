@@ -298,7 +298,7 @@ and consistency are the same variable.
 ## State: where everything lives on disk
 
 - **`archive/decisions-sessions22-37.jsonl`** (git-ignored; untracked
-  2026-08-26, history before commit 786e797 still has it) — every decision
+  2026-08-26, history before commit 3293d0d still has it) — every decision
   of every single-bot ladder session on the main account (~130k rows,
   sessions 22-37); `archive/ml/imitation_rows*.jsonl` likewise. Each bot
   instance writes `decisions.jsonl` + reads `stop.grind` in its **own
