@@ -126,7 +126,11 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     c.species = mon.species;
     if (const data::Species* s = dex_.species(mon.species)) {
         c.types = s->types;
-        c.stats = battle::calc::estimateRandbatsStats(s->baseStats, c.level);
+        // The role is not known here; a 0-Atk / 0-Spe spread every role of
+        // the species shares (Blissey) still applies (the set overload).
+        const data::RandbatsSet* set = dex_.randbats(mon.species);
+        c.stats = set ? battle::calc::estimateRandbatsStats(s->baseStats, c.level, *set)
+                      : battle::calc::estimateRandbatsStats(s->baseStats, c.level);
         c.nfe = s->nfe;
         c.weightKg = s->weightkg;
     }
@@ -372,6 +376,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
             m.confused = state.ourConfused();
             m.encored = state.ourEncored();
             m.lastMove = state.ourLastMove();
+            m.c.timesAttacked = state.ourTimesAttacked(slot.ident);  // Rage Fist
             // 1 = first turn out on the protocol's count; the sim's counter is
             // full turns already served (Fake Out / Speed Boost read it).
             m.turnsOnField = std::max(0, state.ourActiveTurnsOnField() - 1);
@@ -472,6 +477,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         m.confused = mon.confused;
         m.encored = mon.encored;
         m.lastMove = mon.lastMove;
+        m.c.timesAttacked = mon.timesAttacked;  // Rage Fist
         // A REVEALED Choice item (mon.item, from the log) locks them into
         // their last move until they leave the field; legalActions honours
         // it in every world. A pinned or pessimistic c.item is not evidence

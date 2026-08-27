@@ -64,7 +64,7 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
         // the bench). Magic Guard blanks the damage hazards only: Sticky Web
         // and Toxic Spikes still land, as the sim applies them. Toxic Spikes
         // charge nothing to Poison / Steel types and already-statused mons.
-        if (m.c.item != "heavydutyboots") {
+        if (m.c.heldItem() != "heavydutyboots") {
             const bool magicGuard = m.c.ability == "magicguard";
             const std::vector<std::string> types = effectiveTypes(m.c);
             if (side.cond.stealthRock && !magicGuard) {
@@ -126,7 +126,7 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
 // that would leave NO move falls back to the full list (the sim's contract
 // is "never an empty side", and Struggle is not modeled).
 std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const data::Dex& dex,
-                                 const std::vector<bool>* switchVeto) {
+                                 const std::vector<bool>* switchVeto, const SimMon* trapper) {
     std::vector<Action> actions;
     const SimMon& active = side.mons[side.active];
     if (!active.fainted()) {
@@ -143,12 +143,13 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
             actions.push_back({Action::Move, "", 0, false});  // the turn is lost
         } else {
             std::vector<std::string> pool = active.moves;
-            if (active.encored && !active.lastMove.empty() &&
-                contains(active.moves, active.lastMove)) {
-                pool = {active.lastMove};
-            } else if (!active.choiceLock.empty() && isChoiceItem(active.c.item) &&
-                       contains(active.moves, active.choiceLock)) {
-                pool = {active.choiceLock};
+            // Hard locks, strongest first (search_internal.h lockedClick —
+            // the sim resolves any other click as this move): a two-turn
+            // move mid-charge and an Outrage-class rampage allow nothing
+            // else at all (not even a switch — see below); Encore and a
+            // held Choice item narrow the pool.
+            if (const std::string locked = lockedClick(active); !locked.empty()) {
+                pool = {locked};
             }
             const size_t before = actions.size();
             for (const auto& mId : pool) {
@@ -156,6 +157,10 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
                 if (m && active.tauntTurns > 0 && m->category == data::MoveCategory::Status) {
                     continue;
                 }
+                // Heal Block disables heal-flagged moves (drain moves too);
+                // Throat Chop disables sound moves.
+                if (m && active.healBlockTurns > 0 && m->heals) continue;
+                if (m && active.throatChopTurns > 0 && m->isSound) continue;
                 if ((mId == "fakeout" || mId == "firstimpression") && active.turnsOnField > 0) {
                     continue;
                 }
@@ -169,7 +174,16 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
             }
         }
     }
-    if (allowSwitch) {
+    // A rampaging (Outrage) or charging (Meteor Beam) active cannot switch;
+    // a partially trapped one cannot either unless it is a Ghost-type or
+    // holds a Shed Shell (server: tryTrap / Ghost immunity to trapping).
+    const bool cannotSwitch =
+        !active.fainted() &&
+        (active.lockedMoveTurns > 0 || !active.chargingMove.empty() ||
+         (active.partialTrapTurns > 0 && !hasType(effectiveTypes(active.c), "Ghost") &&
+          active.c.heldItem() != "shedshell") ||
+         isTrappedBy(active, trapper));
+    if (allowSwitch && !cannotSwitch) {
         for (size_t i = 0; i < side.mons.size(); ++i) {
             const bool vetoed = switchVeto && i < switchVeto->size() && (*switchVeto)[i];
             if (i != side.active && !side.mons[i].fainted() && !vetoed) {
@@ -288,11 +302,15 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     if (m->isPowder) {
         const std::vector<std::string> tTypes = effectiveTypes(target.c);
         if (hasType(tTypes, "Grass") || target.c.ability == "overcoat" ||
-            target.c.item == "safetygoggles") {
+            target.c.heldItem() == "safetygoggles") {
             return true;
         }
     }
 
+    // Reflectable status (hazards, Thunder Wave, Spore, Taunt, Encore ...)
+    // into a Magic Bounce target comes straight back at the user: never a
+    // useful click (the sim reflects it too; this keeps it out of the tree).
+    if (m->reflectable && target.c.ability == "magicbounce") return true;
     // Foe-targeted status clicks that provably fail: Good as Gold blanks
     // them, Soundproof blocks sound-flag ones, and a Prankster user's status
     // moves fail into Dark types (tera included).
@@ -355,8 +373,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     if (!m->inflictsStatus.empty()) {
         if (target.substitute) return true;  // status moves fail against a Sub
         // A known Lum Berry cures anything the same turn; Chesto wakes sleep.
-        if (target.c.item == "lumberry") return true;
-        if (target.c.item == "chestoberry" && m->inflictsStatus == "slp") return true;
+        if (target.c.heldItem() == "lumberry") return true;
+        if (target.c.heldItem() == "chestoberry" && m->inflictsStatus == "slp") return true;
         return !target.c.status.empty() || statusImmune(target, *m, m->inflictsStatus, dex,
                                                         user.c.ability, s.terrain, s.weather);
     }
@@ -512,8 +530,9 @@ double sweepCensusOf(const SimState& s, const SimMon& threat, const ThreatFlags&
 // policy can't be read and exploited by repeat opponents.
 SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool root,
                      std::mt19937* bandRng, const RootContext& ctx) {
-    std::vector<Action> ours = legalActions(s.us, true, dex, &ctx.usSwitchVeto);
-    std::vector<Action> theirs = legalActions(s.them, true, dex, nullptr);
+    std::vector<Action> ours =
+        legalActions(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+    std::vector<Action> theirs = legalActions(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
     SearchResult result;
     if (ours.empty()) return result;
     dropUselessMoves(ours, s, true, dex, ctx);
@@ -759,7 +778,7 @@ double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx)
                 if (mid == "painsplit") oppPainSplit = true;
             }
             if (oppPainSplit) perTurnRecovery += 25.0;
-            if (oppActive.c.item == "leftovers" || oppActive.c.item == "blacksludge") {
+            if (oppActive.c.heldItem() == "leftovers" || oppActive.c.heldItem() == "blacksludge") {
                 perTurnRecovery += 6.0;
             }
             bool oppSetsUp = oppTf.setup;
@@ -895,8 +914,8 @@ SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth, std:
 }
 
 std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex,
-                                    const std::vector<bool>* switchVeto) {
-    return legalActions(side, allowSwitch, dex, switchVeto);
+                                    const std::vector<bool>* switchVeto, const SimMon* trapper) {
+    return legalActions(side, allowSwitch, dex, switchVeto, trapper);
 }
 
 void filterUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours,

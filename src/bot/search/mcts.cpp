@@ -97,7 +97,7 @@ struct Child {
 // node's action lists are built from the first state that reaches it, so a
 // node must only ever see states with the actives it was built for. The
 // root's payoff matrix sums every child of a pair regardless of actives.
-using ChildKey = std::tuple<size_t, size_t, size_t, size_t>;
+using ChildKey = std::tuple<size_t, size_t, size_t, size_t, uint64_t>;
 
 struct Node {
     SideStats us, them;
@@ -111,8 +111,10 @@ struct Node {
 };
 
 void initNode(Node& node, const SimState& s, const data::Dex& dex, const RootContext& ctx) {
-    node.us.actions = search::legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
-    node.them.actions = search::legalActionsFor(s.them, true, dex);
+    node.us.actions =
+        search::legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+    node.them.actions =
+        search::legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
     search::filterUselessMoves(node.us.actions, s, true, dex, ctx);
     search::filterUselessMoves(node.them.actions, s, false, dex, ctx);
     if (node.us.actions.empty()) node.us.actions.push_back({Action::Move, "", 0, false});
@@ -145,7 +147,7 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, const RootCo
     // draws a fresh outcome (hit/miss, damage roll, full-turn status loss).
     const SimState next =
         search::simulateTurn(s, node.us.actions[ui], node.them.actions[ti], dex, &rng);
-    const ChildKey key{ui, ti, next.us.active, next.them.active};
+    const ChildKey key{ui, ti, next.us.active, next.them.active, legalityKey(next)};
     double value;
     auto child = node.children.find(key);
     if (child == node.children.end()) {
@@ -302,6 +304,33 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
         policy.push_back(e);
     }
     return policy;
+}
+
+uint64_t legalityKey(const search::SimState& s) {
+    // FNV-1a over the fields legalActions / lockedClick read.
+    uint64_t h = 1469598103934665603ULL;
+    const auto mix = [&h](uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ULL;
+    };
+    const auto str = [&](const std::string& v) {
+        for (unsigned char c : v) mix(c);
+        mix(0xff);
+    };
+    for (const search::SimSide* side : {&s.us, &s.them}) {
+        const search::SimMon& m = side->mons[side->active];
+        str(search::lockedClick(m));
+        mix(static_cast<uint64_t>(m.mustRecharge) | (static_cast<uint64_t>(m.tauntTurns > 0) << 1) |
+            (static_cast<uint64_t>(m.healBlockTurns > 0) << 2) |
+            (static_cast<uint64_t>(m.throatChopTurns > 0) << 3) |
+            (static_cast<uint64_t>(m.lockedMoveTurns > 0) << 4) |
+            (static_cast<uint64_t>(!m.chargingMove.empty()) << 5) |
+            (static_cast<uint64_t>(m.partialTrapTurns > 0) << 6) |
+            (static_cast<uint64_t>(m.turnsOnField > 0) << 7));
+        str(m.lastMove);  // cantusetwice
+        mix(0x77);
+    }
+    return h;
 }
 
 }  // namespace bot::mcts

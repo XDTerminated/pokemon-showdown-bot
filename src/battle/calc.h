@@ -13,8 +13,16 @@ struct Stats {
     int hp = 0, atk = 0, def = 0, spa = 0, spd = 0, spe = 0;
 };
 
-// Randbats spreads are uniform: 85 EVs / 31 IVs everywhere, neutral nature.
+// Randbats spreads are 85 EVs / 31 IVs everywhere, neutral nature — except
+// the per-role deviations the data carries (0 Atk EV+IV on sets without a
+// physical attack: 31% of sets, Blissey Atk 66 -> 22 for Foul Play / the
+// confusion self-hit; 0 Spe EV+IV on Trick Room sets). The role-less overload
+// is the neutral estimate; pass the role whenever it is known. The set
+// overload applies a deviation only when EVERY role of the species agrees on
+// it (the root builder knows the species, not the role).
 Stats estimateRandbatsStats(const data::BaseStats& base, int level);
+Stats estimateRandbatsStats(const data::BaseStats& base, int level, const data::RandbatsRole& role);
+Stats estimateRandbatsStats(const data::BaseStats& base, int level, const data::RandbatsSet& set);
 
 // Stat stage multiplier: +1 -> 1.5, +2 -> 2.0, -1 -> 2/3, ...
 double boostMultiplier(int stage);
@@ -37,6 +45,17 @@ struct Combatant {
     // knocked off (ours: the request shows no item). Anything keyed on "has an
     // item" must test this, not item.empty().
     bool itemGone = false;
+    // The item this mon is HOLDING: `item` unless it is gone. Every sim
+    // consumer of a held item (Band / Specs / Scarf, Balloon, Sash, WP,
+    // Sitrus, Lum / Chesto, Life Orb, Helmet, Cloak, Throat Spray, Boots,
+    // Booster, Goggles, Leftovers / Sludge, the orbs, Light Clay, the
+    // weather rocks, White Herb, Power Herb, Binding Band, Shed Shell) reads
+    // this, so a knocked-off item never keeps acting because a root builder
+    // left its NAME in `item`.
+    const std::string& heldItem() const {
+        static const std::string kNone;
+        return itemGone ? kNone : item;
+    }
     // Booster Energy already consumed on entry: the Protosynthesis / Quark
     // Drive boost persists until the mon leaves even though the item is gone.
     bool boosterActivated = false;
@@ -56,6 +75,16 @@ struct Combatant {
     // (its typing becomes the move's type as it uses it). The sim flips this
     // when it retypes; the root reads it off the observed typechange.
     bool proteanUsed = false;
+    // --- Step 3 history callbacks (Combatant so the calc can price them). ---
+    // Times this mon was damaged by a move this battle (Rage Fist: 50 + 50
+    // per hit, cap 350). Root: BattleState counts |-damage| lines without a
+    // [from] tag on each side; the sim counts every damaging hit that
+    // reached real HP (a Substitute taking it does not count).
+    int timesAttacked = 0;
+    // The mon's last click FAILED (Stomping Tantrum / Temper Flare double).
+    bool lastMoveFailed = false;
+    // One of its stats was lowered this turn (Lash Out doubles).
+    bool statsLoweredThisTurn = false;
 };
 
 struct DamageContext {

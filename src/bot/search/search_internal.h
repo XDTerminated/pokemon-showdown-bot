@@ -45,7 +45,7 @@ inline bool isGrounded(const SimMon& m) {
 // SR entry damage as % of max HP; also used by applySwitch so the search's
 // switch costs agree with the evaluator. Boots / Magic Guard take none.
 inline double stealthRockDamage(const SimMon& m, const data::Dex& dex) {
-    if (m.c.item == "heavydutyboots" || m.c.ability == "magicguard") return 0;
+    if (m.c.heldItem() == "heavydutyboots" || m.c.ability == "magicguard") return 0;
     return 12.5 * dex.effectiveness("Rock", effectiveTypes(m.c));
 }
 
@@ -123,6 +123,67 @@ inline double actionPriority(const SimSide& side, const Action& a, const data::D
     const data::MoveData* m = dex.move(a.moveId);
     if (!m) return 0;
     return movePriorityOf(side.mons[side.active], *m, a.moveId, terrain);
+}
+
+// A contact / on-hit status ability can fire on this click: a CHANCE source
+// the sim rolls in sampled mode and the chance-free gate must refuse to
+// call exact. Target-side (contact): Flame Body / Static / Poison Point
+// 30%, Effect Spore 30% (Grass / Overcoat / Safety Goggles immune).
+// User-side: Poison Touch 30% on contact, Toxic Chain 30% on ANY damaging
+// hit (Shield Dust / Covert Cloak block both).
+inline bool hitReactionChance(const SimMon& user, const SimMon& target,
+                              const data::MoveData& move) {
+    if (move.category == data::MoveCategory::Status) return false;
+    const std::string& ta = target.c.ability;
+    const std::string& ua = user.c.ability;
+    if (move.makesContact) {
+        if (ta == "flamebody" || ta == "static" || ta == "poisonpoint") return true;
+        if (ta == "effectspore" && !hasType(effectiveTypes(user.c), "Grass") && ua != "overcoat" &&
+            user.c.heldItem() != "safetygoggles") {
+            return true;
+        }
+    }
+    const bool dustProof = ta == "shielddust" || target.c.heldItem() == "covertcloak";
+    if (!dustProof && ((ua == "poisontouch" && move.makesContact) || ua == "toxicchain")) {
+        return true;
+    }
+    return false;
+}
+
+// Trapping abilities: `active` cannot switch while `trapper` (the other
+// side's active) holds Shadow Tag (not against another Shadow Tag), Arena
+// Trap (grounded targets) or Magnet Pull (Steel types). Ghost-types and a
+// held Shed Shell are always free. The root already reads the request's
+// `trapped` flag; this is the in-tree rule for every simulated turn.
+inline bool isTrappedBy(const SimMon& active, const SimMon* trapper) {
+    if (!trapper || trapper->fainted() || active.fainted()) return false;
+    const std::vector<std::string> types = effectiveTypes(active.c);
+    if (hasType(types, "Ghost")) return false;
+    if (active.c.heldItem() == "shedshell") return false;
+    const std::string& ab = trapper->c.ability;
+    if (ab == "shadowtag") return active.c.ability != "shadowtag";
+    if (ab == "arenatrap") return isGrounded(active);
+    if (ab == "magnetpull") return hasType(types, "Steel");
+    return false;
+}
+
+// The move a lock forces on `m` this turn, or "" when it may choose freely.
+// Precedence matches legalActions: a two-turn move mid-charge, an Outrage
+// rampage, Encore (into lastMove), a HELD Choice item's lock. The sim's
+// runTurn resolves any other click as this move (closes the MCTS
+// frozen-action-list case: a node built under one lock state can be
+// descended with another — the illegal click now resolves legally instead
+// of executing a move the server would refuse).
+inline std::string lockedClick(const SimMon& m) {
+    if (!m.chargingMove.empty() && contains(m.moves, m.chargingMove)) return m.chargingMove;
+    if (m.lockedMoveTurns > 0 && !m.lockedMove.empty() && contains(m.moves, m.lockedMove)) {
+        return m.lockedMove;
+    }
+    if (m.encored && !m.lastMove.empty() && contains(m.moves, m.lastMove)) return m.lastMove;
+    if (!m.choiceLock.empty() && isChoiceItem(m.c.heldItem()) && contains(m.moves, m.choiceLock)) {
+        return m.choiceLock;
+    }
+    return std::string();
 }
 
 inline bool sideAlive(const SimSide& side) {

@@ -79,6 +79,22 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num((m.mustRecharge << 3) | (m.saltCure << 2) | (m.flinched << 1) | m.c.boosterActivated);
         k.num((m.swordShieldFired << 2) | (m.truantNext << 1) | m.c.slowStartDone);
         k.num(m.slowStartTurns);
+        k.num(m.subHpLeft);
+        k.num(m.healBlockTurns);
+        k.num(m.throatChopTurns);
+        k.num(m.lockedMoveTurns);
+        k.str(m.lockedMove);
+        k.num(m.partialTrapTurns);
+        k.num(m.partialTrapDivisor);
+        k.num(m.partialTrapBy);
+        k.str(m.chargingMove);
+        k.num(m.transformed);  // the snapshot itself is implied by the species
+        k.num(m.bondTriggered);
+        k.str(m.consumedBerry);
+        k.num(m.lastHitPercent);
+        k.num(m.lastHitPhysical);
+        k.num(m.c.timesAttacked);
+        k.num((m.c.lastMoveFailed << 1) | m.c.statsLoweredThisTurn);
         k.num(m.sleepTurns);
         k.num(m.protectCount);
         k.num(m.turnsOnField);
@@ -192,6 +208,18 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
         return out;
     }
     if (m->category == data::MoveCategory::Status) return out;
+    // A contact / on-hit status ability on either side (Flame Body, Static,
+    // Effect Spore, Poison Point, Poison Touch, Toxic Chain) is a 30% roll
+    // the sim makes in sampled mode: never exact.
+    if (hitReactionChance(user, target, *m)) {
+        out.chanceFree = false;
+        return out;
+    }
+    // Fickle Beam: 30% chance of double power — a roll in the damage itself.
+    if (a.moveId == "ficklebeam") {
+        out.chanceFree = false;
+        return out;
+    }
     // Turn-order-conditional power (Analytic, Payback, Avalanche) is priced
     // by the sim with the real order; this gate judges the click alone and
     // would read a different number. Not chance, but not provable here.
@@ -207,20 +235,27 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     ctx.attackerFallen = fallenCount(atk);
     const battle::calc::DamageEstimate est =
         battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx);
-    // A Substitute absorbs before real HP, and applyMove carries the overflow
-    // through (absorbed = min(dealt, 25), the remainder lands), so the HP this
-    // click has to chew through is the sub's 25%-of-max body PLUS what stands
-    // behind it. Judging against the raw HP read 40-48% into a 20%-HP target as
-    // a clean kill and stamped a hard 0/1 on a coin flip — the sub eats 25 and
-    // 15-23 goes into 20 real HP. (The old blanket `&& !target.substitute` went
-    // the other way on the far side: a 130% hit through a sub IS still exact.)
+    // A standing Substitute takes the WHOLE hit (the server clips sub damage:
+    // nothing overflows to real HP — Step 3 / S2), so a click into a sub can
+    // never KO the mon behind it: the only exact verdicts are "breaks the sub
+    // for sure" (min roll >= sub HP) and "cannot break it" (max roll < sub
+    // HP); anything in between is a coin flip. Sound moves / Infiltrator
+    // bypass the sub and are judged against real HP like an unsubbed target.
     // Earlier EV-smeared hits left the target's HP uncertain by their
     // accumulated half-spans (SimMon::hpUncertainty): a KO is exact only
     // when the low roll clears the HIGH end of that band, a survive only
     // when the high roll misses the LOW end. Without this, two mid-roll hits
     // "settled" a boundary the real rolls could straddle (the fix10/fix12
     // class the header warns about, across turns instead of within one).
-    const double hp = target.c.hpPercent + (target.substitute ? 25 : 0);
+    const bool subTakesIt =
+        target.substitute && !(m->isSound || m->bypassSub || user.c.ability == "infiltrator");
+    if (subTakesIt) {
+        const double subHp = target.subHp();
+        out.guaranteedKO = false;
+        out.chanceFree = est.minPercent >= subHp || est.maxPercent < subHp;
+        return out;
+    }
+    const double hp = target.c.hpPercent;
     const double slack = target.hpUncertainty;
     out.guaranteedKO = est.minPercent >= hp + slack;
     out.chanceFree = out.guaranteedKO || est.maxPercent < hp - slack;
@@ -320,8 +355,10 @@ struct Solver {
         const auto it = memo.find(key);
         if (it != memo.end()) return it->second;
 
-        std::vector<Action> ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
-        std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
+        std::vector<Action> ours =
+            legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+        std::vector<Action> theirs =
+            legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
         filterUselessMoves(ours, s, true, dex, ctx);
         filterUselessMoves(theirs, s, false, dex, ctx);
         // A side with no usable action still takes the turn (the maximin
@@ -418,9 +455,12 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk, 
     // power here (conservative for the user).
     const battle::calc::DamageEstimate est =
         battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx);
-    // The threshold a KO must clear: real HP plus a standing Substitute's 25%
-    // body (applyMove routes overflow through it).
-    const int hp = target.c.hpPercent + (target.substitute ? 25 : 0);
+    // The threshold the roll straddles: the Substitute's HP when one stands
+    // in the way (the sub clips the hit — the branch is "breaks it" vs "does
+    // not", never a KO of the mon behind it; Step 3 / S2), else real HP.
+    const bool subTakesIt =
+        target.substitute && !(m->isSound || m->bypassSub || user.c.ability == "infiltrator");
+    const int hp = subTakesIt ? target.subHp() : target.c.hpPercent;
     if (est.guaranteedKO(hp) || !est.possibleKO(hp) || est.maxPercent - est.minPercent < 1e-9) {
         // No straddle: one hit branch at the unconditional expected roll.
         out.push_back({pLand, {true, static_cast<int>(est.expected())}});
@@ -616,8 +656,10 @@ struct Solver1v1 {
         if (onPath[cycleKey] > 0) return 0.5;
         ++onPath[cycleKey];
 
-        std::vector<Action> ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
-        std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
+        std::vector<Action> ours =
+            legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+        std::vector<Action> theirs =
+            legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
         filterUselessMoves(ours, s, true, dex, ctx);
         filterUselessMoves(theirs, s, false, dex, ctx);
         if (ours.empty()) ours.push_back({Action::Move, "", 0, false});
@@ -651,8 +693,10 @@ EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDe
         solver.timed = true;
         solver.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
     }
-    std::vector<Action> ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
-    std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
+    std::vector<Action> ours =
+        legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+    std::vector<Action> theirs =
+        legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
     filterUselessMoves(ours, s, true, dex, ctx);
     filterUselessMoves(theirs, s, false, dex, ctx);
     if (ours.empty()) return out;
@@ -693,8 +737,10 @@ EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth
         solver.timed = true;
         solver.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
     }
-    std::vector<Action> ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
-    std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
+    std::vector<Action> ours =
+        legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+    std::vector<Action> theirs =
+        legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
     filterUselessMoves(ours, s, true, dex, ctx);
     filterUselessMoves(theirs, s, false, dex, ctx);
     if (ours.empty()) return out;

@@ -2,6 +2,7 @@
 // argv[1] (CMake passes the repo's data/) or ./data.
 #include "data/dex.h"
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 
@@ -89,6 +90,76 @@ int main(int argc, char** argv) {
     CHECK(dex.effectiveness("Grass", {"Water", "Ground"}) == 4.0);
     CHECK(dex.effectiveness("Dark", {"Psychic"}) == 2.0);
     CHECK(dex.effectiveness("Normal", {"Normal"}) == 1.0);
+
+    // --- Step 3 loader fields: the flags the sim reads instead of id-lists,
+    // the self-boost shapes the data encodes three ways, chance-gated self
+    // boosts, confusion / random-status secondaries, per-role EV/IV. ---
+    {
+        const auto* sr = dex.move("stealthrock");
+        CHECK(sr && sr->reflectable);
+        const auto* eq = dex.move("earthquake");
+        CHECK(eq && !eq->reflectable && !eq->charge && !eq->selfSwitch);
+        const auto* ss = dex.move("sacredsword");
+        CHECK(ss && ss->ignoreDefensive && !ss->ignoreAbility);
+        const auto* sun = dex.move("sunsteelstrike");
+        CHECK(sun && sun->ignoreAbility && !sun->ignoreDefensive);
+        const auto* ut = dex.move("uturn");
+        CHECK(ut && ut->selfSwitch);
+        const auto* bp = dex.move("batonpass");
+        CHECK(bp && bp->selfSwitch);  // "copyvolatile" is a string, still a self-switch
+        const auto* prot = dex.move("protect");
+        CHECK(prot && prot->stallingMove);
+        const auto* roar = dex.move("roar");
+        CHECK(roar && roar->forceSwitch && roar->bypassSub);
+        const auto* mb = dex.move("meteorbeam");
+        CHECK(mb && mb->charge && mb->selfBoostSpa == 0);  // charge-turn boost lives in the sim
+        const auto* out = dex.move("outrage");
+        CHECK(out && out->locksUser);
+        const auto* fs = dex.move("firespin");
+        CHECK(fs && fs->partialTrap);
+        // Scale Shot: top-level "selfBoost" (+1 Spe / -1 Def), guaranteed.
+        const auto* scale = dex.move("scaleshot");
+        CHECK(scale && scale->selfBoostSpe == 1 && scale->selfBoostDef == -1 &&
+              scale->selfBoostChance == 0);
+        // Diamond Storm: self.chance 50 -> +2 Def at 0.5.
+        const auto* ds = dex.move("diamondstorm");
+        CHECK(ds && ds->selfBoostDef == 2 && ds->selfBoostChance == 0.5);
+        // Fiery Dance / Meteor Mash: sub-100% secondary self boosts kept.
+        const auto* fd = dex.move("fierydance");
+        CHECK(fd && fd->selfBoostSpa == 1 && fd->selfBoostChance == 0.5);
+        const auto* mm = dex.move("meteormash");
+        CHECK(mm && mm->selfBoostAtk == 1 && std::abs(mm->selfBoostChance - 0.2) < 1e-9);
+        // Guaranteed ones stay guaranteed (chance 0).
+        const auto* rs = dex.move("rapidspin");
+        CHECK(rs && rs->selfBoostSpe == 1 && rs->selfBoostChance == 0);
+        // Confusion secondaries.
+        const auto* hur = dex.move("hurricane");
+        CHECK(hur && std::abs(hur->confusionChance - 0.3) < 1e-9);
+        const auto* dp = dex.move("dynamicpunch");
+        CHECK(dp && dp->confusionChance == 1.0);
+        // Random-status pools.
+        const auto* dc = dex.move("direclaw");
+        CHECK(dc && dc->secondaryStatusPool.size() == 3 && dc->secondaryChance == 0.5 &&
+              dc->secondaryStatus.empty());
+        const auto* ta = dex.move("triattack");
+        CHECK(ta && ta->secondaryStatusPool.size() == 3 &&
+              std::abs(ta->secondaryChance - 0.2) < 1e-9);
+        // Per-role EV / IV: Blissey's only role runs 0 Atk; Calyrex-Ice's
+        // Wallbreaker runs 0 Spe while its Bulky Setup does not.
+        const auto* bliss = dex.randbats("Blissey");
+        CHECK(bliss && !bliss->roles.empty() && bliss->roles[0].evs.atk == 0 &&
+              bliss->roles[0].ivs.atk == 0 && bliss->roles[0].evs.spe == 85 &&
+              bliss->roles[0].ivs.hp == 31);
+        const auto* caly = dex.randbats("Calyrex-Ice");
+        bool sawZeroSpe = false, sawNeutralSpe = false;
+        if (caly) {
+            for (const auto& r : caly->roles) {
+                if (r.evs.spe == 0 && r.ivs.spe == 0) sawZeroSpe = true;
+                if (r.evs.spe == 85 && r.ivs.spe == 31) sawNeutralSpe = true;
+            }
+        }
+        CHECK(sawZeroSpe && sawNeutralSpe);
+    }
 
     return finishSuite("dex");
 }

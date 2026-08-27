@@ -389,6 +389,9 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             size_t pos = args[1].find(", L");
             ourActiveLevel_ = pos == std::string::npos ? 100 : std::atoi(args[1].c_str() + pos + 3);
         }
+        if (msg.type == "-damage" && args.size() > 1 && protocol::fromTag(args, 2) == nullptr) {
+            ++ourTimesAttacked_[nicknameOf(args[0])];  // Rage Fist, our side
+        }
         if (msg.type == "switch" || msg.type == "drag") {
             ourLastMove_.clear();
             ourLastMoveFailed_ = false;
@@ -640,6 +643,10 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         }
     } else if (msg.type == "-damage" || msg.type == "-heal" || msg.type == "-sethp") {
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
+            // A |-damage| with no [from] tag is a move's damage: Rage Fist.
+            if (msg.type == "-damage" && protocol::fromTag(args, 2) == nullptr) {
+                ++mon->timesAttacked;
+            }
             mon->condition = args[1];
             mon->status = statusFromCondition(args[1]);
             // Revival Blessing in singles arrives as a |-heal| on the BENCHED
@@ -993,6 +1000,11 @@ ObservedPokemon* BattleState::opponentActiveMutable() {
         if (mon.active) return &mon;
     }
     return nullptr;
+}
+
+int BattleState::ourTimesAttacked(const std::string& ident) const {
+    const auto it = ourTimesAttacked_.find(nicknameOf(ident));
+    return it == ourTimesAttacked_.end() ? 0 : it->second;
 }
 
 bool BattleState::isOpponent(const std::string& identArg) const {

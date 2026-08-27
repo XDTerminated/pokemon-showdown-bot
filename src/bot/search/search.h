@@ -50,16 +50,17 @@ inline bool isChoiceItem(const std::string& item) {
 // setup-threat flag, profile rate and prior class shares. NOT md->selfBoostSum
 // > 0: since the dex folds guaranteed self-boost secondaries into that sum,
 // Rapid Spin (+1 Spe) would otherwise read as setup.
+// Aligned to the generator's SETUP constant verbatim (Step 3: meteorbeam /
+// geomancy / amnesia / filletaway were never in it; meditate is).
 inline bool isSetupMoveId(const std::string& id) {
     return id == "acidarmor" || id == "agility" || id == "autotomize" || id == "bellydrum" ||
            id == "bulkup" || id == "calmmind" || id == "clangoroussoul" || id == "coil" ||
-           id == "cosmicpower" || id == "curse" || id == "dragondance" || id == "filletaway" ||
-           id == "flamecharge" || id == "growth" || id == "honeclaws" || id == "howl" ||
-           id == "irondefense" || id == "meteorbeam" || id == "nastyplot" || id == "noretreat" ||
-           id == "poweruppunch" || id == "quiverdance" || id == "rockpolish" ||
-           id == "shellsmash" || id == "shiftgear" || id == "swordsdance" || id == "tailglow" ||
-           id == "takeheart" || id == "tidyup" || id == "trailblaze" || id == "victorydance" ||
-           id == "workup" || id == "geomancy" || id == "shelter" || id == "amnesia";
+           id == "cosmicpower" || id == "curse" || id == "dragondance" || id == "flamecharge" ||
+           id == "growth" || id == "honeclaws" || id == "howl" || id == "irondefense" ||
+           id == "meditate" || id == "nastyplot" || id == "noretreat" || id == "poweruppunch" ||
+           id == "quiverdance" || id == "rockpolish" || id == "shellsmash" || id == "shelter" ||
+           id == "shiftgear" || id == "swordsdance" || id == "tailglow" || id == "takeheart" ||
+           id == "tidyup" || id == "trailblaze" || id == "workup" || id == "victorydance";
 }
 
 // The generator's RECOVERY list: what a "Bulky" role is guaranteed to carry
@@ -179,6 +180,60 @@ struct SimMon {
     // leaveField, so the search can value "switch to reset the lock" and a
     // re-entering Fake Out user has its Fake Out. Empty = nothing to restore.
     std::vector<std::string> fullMoves;
+    // --- Step 3 (S2/M8): the Substitute's own HP pool, % of max HP. A fresh
+    // sub has 25; every hit into it is CAPPED at what is left (the server
+    // clips sub damage — nothing overflows to real HP) and breaks it at 0.
+    // Only meaningful while `substitute` is true; a root-observed sub of
+    // unknown health imports 25 (subHp()). ---
+    int subHpLeft = 0;
+    int subHp() const { return !substitute ? 0 : subHpLeft > 0 ? subHpLeft : 25; }
+    // --- Step 3 volatiles (all on the encoreTurns template: > 0 = active,
+    // ticked in endOfTurn, cleared by leaveField). ---
+    // Heal Block (Psychic Noise: 2): heal-flagged moves are unselectable and
+    // fail, and NO healing lands on this mon (server onTryHeal: drain,
+    // Leftovers, Grassy Terrain, Wish, Leech Seed's drain, Ice Body ...).
+    int healBlockTurns = 0;
+    // Throat Chop (2): sound moves are unselectable and fail.
+    int throatChopTurns = 0;
+    // Outrage class: turns of forced repetition LEFT after this one (the
+    // server locks 2-3 clicks total: 1-2 more after the first). While > 0
+    // the only legal click is `lockedMove` and the mon cannot switch; when
+    // the lock runs out the user is confused (fatigue) unless asleep.
+    int lockedMoveTurns = 0;
+    std::string lockedMove;
+    // Partial trapping (Fire Spin / Whirlpool / Infestation / Sand Tomb /
+    // Magma Storm): residual 1/8 (Binding Band 1/6) for 5-6 turns and no
+    // switching (Ghost-types and Shed Shell exempt) while the trapper
+    // (`partialTrapBy`, the other side's mon index) stays on the field.
+    int partialTrapTurns = 0;
+    int partialTrapDivisor = 8;
+    int partialTrapBy = -1;
+    // Two-turn move in progress (Meteor Beam / Solar Beam / Skull Bash ...
+    // without Power Herb): the next click is forced to be this move and
+    // fires. Semi-invulnerable turns (Fly / Dig / Dive / Bounce / Phantom
+    // Force) are NOT modeled as invulnerability — the user just spends the
+    // turn.
+    std::string chargingMove;
+    // --- S21: an Imposter transform is a STAY-scoped overwrite of stats /
+    // types / moves / ability. entryEffects snapshots the originals here and
+    // leaveField puts them back, so a re-entering Ditto copies whatever is
+    // in front of it THEN (the old sim kept the first copy forever and the
+    // copied ability then blocked every later transform). ---
+    bool transformed = false;
+    battle::calc::Stats preTransformStats;
+    std::vector<std::string> preTransformTypes;
+    std::vector<std::string> preTransformMoves;
+    std::string preTransformAbility;
+    // Battle Bond fired (once per battle): +1 Atk / SpA / Spe on a KO.
+    bool bondTriggered = false;
+    // The berry this mon consumed (Harvest re-issues it: certain in sun,
+    // 50% otherwise). Empty when no berry was eaten.
+    std::string consumedBerry;
+    // Damage (% of THIS mon's max HP) the last move that hit it this turn
+    // dealt, and whether that move was physical — Counter / Mirror Coat /
+    // Metal Burst read it; cleared at end of turn.
+    int lastHitPercent = 0;
+    bool lastHitPhysical = false;
     bool fainted() const { return c.hpPercent <= 0; }
 };
 
@@ -414,9 +469,12 @@ SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth,
                         std::mt19937* rng = nullptr, const RootContext& ctx = kNoRoot);
 
 // Shared with the MCTS engine and the endgame solvers. `switchVeto` (OUR
-// side only: &ctx.usSwitchVeto) drops the vetoed bench rows.
+// side only: &ctx.usSwitchVeto) drops the vetoed bench rows; `trapper` is
+// the OTHER side's active, whose trapping ability (Shadow Tag / Arena Trap
+// / Magnet Pull) removes every switch row (search_internal.h isTrappedBy).
 std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex,
-                                    const std::vector<bool>* switchVeto = nullptr);
+                                    const std::vector<bool>* switchVeto = nullptr,
+                                    const SimMon* trapper = nullptr);
 void filterUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours,
                         const data::Dex& dex, const RootContext& ctx = kNoRoot);
 

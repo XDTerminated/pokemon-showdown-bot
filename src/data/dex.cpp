@@ -106,8 +106,22 @@ Dex Dex::load(const std::string& dataDir) {
             m.protectable = f.contains("protect");
             m.cantUseTwice = f.contains("cantusetwice");
             m.defrost = f.contains("defrost");
+            m.reflectable = f.contains("reflectable");
+            m.bypassSub = f.contains("bypasssub");
+            m.charge = f.contains("charge");
         }
         m.thawsTarget = entry.value("thawsTarget", false);
+        m.ignoreDefensive = entry.value("ignoreDefensive", false);
+        m.ignoreAbility = entry.value("ignoreAbility", false);
+        m.stallingMove = entry.value("stallingMove", false);
+        m.forceSwitch = entry.value("forceSwitch", false);
+        // "selfSwitch": true (U-turn), "copyvolatile" (Baton Pass), "shedtail".
+        m.selfSwitch = entry.contains("selfSwitch") &&
+                       (entry["selfSwitch"].is_string() ||
+                        (entry["selfSwitch"].is_boolean() && entry["selfSwitch"].get<bool>()));
+        m.partialTrap = entry.value("volatileStatus", "") == "partiallytrapped";
+        m.locksUser = entry.contains("self") && entry["self"].is_object() &&
+                      entry["self"].value("volatileStatus", "") == "lockedmove";
         m.willCrit = entry.value("willCrit", false);
         m.multiaccuracy = entry.value("multiaccuracy", false);
         // "selfdestruct": "always" (Explosion) or "ifHit" (Memento, Healing
@@ -139,6 +153,9 @@ Dex Dex::load(const std::string& dataDir) {
         // carry top-level boosts; damaging moves carry them under "self"
         // (Leaf Storm's -2 SpA, Superpower's -1/-1). Both land in the same
         // fields so the sim can apply them — and invert them for Contrary.
+        // Top-level "selfBoost" (Scale Shot +1 Spe/-1 Def, Clanging Scales
+        // -1 Def) lands after the last hit like a `self` block; "self" may
+        // carry its own "chance" (Diamond Storm: 50% +2 Def).
         const nlohmann::json* selfBoosts = nullptr;
         if (entry.value("target", "") == "self" && entry.contains("boosts") &&
             entry["boosts"].is_object()) {
@@ -146,6 +163,14 @@ Dex Dex::load(const std::string& dataDir) {
         } else if (entry.contains("self") && entry["self"].is_object() &&
                    entry["self"].contains("boosts") && entry["self"]["boosts"].is_object()) {
             selfBoosts = &entry["self"]["boosts"];
+            if (entry["self"].contains("chance") && entry["self"]["chance"].is_number()) {
+                const double c = entry["self"]["chance"].get<double>() / 100.0;
+                if (c < 1.0) m.selfBoostChance = c;
+            }
+        } else if (entry.contains("selfBoost") && entry["selfBoost"].is_object() &&
+                   entry["selfBoost"].contains("boosts") &&
+                   entry["selfBoost"]["boosts"].is_object()) {
+            selfBoosts = &entry["selfBoost"]["boosts"];
         }
         if (selfBoosts) {
             const auto& b = *selfBoosts;
@@ -179,6 +204,7 @@ Dex Dex::load(const std::string& dataDir) {
                 }
             }
             if (sec.value("volatileStatus", "") == "flinch") m.flinchChance = chance;
+            if (sec.value("volatileStatus", "") == "confusion") m.confusionChance = chance;
             if (sec.contains("boosts") && sec["boosts"].is_object()) {
                 const auto& b = sec["boosts"];
                 int sum = 0;
@@ -195,11 +221,14 @@ Dex Dex::load(const std::string& dataDir) {
                     m.secondaryTargetSpe = b.value("spe", 0);
                 }
             }
-            // Guaranteed self boosts riding a secondary (Rapid Spin +1 Spe,
-            // Flame Charge, Trailblaze, Power-Up Punch): the sim applies them
-            // like any self boost, so fold them into the selfBoost fields.
-            if (chance >= 1.0 && sec.contains("self") && sec["self"].is_object() &&
-                sec["self"].contains("boosts") && sec["self"]["boosts"].is_object()) {
+            // Self boosts riding a secondary: guaranteed ones (Rapid Spin +1
+            // Spe, Flame Charge, Trailblaze, Power-Up Punch) fold into the
+            // selfBoost fields like any self boost; sub-100% ones (Fiery
+            // Dance 50% +1 SpA, Meteor Mash 20% +1 Atk) fold in too and
+            // carry their chance in selfBoostChance for the sim to gate/roll.
+            if (sec.contains("self") && sec["self"].is_object() && sec["self"].contains("boosts") &&
+                sec["self"]["boosts"].is_object()) {
+                if (chance < 1.0) m.selfBoostChance = chance;
                 const auto& b = sec["self"]["boosts"];
                 m.selfBoostAtk += b.value("atk", 0);
                 m.selfBoostSpa += b.value("spa", 0);
@@ -218,6 +247,17 @@ Dex Dex::load(const std::string& dataDir) {
                 if (sec.is_object()) readSecondary(sec);
             }
         }
+        // Random-status secondaries the data encodes in onHit callbacks: Dire
+        // Claw (50%: psn / par / slp), Tri Attack (20%: brn / par / frz).
+        // (their "secondary" is a bare {"chance": N} — no status key — so
+        // readSecondary left secondaryChance at 0: set it here.)
+        if (id == "direclaw") {
+            m.secondaryStatusPool = {"psn", "par", "slp"};
+            m.secondaryChance = 0.5;
+        } else if (id == "triattack") {
+            m.secondaryStatusPool = {"brn", "par", "frz"};
+            m.secondaryChance = 0.2;
+        }
         if (entry.contains("recoil") && entry["recoil"].is_array() && entry["recoil"].size() == 2) {
             m.recoilFraction = entry["recoil"][0].get<double>() / entry["recoil"][1].get<double>();
         }
@@ -234,8 +274,9 @@ Dex Dex::load(const std::string& dataDir) {
                 m.damageIsLevel = true;
         }
         // Boosts the data encodes in callbacks rather than fields: Belly Drum
-        // (+6 Atk for half HP), Curse for non-Ghosts (+1 Atk/+1 Def/-1 Spe),
-        // Meteor Beam (+1 SpA on the charge turn).
+        // (+6 Atk for half HP), Curse for non-Ghosts (+1 Atk/+1 Def/-1 Spe).
+        // Meteor Beam's +1 SpA belongs to its CHARGE turn: the sim applies it
+        // there (search_sim.cpp), not as an on-hit self boost.
         if (id == "bellydrum") {
             m.selfBoostAtk = 6;
             m.selfBoostSum = 6;
@@ -243,9 +284,6 @@ Dex Dex::load(const std::string& dataDir) {
             m.selfBoostAtk = 1;
             m.selfBoostDef = 1;
             m.selfBoostSpe = -1;
-            m.selfBoostSum = 1;
-        } else if (id == "meteorbeam") {
-            m.selfBoostSpa = 1;
             m.selfBoostSum = 1;
         }
         if (entry.contains("multihit")) {
@@ -302,6 +340,20 @@ Dex Dex::load(const std::string& dataDir) {
                     if (sum <= 0) r.abilityWeights.clear();
                 }
             }
+            // Per-role EV / IV deviations from the 85 / 31 defaults (0 Atk on
+            // sets without a physical attack, 0 Spe on Trick Room sets).
+            const auto readSpread = [&role](const char* key, auto& out) {
+                if (!role.contains(key) || !role[key].is_object()) return;
+                const auto& o = role[key];
+                out.hp = o.value("hp", out.hp);
+                out.atk = o.value("atk", out.atk);
+                out.def = o.value("def", out.def);
+                out.spa = o.value("spa", out.spa);
+                out.spd = o.value("spd", out.spd);
+                out.spe = o.value("spe", out.spe);
+            };
+            readSpread("evs", r.evs);
+            readSpread("ivs", r.ivs);
             set.roles.push_back(std::move(r));
         }
         dex.randbats_.emplace(util::toId(speciesName), std::move(set));
