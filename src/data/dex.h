@@ -170,7 +170,8 @@ struct RandbatsSet {
 // keyed by Showdown id (util::toId), lookups return nullptr if unknown.
 class Dex {
 public:
-    // Throws std::runtime_error naming the file on any load failure.
+    // Throws std::runtime_error naming the file on any load failure. One
+    // loader per data file (below, private); load() runs them in order.
     static Dex load(const std::string& dataDir);
 
     const Species* species(const std::string& nameOrId) const;
@@ -198,6 +199,14 @@ public:
     size_t speciesAliasCount() const { return speciesBase_.size(); }
 
 private:
+    // One loader per data file, in load()'s order.
+    void loadPokedex(const std::string& dataDir);
+    void loadMoves(const std::string& dataDir);
+    void loadRandbats(const std::string& dataDir);  // + gen9_role_abilities.json
+    void loadItems(const std::string& dataDir);
+    void loadAbilities(const std::string& dataDir);
+    void loadTypeChart(const std::string& dataDir);
+    void indexFormeBases();  // speciesBase_ (F1 memo), after loadPokedex
     // The longest typed base-species prefix of `id` (species_.end() if none).
     std::unordered_map<std::string, Species>::const_iterator walkToTypedBase(
         const std::string& id) const;
