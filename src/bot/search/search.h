@@ -173,6 +173,12 @@ struct SimMon {
     // Slow Start: turns left of the halved Atk/Spe (5 from entry, ticking at
     // end of turn like Speed Boost); c.slowStartDone once it reaches 0.
     int slowStartTurns = 0;
+    // OUR active's complete, still-clickable move list (S17). `moves` at the
+    // root is the agent's filtered candidate list (useless-move vetoes, the
+    // Choice lock, Encore); a switch-out-and-back-in restores this one in
+    // leaveField, so the search can value "switch to reset the lock" and a
+    // re-entering Fake Out user has its Fake Out. Empty = nothing to restore.
+    std::vector<std::string> fullMoves;
     bool fainted() const { return c.hpPercent <= 0; }
 };
 

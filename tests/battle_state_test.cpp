@@ -316,7 +316,8 @@ int main() {
     }
 
     // --- Opponent action log: every |move| and every |switch| is one logged
-    // decision; |drag| is phaze-forced and must NOT log; their LEAD switch
+    // decision; |drag| is phaze-forced: logged as a CALLED switch (it resets
+    // the stay streak, it is not a pivot read — S10); their LEAD switch
     // must NOT log either (no team preview in randbats — nobody chose it, and
     // the offline extractor that measured the population pivot baseline skips
     // it, so logging it gave every profile one phantom pivot); a switch
@@ -346,18 +347,20 @@ int main() {
             "|faint|p2a: B\n"
             "|switch|p2a: C|Skarmory, L80|100/100\n"  // 7: post-faint (forced)
             "|turn|7\n"
-            "|drag|p2a: D|Corviknight, L80|100/100\n"  // phazed in: NOT logged
+            "|drag|p2a: D|Corviknight, L80|100/100\n"  // 8: phazed in: called switch
             "|switch|p1a: Us|Blissey, L80|100/100\n";  // ours: never logged
         battle::BattleState st;
         for (const auto& msg : protocol::parseFrame(script)) {
             st.observe(msg, "ourbot");
         }
         const auto& log = st.oppActionLog();
-        CHECK(log.size() == 8);  // 4 moves + 4 switches; lead, drag and ours absent
+        CHECK(log.size() == 9);  // 4 moves + 4 switches + the drag; lead and ours absent
         int voluntary = 0, postFaint = 0, moves = 0;
         for (const auto& rec : log) {
             if (!rec.isSwitch)
                 ++moves;
+            else if (rec.called)
+                CHECK(rec.turn == 7 && rec.theirActiveSpecies == "Skarmory");  // the drag
             else if (rec.afterOwnFaint)
                 ++postFaint;
             else
@@ -879,6 +882,267 @@ int main() {
             "|-start|p1a: Us|typechange|Ice|[from] ability: Protean\n"
             "|switch|p1a: Us|Corviknight, L80|100/100\n");
         CHECK(st.ourTypesOverride().empty());  // reverts on switch-out
+    }
+
+    // --- Step 3 / S18: turn-counted volatiles and sleep / toxic counters for
+    // BOTH sides, as the server's duration rules expose them. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-9\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Foe|Slowking, L82|100/100\n"
+            "|turn|1\n";
+        auto feed = [&](const std::string& extra) {
+            battle::BattleState st;
+            for (const auto& msg : protocol::parseFrame(base + extra)) {
+                st.observe(msg, "ourbot");
+            }
+            return st;
+        };
+        // Rest: sleep counter starts, each |cant|X|slp served counts, and the
+        // |cant| turn is a called record that clears the stale lastMove.
+        battle::BattleState st = feed(
+            "|move|p2a: Foe|Rest|p2a: Foe\n"
+            "|-status|p2a: Foe|slp|[from] move: Rest\n"
+            "|turn|2\n");
+        CHECK(st.opponentTeam()[0].sleep.rest && st.opponentTeam()[0].sleep.failed == 0);
+        CHECK(st.opponentTeam()[0].lastMove == "rest");
+        st = feed(
+            "|move|p2a: Foe|Rest|p2a: Foe\n"
+            "|-status|p2a: Foe|slp|[from] move: Rest\n"
+            "|turn|2\n"
+            "|cant|p2a: Foe|slp\n"
+            "|turn|3\n");
+        CHECK(st.opponentTeam()[0].sleep.failed == 1);
+        CHECK(st.opponentTeam()[0].timers.cantLastTurn);
+        CHECK(st.opponentTeam()[0].lastMove == "rest");  // kept: Choice locks key on it
+        CHECK(st.oppActionLog().back().called && !st.oppActionLog().back().isSwitch &&
+              st.oppActionLog().back().turn == 2);
+        // A non-Rest sleep is not flagged rest; the sleep survives a switch
+        // and a cure resets it.
+        st = feed(
+            "|-status|p2a: Foe|slp|[from] move: Spore\n|switch|p2a: Foe2|Garchomp, L80|100/100\n");
+        CHECK(!st.opponentTeam()[0].sleep.rest);
+        st = feed("|-status|p2a: Foe|slp\n|-curestatus|p2a: Foe|slp\n");
+        CHECK(!st.opponentTeam()[0].sleep.rest && st.opponentTeam()[0].sleep.failed == 0);
+        // Taunt: 4 when the target had not moved yet this turn, 3 when it had
+        // (or switched in this turn); |turn| takes one off; |-end| zeroes.
+        st = feed("|move|p1a: Us|Taunt|p2a: Foe\n|-start|p2a: Foe|move: Taunt\n");
+        CHECK(st.opponentTeam()[0].timers.tauntTurns == 4);
+        st = feed(
+            "|move|p2a: Foe|Scald|p1a: Us\n"
+            "|move|p1a: Us|Taunt|p2a: Foe\n|-start|p2a: Foe|move: Taunt\n|turn|2\n");
+        CHECK(st.opponentTeam()[0].timers.tauntTurns == 2);
+        st = feed(
+            "|switch|p2a: Foe2|Garchomp, L80|100/100\n"
+            "|move|p1a: Us|Taunt|p2a: Foe2\n|-start|p2a: Foe2|move: Taunt\n");
+        CHECK(st.opponentTeam()[1].timers.tauntTurns == 3);
+        st = feed(
+            "|move|p1a: Us|Taunt|p2a: Foe\n|-start|p2a: Foe|move: Taunt\n|turn|2\n"
+            "|-end|p2a: Foe|move: Taunt\n");
+        CHECK(st.opponentTeam()[0].timers.tauntTurns == 0);
+        // Encore: same +1 rule; Yawn: 2 then 1; Salt Cure: a flag until the
+        // stay ends; a switch clears the whole stay's timers.
+        st = feed(
+            "|move|p2a: Foe|Scald|p1a: Us\n"
+            "|move|p1a: Us|Encore|p2a: Foe\n|-start|p2a: Foe|Encore\n"
+            "|-start|p2a: Foe|move: Yawn|[of] p1a: Us\n"
+            "|-start|p2a: Foe|Salt Cure\n");
+        CHECK(st.opponentTeam()[0].timers.encoreTurns == 3);
+        CHECK(st.opponentTeam()[0].timers.yawnTurns == 2);
+        CHECK(st.opponentTeam()[0].timers.saltCure);
+        CHECK(st.opponentTeam()[0].encored);
+        st = feed(
+            "|move|p1a: Us|Encore|p2a: Foe\n|-start|p2a: Foe|Encore\n"
+            "|-start|p2a: Foe|move: Yawn|[of] p1a: Us\n|turn|2\n");
+        CHECK(st.opponentTeam()[0].timers.encoreTurns == 3);  // 4 - 1
+        CHECK(st.opponentTeam()[0].timers.yawnTurns == 1);
+        st = feed(
+            "|-start|p2a: Foe|Salt Cure\n|-start|p2a: Foe|move: Yawn|[of] p1a: Us\n"
+            "|switch|p2a: Foe2|Garchomp, L80|100/100\n");
+        CHECK(!st.opponentTeam()[0].timers.saltCure && st.opponentTeam()[0].timers.yawnTurns == 0);
+        // Toxic: residual ticks served this stay (Poison Heal's heal too);
+        // a switch restarts the ramp.
+        st = feed(
+            "|-status|p2a: Foe|tox\n"
+            "|-damage|p2a: Foe|94/100 tox|[from] psn\n|turn|2\n"
+            "|-damage|p2a: Foe|82/100 tox|[from] psn\n|turn|3\n");
+        CHECK(st.opponentTeam()[0].timers.toxTicks == 2);
+        st = feed(
+            "|-status|p2a: Foe|tox\n"
+            "|-heal|p2a: Foe|100/100 tox|[from] ability: Poison Heal\n|turn|2\n"
+            "|switch|p2a: Foe2|Garchomp, L80|100/100\n");
+        CHECK(st.opponentTeam()[0].timers.toxTicks == 0);
+        // Confusion attempts; recharge.
+        st = feed(
+            "|-start|p2a: Foe|confusion\n|-activate|p2a: Foe|confusion\n|turn|2\n"
+            "|-activate|p2a: Foe|confusion\n");
+        CHECK(st.opponentTeam()[0].confused && st.opponentTeam()[0].timers.confusionAttempts == 2);
+        st = feed("|move|p2a: Foe|Hyper Beam|p1a: Us\n|-mustrecharge|p2a: Foe\n|turn|2\n");
+        CHECK(st.opponentTeam()[0].timers.mustRecharge);
+        st = feed(
+            "|move|p2a: Foe|Hyper Beam|p1a: Us\n|-mustrecharge|p2a: Foe\n|turn|2\n"
+            "|cant|p2a: Foe|recharge\n|turn|3\n");
+        CHECK(!st.opponentTeam()[0].timers.mustRecharge);
+        // OUR side: the same counters, sleep keyed by our request ident.
+        st = feed(
+            "|move|p1a: Us|Rest|p1a: Us\n|-status|p1a: Us|slp|[from] move: Rest\n|turn|2\n"
+            "|cant|p1a: Us|slp\n|turn|3\n"
+            "|move|p2a: Foe|Scald|p1a: Us\n|-status|p1a: Us|tox\n"
+            "|-damage|p1a: Us|300/320 tox|[from] psn\n");
+        CHECK(st.ourSleep("p1: Us").rest && st.ourSleep("p1: Us").failed == 1);
+        CHECK(st.ourSleep("p1: Other").failed == 0);
+        CHECK(st.ourTimers().cantLastTurn && st.ourTimers().toxTicks == 1);
+        st = feed(
+            "|move|p2a: Foe|Taunt|p1a: Us\n|-start|p1a: Us|move: Taunt\n"
+            "|-start|p1a: Us|Salt Cure\n|turn|2\n");
+        CHECK(st.ourTimers().tauntTurns == 3 && st.ourTimers().saltCure);
+        st = feed("|-start|p1a: Us|Salt Cure\n|switch|p1a: Us|Garchomp, L80|100/100\n");
+        CHECK(!st.ourTimers().saltCure);
+    }
+
+    // --- S18: side conditions, weather, terrain and Trick Room count down
+    // from the server's durations; a screen that outlives 5 was a Light
+    // Clay one (3 left of 8); a revealed / request-known Light Clay starts
+    // at 8. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-10\n"
+            "|player|p1|OurBot|169|\n"
+            "|player|p2|Enemy|170|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Foe|Grimmsnarl, L82|100/100\n"
+            "|turn|1\n";
+        auto feed = [&](const std::string& extra) {
+            battle::BattleState st;
+            for (const auto& msg : protocol::parseFrame(base + extra)) {
+                st.observe(msg, "ourbot");
+            }
+            return st;
+        };
+        battle::BattleState st = feed(
+            "|-sidestart|p2: Enemy|Reflect\n|-sidestart|p2: Enemy|move: Tailwind\n"
+            "|-sidestart|p1: OurBot|move: Safeguard\n|-sidestart|p1: OurBot|Mist\n"
+            "|-weather|Sandstorm\n|-fieldstart|move: Electric Terrain\n"
+            "|-fieldstart|move: Trick Room|[of] p2a: Foe\n");
+        CHECK(st.opponentConditions().reflectTurns == 5);
+        CHECK(st.opponentConditions().tailwindTurns == 4);
+        CHECK(st.ourConditions().safeguard && st.ourConditions().safeguardTurns == 5);
+        CHECK(st.ourConditions().mist && st.ourConditions().mistTurns == 5);
+        CHECK(st.weatherTurns() == 5 && st.terrainTurns() == 5 && st.trickRoomTurns() == 5);
+        st = feed(
+            "|-sidestart|p2: Enemy|Reflect\n|-sidestart|p2: Enemy|move: Tailwind\n"
+            "|-weather|Sandstorm\n|-fieldstart|move: Electric Terrain\n"
+            "|-fieldstart|move: Trick Room|[of] p2a: Foe\n"
+            "|turn|2\n|-weather|Sandstorm|[upkeep]\n|turn|3\n");
+        CHECK(st.opponentConditions().reflectTurns == 3);
+        CHECK(st.opponentConditions().tailwindTurns == 2);
+        CHECK(st.weatherTurns() == 3 && st.terrainTurns() == 3 && st.trickRoomTurns() == 3);
+        st = feed(
+            "|-sidestart|p2: Enemy|Reflect\n|-weather|Sandstorm\n"
+            "|-fieldstart|move: Trick Room|[of] p2a: Foe\n"
+            "|turn|2\n|turn|3\n|turn|4\n|turn|5\n|-fieldend|move: Trick Room\n"
+            "|-weather|none\n|turn|6\n");
+        CHECK(st.opponentConditions().reflect && st.opponentConditions().reflectTurns == 3);
+        CHECK(!st.trickRoom() && st.trickRoomTurns() == 0);
+        CHECK(st.weather().empty() && st.weatherTurns() == 0);
+        st = feed(
+            "|-sidestart|p2: Enemy|Reflect\n|turn|2\n|turn|3\n|turn|4\n|turn|5\n"
+            "|-sideend|p2: Enemy|Reflect\n|turn|6\n");
+        CHECK(!st.opponentConditions().reflect && st.opponentConditions().reflectTurns == 0);
+        st = feed(
+            "|-item|p2a: Foe|Light Clay|[from] ability: Frisk|[of] p1a: Us\n"
+            "|-sidestart|p2: Enemy|Reflect\n");
+        CHECK(st.opponentConditions().reflectTurns == 8);
+        // Ours from the stored request.
+        st = feed("");
+        battle::Request req;
+        battle::TeamSlot slot;
+        slot.ident = "p1: Us";
+        slot.details = "Blissey, L80";
+        slot.condition = "300/320";
+        slot.active = true;
+        slot.item = "lightclay";
+        slot.moves = {"lightscreen", "seismictoss"};
+        req.team.push_back(slot);
+        req.moves.push_back({"lightscreen", "Light Screen", 0, false});
+        req.moves.push_back({"seismictoss", "Seismic Toss", 12, false});
+        st.setRequest(req);
+        CHECK(st.latestRequest() != nullptr && st.latestRequest()->team.size() == 1);
+        CHECK(st.ourKnownPp("p1: Us", "lightscreen") == 0);
+        CHECK(st.ourKnownPp("p1: Us", "seismictoss") == 12);
+        CHECK(st.ourKnownPp("p1: Us", "softboiled") == -1);
+        CHECK(st.ourKnownPp("p1: Other", "seismictoss") == -1);
+        for (const auto& msg : protocol::parseFrame("|-sidestart|p1: OurBot|Light Screen\n")) {
+            st.observe(msg, "ourbot");
+        }
+        CHECK(st.ourConditions().lightScreenTurns == 8);
+    }
+
+    // --- Protocol LOW items: |cant| move-name reveals and the nopp proof;
+    // typechange without a types arg; the Sleep Talk callee is not the
+    // lastMove; Sticky Web costs 1 PP under Pressure; -invertboost /
+    // -swapboost / -copyboost; our Transform and detailschange. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-11\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Foe|Slowking, L82|100/100\n"
+            "|turn|1\n";
+        auto feed = [&](const std::string& extra) {
+            battle::BattleState st;
+            for (const auto& msg : protocol::parseFrame(base + extra)) {
+                st.observe(msg, "ourbot");
+            }
+            return st;
+        };
+        battle::BattleState st = feed(
+            "|cant|p2a: Foe|move: Taunt|Slack Off\n"
+            "|turn|2\n|cant|p2a: Foe|nopp|Scald\n");
+        CHECK(st.opponentTeam()[0].moves == (std::vector<std::string>{"slackoff", "scald"}));
+        CHECK(st.opponentTeam()[0].moveUses == (std::vector<int>{0, 0}));
+        CHECK(st.opponentTeam()[0].ppOut == std::vector<std::string>{"scald"});
+        st = feed("|-start|p2a: Foe|typechange|[from] ability: Protean\n");
+        CHECK(st.opponentTeam()[0].typesOverride.empty());
+        st = feed(
+            "|move|p2a: Foe|Sleep Talk|p2a: Foe\n"
+            "|move|p2a: Foe|Scald|p1a: Us|[from]Sleep Talk\n");
+        CHECK(st.opponentTeam()[0].lastMove == "sleeptalk");
+        CHECK(st.opponentTeam()[0].moves == (std::vector<std::string>{"sleeptalk", "scald"}));
+        st = feed(
+            "|-ability|p1a: Us|Pressure\n"
+            "|move|p2a: Foe|Sticky Web|p1a: Us\n|move|p2a: Foe|Stealth Rock|p1a: Us\n");
+        CHECK(st.opponentTeam()[0].moveUsesPressured == (std::vector<int>{0, 1}));
+        st = feed(
+            "|-boost|p2a: Foe|atk|2\n|-unboost|p2a: Foe|spe|1\n"
+            "|-invertboost|p2a: Foe|[from] move: Topsy-Turvy\n");
+        CHECK(st.opponentBoosts().atk == -2 && st.opponentBoosts().spe == 1);
+        st = feed(
+            "|-boost|p2a: Foe|atk|2\n|-boost|p1a: Us|spa|1\n"
+            "|-swapboost|p1a: Us|p2a: Foe|atk, spa|[from] move: Power Swap\n");
+        CHECK(st.ourBoosts().atk == 2 && st.ourBoosts().spa == 0);
+        CHECK(st.opponentBoosts().atk == 0 && st.opponentBoosts().spa == 1);
+        st = feed(
+            "|-boost|p2a: Foe|atk|2\n|-boost|p1a: Us|spa|1\n"
+            "|-copyboost|p2a: Foe|p1a: Us|[from] move: Psych Up\n");
+        CHECK(st.opponentBoosts().atk == 0 && st.opponentBoosts().spa == 1);
+        CHECK(st.ourBoosts().spa == 1);
+        st = feed(
+            "|switch|p1a: Blob|Ditto, L86|100/100\n"
+            "|-transform|p1a: Blob|p2a: Foe|[from] ability: Imposter\n");
+        CHECK(st.ourTransformedInto() == "Slowking" && st.ourTransformedLevel() == 82);
+        st = feed(
+            "|switch|p1a: Blob|Ditto, L86|100/100\n"
+            "|-transform|p1a: Blob|p2a: Foe|[from] ability: Imposter\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n");
+        CHECK(st.ourTransformedInto().empty());
+        st = feed(
+            "|detailschange|p1a: Us|Terapagos-Terastal, L80\n"
+            "|switch|p2a: Blob|Ditto, L86|100/100\n"
+            "|-transform|p2a: Blob|p1a: Us|[from] ability: Imposter\n");
+        CHECK(st.opponentTeam()[1].transformedInto == "Terapagos-Terastal");
     }
 
     return finishSuite("battle-state");

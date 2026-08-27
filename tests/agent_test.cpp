@@ -2574,5 +2574,175 @@ int main(int argc, char** argv) {
         CHECK(j2["candidates"][0]["worlds"].size() == 4);
     }
 
+    // --- Step 3 / S18: the root import fills the sim's countdowns from the
+    // state's counters instead of 0 / a hard-coded 3. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-s18\n"
+            "|player|p1|OurBot|169|\n"
+            "|player|p2|Enemy|170|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Foe|Slowking, L82|100/100\n"
+            "|turn|1\n";
+        battle::Request req;
+        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
+        bot::SmartAgent agent(dex, 2);
+        // Their Rest: 2 failing turns, one served -> 1; two served -> it wakes
+        // for certain on its next click (status cleared for the sim).
+        const std::string rest =
+            "|move|p2a: Foe|Rest|p2a: Foe\n|-status|p2a: Foe|slp|[from] move: Rest\n|turn|2\n";
+        bot::search::SimState root = agent.buildRootSim(req, makeState(base + rest));
+        CHECK(root.them.mons[0].c.status == "slp" && root.them.mons[0].sleepTurns == 2);
+        root = agent.buildRootSim(req, makeState(base + rest + "|cant|p2a: Foe|slp\n|turn|3\n"));
+        CHECK(root.them.mons[0].sleepTurns == 1);
+        root = agent.buildRootSim(
+            req,
+            makeState(base + rest + "|cant|p2a: Foe|slp\n|turn|3\n|cant|p2a: Foe|slp\n|turn|4\n"));
+        CHECK(root.them.mons[0].c.status.empty() && root.them.mons[0].sleepTurns == 0);
+        // Their counted volatiles, our Taunt on them included.
+        root = agent.buildRootSim(
+            req, makeState(base + "|move|p1a: Us|Taunt|p2a: Foe\n|-start|p2a: Foe|move: Taunt\n"
+                                  "|-status|p2a: Foe|tox\n|-damage|p2a: Foe|94/100 tox|[from] psn\n"
+                                  "|turn|2\n|-damage|p2a: Foe|82/100 tox|[from] psn\n|turn|3\n"
+                                  "|-start|p2a: Foe|Salt Cure\n|move|p2a: Foe|Hyper Beam|p1a: Us\n"
+                                  "|-mustrecharge|p2a: Foe\n|turn|4\n"));
+        CHECK(root.them.mons[0].tauntTurns == 1);  // 4 at turn 1, three |turn|s since
+        CHECK(root.them.mons[0].toxCounter == 2 && root.them.mons[0].saltCure);
+        CHECK(root.them.mons[0].mustRecharge);
+        // A |cant| turn leaves no lastMove for the sim (Protect chain broken)
+        // but a revealed Choice lock survives it.
+        root = agent.buildRootSim(
+            req, makeState(base + "|-item|p2a: Foe|Choice Specs\n|move|p2a: Foe|Scald|p1a: Us\n"
+                                  "|turn|2\n|cant|p2a: Foe|par\n|turn|3\n"));
+        CHECK(root.them.mons[0].lastMove.empty() && root.them.mons[0].choiceLock == "scald");
+        // Field and side durations; ours too (the request reports our sleep).
+        battle::Request asleep = req;
+        asleep.team[0].condition += " slp";
+        root = agent.buildRootSim(
+            asleep,
+            makeState(base +
+                      "|-sidestart|p2: Enemy|Reflect\n|-sidestart|p1: OurBot|move: Tailwind\n"
+                      "|-weather|RainDance\n|-fieldstart|move: Trick Room|[of] p2a: Foe\n"
+                      "|move|p2a: Foe|Taunt|p1a: Us\n|-start|p1a: Us|move: Taunt\n"
+                      "|move|p1a: Us|Rest|p1a: Us\n|-status|p1a: Us|slp|[from] move: Rest\n"
+                      "|turn|2\n"));
+        CHECK(root.them.reflectTurns == 4 && root.us.tailwindTurns == 3);
+        CHECK(root.weatherTurns == 4 && root.trickRoomTurns == 4);
+        CHECK(root.us.mons[0].tauntTurns == 3);  // 4 (we had not moved yet) - 1 |turn|
+        CHECK(root.us.mons[0].c.status == "slp" && root.us.mons[0].sleepTurns == 2);
+        // Unknown durations stay 0 (never expire): a reflect the state never
+        // saw start keeps the sim's legacy semantics via the flag alone.
+        CHECK(agent.buildRootSim(req, makeState(base)).trickRoomTurns == 0);
+    }
+
+    // --- S17: the bench copy of our active keeps the FULL move list. A
+    // disabled Fake Out is absent from the root's candidate list, but a
+    // switch-out-and-back-in restores it; a PP-less move never returns. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-s17\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Lopunny, L82|100/100\n"
+            "|switch|p2a: Foe|Slowking, L82|100/100\n"
+            "|turn|1\n|turn|2\n");
+        battle::Request req;
+        req.moves.push_back({"fakeout", "Fake Out", 16, true});
+        req.moves.push_back({"closecombat", "Close Combat", 8, false});
+        req.moves.push_back({"uturn", "U-turn", 0, false});
+        req.moves.push_back({"return", "Return", 32, false});
+        req.team.push_back(
+            makeSlot(dex, "Lopunny", 82, {"fakeout", "closecombat", "uturn", "return"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
+        bot::SmartAgent agent(dex, 2);
+        const bot::search::SimState root = agent.buildRootSim(req, state);
+        const auto& active = root.us.mons[0];
+        CHECK(!contains(active.moves, "fakeout") && !contains(active.moves, "uturn"));
+        CHECK(active.fullMoves == (std::vector<std::string>{"fakeout", "closecombat", "return"}));
+        bot::search::Action out;
+        out.kind = bot::search::Action::Switch;
+        out.switchTo = 1;
+        bot::search::Action back;
+        back.kind = bot::search::Action::Switch;
+        back.switchTo = 0;
+        bot::search::Action theirs;
+        theirs.moveId = "splash";
+        const bot::search::SimState benched = bot::search::simulateTurn(root, out, theirs, dex);
+        CHECK(benched.us.active == 1);
+        CHECK(benched.us.mons[0].moves == active.fullMoves);  // restored on leaving
+        const bot::search::SimState returned =
+            bot::search::simulateTurn(benched, back, theirs, dex);
+        CHECK(returned.us.active == 0 && contains(returned.us.mons[0].moves, "fakeout"));
+        CHECK(!contains(returned.us.mons[0].moves, "uturn"));
+        // A benched mon's PP is remembered from the request that last had it
+        // active: its 0-PP move stays out of its bench list.
+        battle::BattleState remembered = state;
+        battle::Request earlier;
+        earlier.moves.push_back({"earthquake", "Earthquake", 0, false});
+        earlier.moves.push_back({"dragonclaw", "Dragon Claw", 10, false});
+        earlier.team.push_back(
+            makeSlot(dex, "Garchomp", 80, {"earthquake", "dragonclaw"}, 100, true));
+        remembered.setRequest(earlier);
+        req.team[1] = makeSlot(dex, "Garchomp", 80, {"earthquake", "dragonclaw"}, 100, false);
+        const bot::search::SimState root2 = agent.buildRootSim(req, remembered);
+        CHECK(root2.us.mons[1].moves == std::vector<std::string>{"dragonclaw"});
+    }
+
+    // --- S7: our transformed Ditto is priced with the copied species' stats
+    // (at the target's level), types and weight; HP stays Ditto's. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-s7\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Blob|Ditto, L86|100/100\n"
+            "|switch|p2a: Foe|Slowking, L82|100/100\n"
+            "|-transform|p1a: Blob|p2a: Foe|[from] ability: Imposter\n"
+            "|turn|1\n");
+        battle::Request req;
+        req.moves.push_back({"scald", "Scald", 5, false});
+        battle::TeamSlot slot = makeSlot(dex, "Ditto", 86, {"scald"}, 100, true);
+        slot.ident = "p1: Blob";
+        req.team.push_back(slot);
+        bot::SmartAgent agent(dex, 2);
+        const auto& us = agent.buildRootSim(req, state).us.mons[0].c;
+        const battle::calc::Stats copied =
+            battle::calc::estimateRandbatsStats(dex.species("Slowking")->baseStats, 82);
+        CHECK(us.stats.spa == copied.spa && us.stats.def == copied.def);
+        CHECK(us.stats.hp == slot.maxHp());
+        CHECK(us.types == dex.species("Slowking")->types);
+        // Untransformed: Ditto's own numbers.
+        const battle::BattleState plain = makeState(
+            ">battle-gen9randombattle-s7b\n|player|p1|OurBot|169|\n"
+            "|switch|p1a: Blob|Ditto, L86|100/100\n|switch|p2a: Foe|Slowking, "
+            "L82|100/100\n|turn|1\n");
+        CHECK(agent.buildRootSim(req, plain).us.mons[0].c.stats.spa == slot.stats.spa);
+    }
+
+    // --- S10: a |drag| restarts the stay streak (and the arrival's
+    // turnsOnField); a |cant| turn advances it. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-s10\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Foe|Slowking, L82|100/100\n"
+            "|turn|1\n|move|p2a: Foe|Scald|p1a: Us\n|turn|2\n|move|p2a: Foe|Scald|p1a: Us\n"
+            "|turn|3\n|move|p2a: Foe|Scald|p1a: Us\n";
+        battle::Request req;
+        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
+        bot::SmartAgent agent(dex, 2);
+        CHECK(agent.buildRootSim(req, makeState(base + "|turn|4\n")).themStayStreak == 3);
+        const std::string dragged = base + "|drag|p2a: Other|Garchomp, L80|100/100\n|turn|4\n";
+        bot::search::SimState root = agent.buildRootSim(req, makeState(dragged));
+        CHECK(root.themStayStreak == 0);
+        CHECK(root.them.mons[root.them.active].c.species == "Garchomp");
+        CHECK(root.them.mons[root.them.active].turnsOnField == 0);
+        root = agent.buildRootSim(req, makeState(dragged + "|cant|p2a: Other|par\n|turn|5\n"));
+        CHECK(root.themStayStreak == 1);
+        CHECK(root.them.mons[root.them.active].turnsOnField == 1);
+    }
+
     return finishSuite("agent");
 }

@@ -531,3 +531,10 @@ As of 2026-08-11:
    exist (`git worktree list`); resume by finishing each branch's LEFT
    list, merging (state -> sim -> evidence), then the fix32 gauntlet +
    paired run #1 vs fix30 per the master plan.
+   **Step 3A (branch step3/state) DONE 2026-08-27**: BattleState tracks
+   what the log exposes — S18 timers (Taunt/Encore/Yawn/tox/sleep/Salt
+   Cure/recharge, screens/Tailwind/weather/terrain/Trick Room remaining
+   turns), the stored Request + our PP ledger, root import of all of it;
+   S16/S7/S17 (`SimMon::fullMoves`), protocol LOW items, S10 drag/cant
+   records. Population rates re-measured (docs/profile-rates-2026-08-26.md,
+   constants unchanged); mutation sets 1+2 (17 mutations) all caught.

@@ -1,14 +1,47 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdlib>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "battle/request.h"
 #include "protocol/message.h"
 
 namespace battle {
+
+// Turn-counted volatiles of a mon ON THE FIELD, as the log exposes them
+// (Step 3 / S18). Each countdown is the server's remaining duration as of the
+// current |turn| (set from the server's rule at |-start|, decremented on every
+// |turn|, ended by |-end|), so the root import can hand the sim a real
+// countdown instead of "0 = unknown". Cleared when the mon leaves the field.
+struct MonTimers {
+    int tauntTurns = 0;   // Taunt: 3 (+1 when the target had not moved yet)
+    int encoreTurns = 0;  // Encore: 3 (+1 likewise)
+    int yawnTurns = 0;    // Yawn: 2 -> falls asleep when it reaches 0
+    // |-activate|X|confusion lines since it started (the server's 1-4
+    // confused attempts count down per ATTEMPT, not per turn).
+    int confusionAttempts = 0;
+    // Toxic residual ticks served this stay (the next one is 6.25% x (n+1)).
+    int toxTicks = 0;
+    bool saltCure = false;      // |-start|X|Salt Cure until switch-out
+    bool mustRecharge = false;  // |-mustrecharge|X: the next click is lost
+    // The mon's most recent turn on the field ended in a |cant| (no move
+    // executed): its Protect chain is broken, so lastMove is stale for the
+    // sim (a Choice lock is NOT — the lock keys on the last executed move).
+    bool cantLastTurn = false;
+    void leaveField() { *this = MonTimers{}; }
+};
+
+// Sleep bookkeeping that SURVIVES switches (the server keeps the counter on
+// the status): whether the sleep came from Rest (exactly 2 failing turns)
+// and how many |cant|X|slp turns have been served since it started.
+struct SleepTimer {
+    bool rest = false;
+    int failed = 0;
+};
 
 // Everything we've observed about one of the OPPONENT's Pokémon.
 // (Our own team comes fully-known from every |request| — see TeamSlot.)
@@ -73,6 +106,12 @@ struct ObservedPokemon {
     // overrides the species types until switch-out. The arg is slash-joined
     // ("Ice", "Water/Flying"); empty = no override.
     std::vector<std::string> typesOverride;
+    // Turn-counted volatiles of the current stay and the sleep counter.
+    MonTimers timers;
+    SleepTimer sleep;
+    // Moves the server PROVED out of PP (|cant|X|nopp|Move): ppExhausted
+    // filters them regardless of the click ledger.
+    std::vector<std::string> ppOut;
 
     // 0..100, parsed from condition ("62/100 par" -> 62).
     int hpPercent() const;
@@ -117,6 +156,14 @@ struct SideConditions {
     bool reflect = false, lightScreen = false, auroraVeil = false;
     bool stealthRock = false, stickyWeb = false, tailwind = false;
     int spikes = 0, toxicSpikes = 0;
+    bool safeguard = false, mist = false;
+    // Remaining turns of each timed condition as of the current |turn| (the
+    // server's duration at |-sidestart| — screens 5, Light Clay 8, Tailwind 4,
+    // Safeguard / Mist 5 — minus the |turn| lines since; a screen that
+    // outlives its 5 is retroactively a Light Clay one). 0 with the flag set =
+    // unknown remaining (the sim then never expires it).
+    int reflectTurns = 0, lightScreenTurns = 0, auroraVeilTurns = 0;
+    int tailwindTurns = 0, safeguardTurns = 0, mistTurns = 0;
 };
 
 // Tracks one battle room's observable state from protocol events: the
@@ -181,10 +228,39 @@ public:
     // Set on our |move|, decremented on each |turn|.
     int ourFutureSightPending() const { return ourFutureSightPending_; }
     int ourWishPending() const { return ourWishPending_; }
+    // Our active's turn-counted volatiles (Taunt / Encore / Yawn countdowns,
+    // confusion attempts, toxic ticks, Salt Cure, recharge, |cant| last turn).
+    const MonTimers& ourTimers() const { return ourTimers_; }
+    // Sleep counter of OUR mon (request ident "p1: Nick"), persisting across
+    // its switches like the server's status counter does.
+    SleepTimer ourSleep(const std::string& ident) const;
+    // The latest |request| the manager handed in (setRequest), or nullptr:
+    // our exact side — items, PP, stats — for the root import and for the
+    // Light Clay read at our own |-sidestart|.
+    const Request* latestRequest() const { return latestRequest_ ? &*latestRequest_ : nullptr; }
+    void setRequest(const Request& req);
+    // PP of OUR mon's move as last reported by a request while it was active
+    // (the request only carries the ACTIVE slot's PP; a benched mon keeps the
+    // last count it was seen with). -1 = never reported.
+    int ourKnownPp(const std::string& ident, const std::string& moveId) const;
+    // Our Ditto's Transform: the species it copied (empty = not transformed)
+    // and that mon's level — Transform copies the target's actual stats, so
+    // the copy is priced at the TARGET's level, not Ditto's (S7). Cleared
+    // when our active leaves the field.
+    const std::string& ourTransformedInto() const { return ourTransformedInto_; }
+    int ourTransformedLevel() const { return ourTransformedLevel_; }
+    // Remaining turns of weather / terrain / Trick Room as of the current
+    // |turn| (5 at start, 8 for a rock / Terrain Extender read retroactively
+    // when it outlives 5). 0 = unknown (never expires in the sim); Trick Room
+    // reports at least 1 while it is up, since the sim keys "up" on > 0.
+    int weatherTurns() const { return weatherTurns_; }
+    int terrainTurns() const { return terrainTurns_; }
+    int trickRoomTurns() const { return trickRoom_ ? std::max(1, trickRoomTurns_) : 0; }
 
-    // Every opponent decision in order: |move| lines and |switch| lines
-    // (|drag| and |replace| are not decisions). Raw material for the agent's
-    // live opponent profile.
+    // Every opponent action in order: |move| lines, |switch| lines, and the
+    // non-decisions that still held the field (|drag| arrivals, |cant| turns,
+    // called moves — `called`). Raw material for the agent's live opponent
+    // profile and stay streak.
     const std::vector<OppActionRecord>& oppActionLog() const { return oppActions_; }
 
     // Manager-driven inference (e.g. Choice Scarf from turn order).
@@ -217,6 +293,14 @@ private:
     // |replace|: Illusion broke -- the mon on the field was never the species
     // we had been recording under; move the evidence to the real one.
     void handleReplace(const std::vector<std::string>& args);
+    // The timer-bearing lines of either side (|-start|/|-end|/|-activate|
+    // volatiles, |-status| sleep, tox residuals, |-mustrecharge|, |cant|).
+    void observeTimers(const protocol::Message& msg);
+    // Timers of the mon `identArg` names, whichever side; nullptr if unknown.
+    MonTimers* timersFor(const std::string& identArg);
+    SleepTimer* sleepFor(const std::string& identArg);
+    // A |turn| passed: every remaining-turn counter loses one.
+    void tickTimers();
 
     std::string ourSide_;
     std::vector<ObservedPokemon> opponents_;              // reveal order
@@ -228,9 +312,22 @@ private:
     std::string weather_;
     std::string terrain_;
     bool trickRoom_ = false;
+    int weatherTurns_ = 0, terrainTurns_ = 0, trickRoomTurns_ = 0;
     bool ourSubstitute_ = false, ourLeechSeed_ = false, ourConfused_ = false;
     bool ourEncored_ = false;
     std::vector<std::string> ourTypesOverride_;
+    MonTimers ourTimers_;
+    std::unordered_map<std::string, SleepTimer> ourSleep_;  // by nickname
+    std::optional<Request> latestRequest_;
+    // nickname -> move id -> pp, from requests while that mon was active.
+    std::unordered_map<std::string, std::unordered_map<std::string, int>> ourPp_;
+    std::string ourActiveNick_;
+    std::string ourTransformedInto_;
+    int ourTransformedLevel_ = 0;
+    // Whether each side's active has already executed a |move| this turn /
+    // entered this turn: decides Taunt's and Encore's 3-vs-4 duration.
+    bool ourMovedThisTurn_ = false, oppMovedThisTurn_ = false;
+    bool ourSwitchedThisTurn_ = false, oppSwitchedThisTurn_ = false;
     int ourTurnsOnField_ = 0;
     int turn_ = 0;
     int ourFutureSightPending_ = 0;
