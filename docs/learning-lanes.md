@@ -5,8 +5,9 @@ Step 8) allows once the candidate-table log exists. This file holds the
 plumbing that now exists, the pre-registered decision rules, and what is
 deliberately NOT done (no training run has been made under Step 8).
 
-Context that must not be forgotten (CLAUDE.md "Closed-by-measurement
-ledger", memory `policy-net-offline-accuracy-trap`, `leaf-distillation-null`):
+Context that must not be forgotten (CLAUDE.md "Closed by measurement",
+docs/history.md, memory `policy-net-offline-accuracy-trap`,
+`leaf-distillation-null`):
 
 - The eval-side lane is closed four times over; a leaf net that tracked
   search values at R² 0.935 offline was null in play.

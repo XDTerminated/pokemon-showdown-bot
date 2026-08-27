@@ -27,7 +27,7 @@ run's log shows the fall-through stage.
 
 ## Pre-registered off-experiments
 
-Rules (CLAUDE.md "Validation methodology"): pool gauntlet first (2 legs x 60
+Rules (CLAUDE.md "Validation"): pool gauntlet first (2 legs x 60
 games vs the champion; losing a leg blocks), then a paired ladder run
 (~400 games/side, both accounts, same window); the decision rule is fixed
 BEFORE the run and the result is reported either way. A flat pool result is
