@@ -1376,6 +1376,19 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // blows its budget. The audited blown leads live here (1v1/2v2
     // heal-races misjudged, speed-order errors). ---
     bool endgameDecided = false;
+    // Sampled worlds are shared between the endgame solvers and the MCTS: a
+    // solve that declines (sub-0.5 sheet, blown budget) hands its worlds on,
+    // and the MCTS samples only the indices the solvers never reached.
+    // World w keeps its meaning across both (w == 0: their pending tera,
+    // w == 1: the Zoroark world).
+    std::vector<search::SimState> sampledWorlds;
+    const auto worldAt = [&](int w) -> const search::SimState& {
+        while (static_cast<int>(sampledWorlds.size()) <= w) {
+            sampledWorlds.push_back(
+                sampleWorld(sim, state, static_cast<int>(sampledWorlds.size())));
+        }
+        return sampledWorlds[w];
+    };
     if (useMcts_) {
         int ourAliveCount = 0, oppAliveCount = 0;
         for (const auto& slot : req.team) {
@@ -1409,7 +1422,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             const int egBudgetMs =
                 searchIterations_ > 0 ? 0 : std::max(150, searchTimeMs_ / 3 / worlds);
             for (int w = 0; w < worlds; ++w) {
-                const search::SimState world = sampleWorld(sim, state, w);
+                const search::SimState& world = worldAt(w);
                 const search::EndgameResult res =
                     search::endgameSolve1v1(world, dex_, /*maxDepth=*/24, egBudgetMs);
                 if (!res.solved) continue;
@@ -1461,7 +1474,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             const int egBudgetMs =
                 searchIterations_ > 0 ? 0 : std::max(100, searchTimeMs_ / 4 / worlds);
             for (int w = 0; w < worlds; ++w) {
-                const search::SimState world = sampleWorld(sim, state, w);
+                const search::SimState& world = worldAt(w);
                 const search::EndgameResult res =
                     search::endgameSolve(world, dex_, /*maxDepth=*/14, egBudgetMs);
                 if (!res.solved) continue;
@@ -1527,13 +1540,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // Sample every world, then draw every world's search seed, THEN
         // search: the agent's generator is consumed in a fixed order that
         // does not depend on how (or on which thread) the searches run.
-        std::vector<search::SimState> worlds;
-        worlds.reserve(sampleWorlds_);
-        for (int w = 0; w < sampleWorlds_; ++w) worlds.push_back(sampleWorld(sim, state, w));
+        worldAt(sampleWorlds_ - 1);  // every world sampled (solver-shared ones reused)
         std::vector<unsigned> worldSeeds(sampleWorlds_);
         for (unsigned& sd : worldSeeds) sd = static_cast<unsigned>(rng_());
         for (int w = 0; w < sampleWorlds_; ++w) {
-            const search::SimState& world = worlds[w];
+            const search::SimState& world = sampledWorlds[w];
             // MUST match the evaluator runSearch centers its sigmoid on: the
             // avg below is sigmoid-of-(leaf - THAT root), so mapping it back
             // through a rootEval from a DIFFERENT evaluator mis-centers every
