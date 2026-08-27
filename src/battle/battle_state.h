@@ -95,7 +95,14 @@ struct ObservedPokemon {
     // own boosted attacker.
     std::string transformedInto;
     int transformedLevel = 0;
-    bool enteredWithHazards = false;     // switched in while our hazards were up
+    bool enteredWithHazards = false;  // switched in while our hazards were up
+    // Stealth Rock was up on that entry (S13): Spikes-only hazards say nothing
+    // about an ungrounded arrival (Flying / Levitate / Air Balloon), SR chips
+    // everything that is not Boots / Magic Guard.
+    bool enteredWithStealthRock = false;
+    // Booster Energy popped during the CURRENT stay (S6): the Protosynthesis /
+    // Quark Drive boost lasts until it leaves; a later re-entry has no booster.
+    bool boosterPoppedThisStay = false;
     bool tookEntryHazardDamage = false;  // ever chipped by SR/Spikes (rules out Boots)
     bool substitute = false;             // behind a Substitute right now
     bool leechSeed = false;

@@ -115,7 +115,11 @@ struct RandbatsRole {
     std::vector<std::string> moves;  // move ids
     std::vector<std::string> teraTypes;
     std::vector<std::string> abilities;  // display names
-    std::vector<std::string> items;      // display names
+    // Parallel to `abilities` when data/gen9_role_abilities.json has this
+    // species-role (the generator's empirical per-role marginal, sampled by
+    // tools/gen_sample.js); empty = uniform.
+    std::vector<double> abilityWeights;
+    std::vector<std::string> items;  // display names
 };
 
 // Everything a species can run in gen9randombattle.

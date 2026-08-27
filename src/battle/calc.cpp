@@ -215,12 +215,21 @@ int typeModSteps(const std::string& moveType, const data::MoveData& move, const 
 // while holding Booster Energy (consumed on entry; the boost persists until
 // the mon switches out, so an unconsumed Booster Energy reads as active —
 // only Paradox mons hold it, so an unknown ability with the item counts).
+// The item a Combatant is HOLDING: empty once itemGone (consumed / knocked
+// off), whatever string `item` still carries. Every item effect below reads
+// this, never `item` directly — the agent used to re-pin a knocked-off Scarf
+// as held and the consumers could not tell (S6).
+const std::string& heldItem(const Combatant& c) {
+    static const std::string none;
+    return c.itemGone ? none : c.item;
+}
+
 // The boosted stat is the highest raw stat, first in atk/def/spa/spd/spe
 // order on ties (the sim's getBestStat, strict >).
 std::string paradoxBoostedStat(const Combatant& mon, const std::string& weather,
                                const std::string& terrain) {
     const bool booster =
-        (mon.item == "boosterenergy" || mon.boosterActivated) &&
+        (heldItem(mon) == "boosterenergy" || mon.boosterActivated) &&
         (mon.ability.empty() || mon.ability == "protosynthesis" || mon.ability == "quarkdrive");
     const bool proto = mon.ability == "protosynthesis" && weather == "SunnyDay";
     const bool quark = mon.ability == "quarkdrive" && terrain == "electricterrain";
@@ -267,7 +276,7 @@ bool isGroundedMon(const Combatant& mon) {
             if (t == "Flying") return false;
         }
     }
-    return mon.ability != "levitate" && mon.item != "airballoon";
+    return mon.ability != "levitate" && heldItem(mon) != "airballoon";
 }
 
 namespace {
@@ -371,7 +380,7 @@ bool defenderImmuneToMove(const Combatant& defender, const data::MoveData& move,
                           const std::string& moveType) {
     const std::string& a = defender.ability;
     if (moveType == "Ground" &&
-        (a == "levitate" || a == "eartheater" || defender.item == "airballoon")) {
+        (a == "levitate" || a == "eartheater" || heldItem(defender) == "airballoon")) {
         return true;
     }
     if (moveType == "Fire" && (a == "flashfire" || a == "wellbakedbody")) return true;
@@ -421,7 +430,7 @@ double moveAccuracy(const data::MoveData& move, const std::string& weather,
     if (attacker.ability == "hustle" && move.category == data::MoveCategory::Physical) {
         acc *= 0.8;
     }
-    if (attacker.item == "widelens") acc *= 1.1;
+    if (heldItem(attacker) == "widelens") acc *= 1.1;
     return std::min(1.0, acc);
 }
 
@@ -489,7 +498,7 @@ std::string itemBoostedType(const std::string& item) {
 // Rusted weapons, Booster Energy on a Paradox mon. Sticky Hold likewise.
 bool itemUnremovableImpl(const Combatant& d) {
     if (d.ability == "stickyhold") return true;
-    const std::string& it = d.item;
+    const std::string& it = heldItem(d);
     if (it.empty()) return false;
     const auto endsWith = [&](const char* suffix) {
         const size_t n = std::strlen(suffix);
@@ -566,7 +575,7 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     if (move.damageIsLevel || move.fixedDamage > 0) {
         int dmg = move.damageIsLevel ? attacker.level : move.fixedDamage;
         if (defender.hpPercent >= 100 &&
-            (defender.ability == "sturdy" || defender.item == "focussash")) {
+            (defender.ability == "sturdy" || heldItem(defender) == "focussash")) {
             dmg = std::min(dmg, std::max(1, defender.stats.hp - 1));
         }
         out.minDamage = out.maxDamage = dmg;
@@ -700,7 +709,7 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     int atkMod = 4096;
     {
         const std::string& srcAbility = attacker.ability;
-        const std::string& srcItem = attacker.item;
+        const std::string& srcItem = heldItem(attacker);
         if (physical && (srcAbility == "hugepower" || srcAbility == "purepower")) {
             atkMod = chainMod(atkMod, 8192);
         }
@@ -781,8 +790,8 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     // Defense-side modifier chain (ModifyDef / ModifySpD).
     int defMod = 4096;
     if (defendsWithDef && defender.ability == "furcoat") defMod = chainMod(defMod, 8192);
-    if (!defendsWithDef && defender.item == "assaultvest") defMod = chainMod(defMod, 6144);
-    if (defender.item == "eviolite" && defender.nfe) defMod = chainMod(defMod, 6144);
+    if (!defendsWithDef && heldItem(defender) == "assaultvest") defMod = chainMod(defMod, 6144);
+    if (heldItem(defender) == "eviolite" && defender.nfe) defMod = chainMod(defMod, 6144);
     if (defendsWithDef && attacker.ability == "swordofruin") defMod = chainMod(defMod, 3072);
     if (!defendsWithDef && attacker.ability == "beadsofruin") defMod = chainMod(defMod, 3072);
     // Sand grants Rock-types 1.5x SpD; snow grants Ice-types 1.5x Def (gen 9).
@@ -873,18 +882,19 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     // Type-boosting items (plates, Silk Scarf, ...), Ogerpon's masks (every
     // move), Soul Dew (Latias/Latios Psychic + Dragon), the Origin-forme orbs.
     {
-        const std::string boosted = itemBoostedType(attacker.item);
-        const bool mask = attacker.item.size() > 4 &&
-                          attacker.item.compare(attacker.item.size() - 4, 4, "mask") == 0 &&
-                          attacker.species.rfind("Ogerpon", 0) == 0;
+        const std::string boosted = itemBoostedType(heldItem(attacker));
+        const bool mask =
+            heldItem(attacker).size() > 4 &&
+            heldItem(attacker).compare(heldItem(attacker).size() - 4, 4, "mask") == 0 &&
+            attacker.species.rfind("Ogerpon", 0) == 0;
         const bool soulDew =
-            attacker.item == "souldew" && (moveType == "Psychic" || moveType == "Dragon");
+            heldItem(attacker) == "souldew" && (moveType == "Psychic" || moveType == "Dragon");
         const bool originOrb =
-            ((attacker.item == "adamantcrystal" || attacker.item == "adamantorb") &&
+            ((heldItem(attacker) == "adamantcrystal" || heldItem(attacker) == "adamantorb") &&
              (moveType == "Steel" || moveType == "Dragon")) ||
-            ((attacker.item == "lustrousglobe" || attacker.item == "lustrousorb") &&
+            ((heldItem(attacker) == "lustrousglobe" || heldItem(attacker) == "lustrousorb") &&
              (moveType == "Water" || moveType == "Dragon")) ||
-            ((attacker.item == "griseouscore" || attacker.item == "griseousorb") &&
+            ((heldItem(attacker) == "griseouscore" || heldItem(attacker) == "griseousorb") &&
              (moveType == "Ghost" || moveType == "Dragon"));
         if ((!boosted.empty() && boosted == moveType) || mask || soulDew || originOrb) {
             bpMod = chainMod(bpMod, 4915);
@@ -964,8 +974,8 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
             dmgMod = chainMod(dmgMod, 2048);
         }
     }
-    if (attacker.item == "lifeorb") dmgMod = chainMod(dmgMod, 5324);
-    if (attacker.item == "expertbelt" && steps > 0) dmgMod = chainMod(dmgMod, 4915);
+    if (heldItem(attacker) == "lifeorb") dmgMod = chainMod(dmgMod, 5324);
+    if (heldItem(attacker) == "expertbelt" && steps > 0) dmgMod = chainMod(dmgMod, 4915);
     if (attacker.ability == "tintedlens" && steps < 0) dmgMod = chainMod(dmgMod, 8192);
     if (attacker.ability == "sniper" && crit) dmgMod = chainMod(dmgMod, 6144);
     if (defender.ability == "icescales" && !physical) dmgMod = chainMod(dmgMod, 2048);
@@ -994,10 +1004,10 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     if (move.variableMultihit) {
         if (attacker.ability == "skilllink")
             expectedHits = 5.0;
-        else if (attacker.item == "loadeddice")
+        else if (heldItem(attacker) == "loadeddice")
             expectedHits = 4.5;
     } else if (move.multiaccuracy) {
-        if (attacker.item == "loadeddice") {
+        if (heldItem(attacker) == "loadeddice") {
             if (move.name == "Population Bomb") expectedHits = 7.0;
         } else if (attacker.ability != "skilllink") {
             const double p = std::min(1.0, moveAccuracy(move, weather, attacker));
@@ -1043,7 +1053,7 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     // only when that hit alone would overkill from full); the remaining hits
     // land in full — Rock Blast into Sturdy is a KO, not a never-KO.
     if (defender.hpPercent >= 100 &&
-        (defender.ability == "sturdy" || defender.item == "focussash")) {
+        (defender.ability == "sturdy" || heldItem(defender) == "focussash")) {
         const int cap = std::max(1, defender.stats.hp - 1);
         const auto capped = [&](int roll, int totalDmg) {
             if (hits <= 1.0) return std::min(totalDmg, cap);
@@ -1117,7 +1127,7 @@ double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& we
     double spe = boostedStat(mon.stats.spe, mon.boosts.spe);
     double mods = 1.0;
     if (tailwind) mods *= 2.0;
-    if (mon.item == "choicescarf") mods *= 1.5;
+    if (heldItem(mon) == "choicescarf") mods *= 1.5;
     // Unburden: 2x once the held item is gone (consumed / knocked off) —
     // keyed on itemGone, never on item.empty() (an unknown item is an item).
     if (mon.ability == "unburden" && mon.itemGone) mods *= 2.0;

@@ -2145,8 +2145,10 @@ int main(int argc, char** argv) {
         const battle::PredictedSet q = battle::predictSet(noEvidence, dex);
         CHECK(contains(q.possibleMoves, "shadowball"));  // roles are NOT collapsed
 
-        // Amoonguss Bulky Support: Giga Drain is in the pool but is not a
-        // generator recovery move, so a drawn set can omit it.
+        // Amoonguss: the generator gives Giga Drain to EVERY set (100% of
+        // 30k-team samples — it is the only Grass STAB and Bulky Support's
+        // recovery rule never fires; a Bulky Attacker pool is exactly 4).
+        // The pre-port sampler could omit it.
         battle::ObservedPokemon amoonguss;
         amoonguss.species = "Amoonguss";
         amoonguss.details = "Amoonguss, L82";
@@ -2156,7 +2158,7 @@ int main(int argc, char** argv) {
             const auto ms = battle::sampleMoveset(amoonguss, dex, rng);
             withoutDrain = !contains(ms, "gigadrain");
         }
-        CHECK(withoutDrain);
+        CHECK(!withoutDrain);
 
         // A joint role draw: the item and ability come from the same role as
         // the moves. Gengar's Encore (Fast Attacker) never pairs with Specs.
@@ -2742,6 +2744,404 @@ int main(int argc, char** argv) {
         root = agent.buildRootSim(req, makeState(dragged + "|cant|p2a: Other|par\n|turn|5\n"));
         CHECK(root.themStayStreak == 1);
         CHECK(root.them.mons[root.them.active].turnsOnField == 1);
+    }
+
+    // --- Step 3 / S5: contradictory evidence relaxes item -> ability -> tera
+    // instead of collapsing the mon to its revealed moves with no ability and
+    // no item. ---
+    {
+        // Garchomp with a Frisked Air Balloon: no role carries it. The item is
+        // dropped, the moves-compatible roles stand.
+        battle::ObservedPokemon chomp;
+        chomp.species = "Garchomp";
+        chomp.details = "Garchomp, L74";
+        chomp.moves = {"swordsdance"};  // Setup Sweeper only
+        chomp.originalItem = "airballoon";
+        const battle::PredictedSet p = battle::predictSet(chomp, dex);
+        CHECK(contains(p.possibleMoves, "swordsdance"));
+        CHECK(p.possibleMoves.size() > 1);  // the role's whole pool, not one move
+        CHECK(contains(p.possibleAbilities, "roughskin"));
+        CHECK(!contains(p.possibleMoves, "stealthrock"));  // Fast Support still excluded
+        std::mt19937 rng(5);
+        const battle::SampledRevealed r = battle::sampleRevealedSet(chomp, dex, rng);
+        CHECK(r.moves.size() == 4 && r.ability == "roughskin");
+        // Ability contradicted too (a wrong read): the ability falls next, the
+        // revealed move still narrows the roles.
+        chomp.ability = "levitate";
+        const battle::PredictedSet q = battle::predictSet(chomp, dex);
+        CHECK(contains(q.possibleMoves, "swordsdance") && q.possibleMoves.size() > 1);
+        CHECK(!contains(q.possibleMoves, "stealthrock"));
+        // Everything contradicted, even the tera: the role union is the floor
+        // and the revealed move is always in it.
+        chomp.moves = {"tackle"};  // in no Garchomp role
+        chomp.teraType = "Bug";
+        const battle::PredictedSet u = battle::predictSet(chomp, dex);
+        CHECK(contains(u.possibleMoves, "tackle"));
+        CHECK(contains(u.possibleMoves, "stealthrock") && contains(u.possibleMoves, "swordsdance"));
+        // Species missing from the data: the revealed moves alone.
+        battle::ObservedPokemon unknown;
+        unknown.species = "Missingno";
+        unknown.details = "Missingno, L80";
+        unknown.moves = {"tackle"};
+        CHECK(battle::predictSet(unknown, dex).possibleMoves == std::vector<std::string>{"tackle"});
+        // Strict fit (the Zoroark disproof test) is NOT relaxed.
+        CHECK(!battle::anyRoleCompatible(chomp, dex));
+        battle::ObservedPokemon clean;
+        clean.species = "Garchomp";
+        clean.details = "Garchomp, L74";
+        clean.moves = {"swordsdance"};
+        CHECK(battle::anyRoleCompatible(clean, dex));
+    }
+
+    // --- Step 3 / S6: a knocked-off item is never re-pinned as held, and a
+    // Booster Energy popped on an EARLIER stay does not re-arm on re-entry. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-s6\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n";
+        battle::Request req;
+        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
+        bot::SmartAgent agent(dex, 2, true, 200, 2);
+        // Ditto's only item is a Choice Scarf: knocked off, the root must not
+        // hand it back (1.5x Speed + a lock on an itemless mon).
+        const battle::BattleState knocked =
+            makeState(base +
+                      "|switch|p2a: Foe|Ditto, L87|100/100\n"
+                      "|turn|1\n"
+                      "|move|p1a: Us|Knock Off|p2a: Foe\n"
+                      "|-damage|p2a: Foe|80/100\n"
+                      "|-enditem|p2a: Foe|Choice Scarf|[from] move: Knock Off|[of] p1a: Us\n"
+                      "|turn|2\n");
+        const bot::search::SimState sim = agent.buildRootSim(req, knocked);
+        CHECK(sim.them.mons[sim.them.active].c.itemGone);
+        CHECK(sim.them.mons[sim.them.active].c.item.empty());
+        // Booster Energy: active during the stay it popped ...
+        const std::string tusk = base +
+                                 "|switch|p2a: Foe|Great Tusk, L77|100/100\n"
+                                 "|-enditem|p2a: Foe|Booster Energy\n"
+                                 "|-activate|p2a: Foe|ability: Protosynthesis|[fromitem]\n"
+                                 "|-start|p2a: Foe|protosynthesisatk\n"
+                                 "|turn|1\n";
+        const battle::BattleState popped = makeState(tusk);
+        const bot::search::SimState s1 = agent.buildRootSim(req, popped);
+        CHECK(s1.them.mons[s1.them.active].c.boosterActivated);
+        // ... but not on a later re-entry.
+        const battle::BattleState reentered = makeState(tusk +
+                                                        "|switch|p2a: Other|Blissey, L85|100/100\n"
+                                                        "|turn|2\n"
+                                                        "|switch|p2a: Foe|Great Tusk, L77|100/100\n"
+                                                        "|turn|3\n");
+        const bot::search::SimState s2 = agent.buildRootSim(req, reentered);
+        CHECK(!s2.them.mons[s2.them.active].c.boosterActivated);
+        CHECK(s2.them.mons[s2.them.active].c.itemGone);
+    }
+
+    // --- Step 3 / S13: the Boots read needs hazards that could have chipped
+    // the arrival. Spikes alone say nothing about a Flying-type; Stealth
+    // Rock does. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-s13\n"
+            "|player|p1|OurBot|169|\n"
+            "|player|p2|Enemy|170|1200\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Lead|Blissey, L85|100/100\n";
+        const battle::BattleState spikes =
+            makeState(base +
+                      "|-sidestart|p2: Enemy|Spikes\n"
+                      "|switch|p2a: Foe|Tornadus-Therian, L79|100/100\n"
+                      "|turn|2\n");
+        const battle::PredictedSet ps = battle::predictSet(spikes.opponentTeam()[1], dex);
+        CHECK(ps.possibleItems.size() > 1);  // Specs / AV still on the table
+        const battle::BattleState rocks =
+            makeState(base +
+                      "|-sidestart|p2: Enemy|move: Stealth Rock\n"
+                      "|switch|p2a: Foe|Tornadus-Therian, L79|100/100\n"
+                      "|turn|2\n");
+        const battle::PredictedSet pr = battle::predictSet(rocks.opponentTeam()[1], dex);
+        CHECK(pr.possibleItems == std::vector<std::string>{"heavydutyboots"});
+        // A grounded arrival over Spikes still reads Boots.
+        const battle::BattleState grounded = makeState(base +
+                                                       "|-sidestart|p2: Enemy|Spikes\n"
+                                                       "|switch|p2a: Foe|Chien-Pao, L72|100/100\n"
+                                                       "|turn|2\n");
+        const battle::PredictedSet pg = battle::predictSet(grounded.opponentTeam()[1], dex);
+        CHECK(pg.possibleItems == std::vector<std::string>{"heavydutyboots"});
+    }
+
+    // --- Step 3 / S9: the Zoroark world respects the family clause, is
+    // disproved by a revealed item that fits no Zoroark role, and keeps the
+    // disguise species on the bench. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-zoro2\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n";
+        battle::Request req;
+        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
+        bot::SmartAgent agent(dex, 2, true, 200, 2);
+        // Baseline: Great Tusk with nothing revealed -> the world IS Zoroark
+        // and Great Tusk sits on the bench, one hidden slot consumed.
+        const battle::BattleState fresh =
+            makeState(base + "|switch|p2a: Foe|Great Tusk, L77|100/100\n|turn|1\n");
+        agent.choose(req, fresh);
+        const bot::search::SimState zw =
+            agent.sampleWorld(agent.buildRootSim(req, fresh), fresh, 1);
+        CHECK(zw.them.mons[zw.them.active].c.species.rfind("Zoroark", 0) == 0);
+        bool tuskOnBench = false;
+        for (size_t i = 0; i < zw.them.mons.size(); ++i) {
+            if (i != zw.them.active && zw.them.mons[i].c.species == "Great Tusk")
+                tuskOnBench = true;
+        }
+        CHECK(tuskOnBench);
+        CHECK(zw.them.mons.size() == 6 && zw.them.hiddenCount == 0);
+        // Family clause: a revealed Zoroark-Hisui rules the Unova one out too.
+        const battle::BattleState hisui = makeState(base +
+                                                    "|switch|p2a: Zo|Zoroark-Hisui, L80|100/100\n"
+                                                    "|switch|p2a: Foe|Great Tusk, L77|100/100\n"
+                                                    "|turn|2\n");
+        agent.choose(req, hisui);
+        const bot::search::SimState hw =
+            agent.sampleWorld(agent.buildRootSim(req, hisui), hisui, 1);
+        CHECK(hw.them.mons[hw.them.active].c.species == "Great Tusk");
+        // Disproof by item: a Frisked Leftovers fits no Zoroark role.
+        const battle::BattleState frisked =
+            makeState(base +
+                      "|switch|p2a: Foe|Great Tusk, L77|100/100\n"
+                      "|-item|p2a: Foe|Leftovers|[from] ability: Frisk|[of] p1a: Us\n"
+                      "|turn|1\n");
+        agent.choose(req, frisked);
+        const bot::search::SimState fw =
+            agent.sampleWorld(agent.buildRootSim(req, frisked), frisked, 1);
+        CHECK(fw.them.mons[fw.them.active].c.species == "Great Tusk");
+    }
+
+    // --- Step 3 / M9: drawRoleMoves is the generator's own moveset builder
+    // (teams.ts randomMoveset / cullMovePool port). ---
+    {
+        std::mt19937 rng(3);
+        const battle::TeamDetails none;
+        const auto roleOf = [&](const char* species, const char* role) {
+            const data::RandbatsSet* set = dex.randbats(species);
+            for (const auto& r : set->roles) {
+                if (r.name == role) return &r;
+            }
+            return static_cast<const data::RandbatsRole*>(nullptr);
+        };
+        // Charizard Setup Sweeper {DD, EQ, Flare Blitz, Outrage, SD}: the
+        // PHYSICAL_SETUP x PHYSICAL_SETUP cull means never DD + SD (the old
+        // sampler drew both in 64% of worlds), so it is always EQ + FB + Outrage.
+        const data::RandbatsRole* zard = roleOf("Charizard", "Setup Sweeper");
+        CHECK(zard != nullptr);
+        int ddAndSd = 0, both = 0, full = 0;
+        for (int i = 0; i < 60 && zard; ++i) {
+            const auto m = battle::sampleRoleSet("Charizard", *zard, "Dragon", {}, none, dex, rng);
+            CHECK(m.moves.size() == 4);
+            if (contains(m.moves, "dragondance") && contains(m.moves, "swordsdance")) ++ddAndSd;
+            if (contains(m.moves, "dragondance") || contains(m.moves, "swordsdance")) ++both;
+            if (contains(m.moves, "earthquake") && contains(m.moves, "flareblitz") &&
+                contains(m.moves, "outrage")) {
+                ++full;
+            }
+        }
+        CHECK(ddAndSd == 0 && both == 60 && full == 60);
+        // Volcarona Tera Blast user (pool 6 incl. Quiver Dance): the role
+        // always carries Tera Blast AND a setup move (22% of the old worlds
+        // lacked the setup move).
+        const data::RandbatsRole* volc = roleOf("Volcarona", "Tera Blast user");
+        CHECK(volc != nullptr);
+        int tbSetup = 0;
+        for (int i = 0; i < 40 && volc; ++i) {
+            const auto m = battle::sampleRoleSet("Volcarona", *volc, "Ground", {}, none, dex, rng);
+            if (contains(m.moves, "terablast") && contains(m.moves, "quiverdance")) ++tbSetup;
+        }
+        CHECK(tbSetup == 40);
+        // Seeded reveals survive and are culled around: a revealed Swords
+        // Dance keeps DD out of every draw.
+        int withDd = 0;
+        for (int i = 0; i < 30 && zard; ++i) {
+            const auto m = battle::sampleRoleSet("Charizard", *zard, "Dragon", {"swordsdance"},
+                                                 none, dex, rng);
+            CHECK(contains(m.moves, "swordsdance"));
+            if (contains(m.moves, "dragondance")) ++withDd;
+        }
+        CHECK(withDd == 0);
+        // Team details cull: a Bulky Support whose team already has removal
+        // is not forced onto Defog (Mandibuzz: Defog enforced only when the
+        // team lacks a remover).
+        const data::RandbatsRole* mandi = roleOf("Mandibuzz", "Bulky Support");
+        CHECK(mandi != nullptr);
+        int defogFresh = 0, defogCovered = 0;
+        battle::TeamDetails covered;
+        covered.rapidSpin = true;
+        for (int i = 0; i < 40 && mandi; ++i) {
+            if (contains(
+                    battle::sampleRoleSet("Mandibuzz", *mandi, "Steel", {}, none, dex, rng).moves,
+                    "defog")) {
+                ++defogFresh;
+            }
+            if (contains(battle::sampleRoleSet("Mandibuzz", *mandi, "Steel", {}, covered, dex, rng)
+                             .moves,
+                         "defog")) {
+                ++defogCovered;
+            }
+        }
+        CHECK(defogFresh == 40 && defogCovered < 40);
+        // Ability weights from data/gen9_role_abilities.json: Kingdra's Fast
+        // Bulky Setup lists Sniper / Swift Swim, the generator gives Sniper
+        // (Swift Swim only with a rain setter on the team: 0 of 137 samples).
+        const data::RandbatsRole* king = roleOf("Kingdra", "Fast Bulky Setup");
+        CHECK(king != nullptr && king->abilityWeights.size() == 2);
+        int sniper = 0;
+        for (int i = 0; i < 40 && king; ++i) {
+            if (battle::sampleRoleSet("Kingdra", *king, "Water", {}, none, dex, rng).ability ==
+                "sniper") {
+                ++sniper;
+            }
+        }
+        CHECK(sniper == 40);
+    }
+
+    // --- Step 3: the generator's team constraints in sampleHiddenTeam. ---
+    {
+        std::mt19937 rng(9);
+        const auto revealedOf = [&](const char* species) {
+            battle::ObservedPokemon o;
+            o.species = species;
+            o.details = std::string(species) + ", L80";
+            std::vector<battle::ObservedPokemon> v{o};
+            return v;
+        };
+        // One level-100 mon per team: Luvdisc revealed -> no hidden L100.
+        int l100 = 0, draws = 0;
+        for (int i = 0; i < 200; ++i) {
+            for (const auto& hm : battle::sampleHiddenTeam(revealedOf("Luvdisc"), 5, dex, rng)) {
+                ++draws;
+                if (hm.level == 100) ++l100;
+            }
+        }
+        CHECK(draws == 1000 && l100 == 0);
+        // <= 1 double-weak per attacking type: Scizor (4x Fire) revealed ->
+        // no hidden 4x Fire-weak teammate.
+        int fire4 = 0;
+        for (int i = 0; i < 200; ++i) {
+            for (const auto& hm : battle::sampleHiddenTeam(revealedOf("Scizor"), 5, dex, rng)) {
+                if (dex.effectiveness("Fire", dex.species(hm.species)->types) > 2.0) ++fire4;
+            }
+        }
+        CHECK(fire4 == 0);
+        // Species pairs: Volbeat rules Illumise out; Ribombee rules every
+        // other web setter out; Ogerpon counts as the team's Tera Blast user.
+        int illumise = 0, webs = 0, teraBlast = 0;
+        for (int i = 0; i < 200; ++i) {
+            for (const auto& hm : battle::sampleHiddenTeam(revealedOf("Volbeat"), 5, dex, rng)) {
+                if (hm.species == "Illumise") ++illumise;
+            }
+            for (const auto& hm : battle::sampleHiddenTeam(revealedOf("Ribombee"), 5, dex, rng)) {
+                if (hm.species == "Galvantula" || hm.species == "Araquanid" ||
+                    hm.species == "Masquerain" || hm.species == "Vikavolt" ||
+                    hm.species == "Ariados" || hm.species == "Smeargle" ||
+                    hm.species == "Kricketune" || hm.species == "Leavanny" ||
+                    hm.species == "Spidops") {
+                    ++webs;
+                }
+            }
+            for (const auto& hm : battle::sampleHiddenTeam(revealedOf("Ogerpon"), 5, dex, rng)) {
+                if (hm.role == "Tera Blast user" || hm.species == "Terapagos") ++teraBlast;
+            }
+        }
+        CHECK(illumise == 0 && webs == 0 && teraBlast == 0);
+        // Family weights: Arceus (18 formes) is drawn 3x a plain family —
+        // ~0.7% of hidden slots, not the flat family's ~0.23%.
+        std::vector<battle::ObservedPokemon> none;
+        int arceus = 0, total = 0;
+        for (int i = 0; i < 600; ++i) {
+            for (const auto& hm : battle::sampleHiddenTeam(none, 5, dex, rng)) {
+                ++total;
+                if (hm.species.rfind("Arceus", 0) == 0) ++arceus;
+            }
+        }
+        CHECK(total == 3000 && arceus >= 12 && arceus <= 40);
+    }
+
+    // --- Step 3 / Phase 2b: weighted worlds. sampleRevealedSet reports the
+    // draw's likelihood; sampleWorld multiplies them into the world's
+    // RootContext; the MCTS root averages the mixes by them and the readout
+    // carries the normalized weights. ---
+    {
+        // Diancie with Diamond Storm revealed fits both roles: the 4-move
+        // Bulky Setup pool contains it for sure (1.0), the 6-move Bulky
+        // Attacker pool with probability C(5,3)/C(6,4) = 2/3.
+        battle::ObservedPokemon diancie;
+        diancie.species = "Diancie";
+        diancie.details = "Diancie, L82";
+        diancie.moves = {"diamondstorm"};
+        std::mt19937 rng(4);
+        bool sawSetup = false, sawAttacker = false;
+        for (int i = 0; i < 40; ++i) {
+            const battle::SampledRevealed r = battle::sampleRevealedSet(diancie, dex, rng);
+            if (r.role == "Bulky Setup") {
+                sawSetup = true;
+                CHECK(std::fabs(r.likelihood - 1.0) < 1e-9);
+            } else if (r.role == "Bulky Attacker") {
+                sawAttacker = true;
+                CHECK(std::fabs(r.likelihood - 2.0 / 3.0) < 1e-9);
+            }
+        }
+        CHECK(sawSetup && sawAttacker);
+        // A revealed ability / tera narrows further (1/|abilities|, 1/|tera|).
+        battle::ObservedPokemon zard;
+        zard.species = "Charizard";
+        zard.details = "Charizard, L85";
+        zard.moves = {"dragondance"};
+        zard.teraType = "Dragon";  // Setup Sweeper lists 2 tera types
+        const battle::SampledRevealed rz = battle::sampleRevealedSet(zard, dex, rng);
+        CHECK(rz.role == "Setup Sweeper");
+        CHECK(std::fabs(rz.likelihood - (4.0 / 5.0) * 0.5) < 1e-9);
+
+        // End to end: a 4-world MCTS decision logs the normalized weights
+        // (mean 1) and the world-weighted mix.
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-ww\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Diancie, L82|100/100\n"
+            "|turn|1\n"
+            "|move|p2a: Foe|Diamond Storm|p1a: Us\n"
+            "|turn|2\n");
+        battle::Request req;
+        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.moves.push_back({"dragonclaw", "Dragon Claw", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake", "dragonclaw"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald", "slackoff"}, 100, false));
+        bot::SmartAgentOptions opts;
+        opts.useMcts = true;
+        opts.sampleWorlds = 4;
+        opts.searchIterations = 200;
+        opts.seed = 5;
+        bot::SmartAgent agent(dex, opts);
+        CHECK(!agent.choose(req, state).empty());
+        const bot::DecisionReadout& r = agent.readout();
+        CHECK(r.worldWeights.size() == 4);
+        double sum = 0, lo = 1e9, hi = 0;
+        for (double w : r.worldWeights) {
+            sum += w;
+            lo = std::min(lo, w);
+            hi = std::max(hi, w);
+        }
+        CHECK(std::fabs(sum - 4.0) < 1e-9);
+        CHECK(hi > lo);  // both Diancie roles were drawn across 4 worlds (2/3 vs 1)
+        for (const auto& row : r.candidates) {
+            double mix = 0;
+            for (size_t w = 0; w < row.worlds.size(); ++w) {
+                CHECK(row.worlds[w].worldWeight == r.worldWeights[w]);
+                mix += row.worlds[w].mixProb * r.worldWeights[w];
+            }
+            CHECK(std::fabs(mix - row.mixProb) < 1e-9);
+        }
     }
 
     return finishSuite("agent");

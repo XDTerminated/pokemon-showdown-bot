@@ -33,6 +33,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
                                          const battle::BattleState& state, int w,
                                          search::RootContext* ctx) {
     search::SimState world = sim;
+    double weight = 1.0;  // product of the revealed mons' draw likelihoods
     for (size_t i = 0; i < world.them.mons.size() && i < state.opponentTeam().size(); ++i) {
         const auto& obs = state.opponentTeam()[i];
         // A transformed mon (Imposter Ditto) IS our copied mon: the root sim
@@ -47,7 +48,9 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         // One role draws the set, the ability AND the item together (the
         // generator's order); a knocked-off / consumed item is never
         // re-issued (mon.c.itemGone — the root builder's contract).
-        const battle::SampledRevealed drawn = battle::sampleRevealedSet(obs, dex_, rng_);
+        const battle::TeamDetails team = battle::teamDetailsOf(state.opponentTeam(), &obs);
+        const battle::SampledRevealed drawn = battle::sampleRevealedSet(obs, dex_, rng_, &team);
+        weight *= drawn.likelihood;
         if (!drawn.moves.empty()) mon.moves = drawn.moves;  // PP-filtered at the source
         if (mon.c.ability.empty() && !drawn.ability.empty()) mon.c.ability = drawn.ability;
         // The root's damage-pessimism item is a guess, not a reveal: each
@@ -79,36 +82,35 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         }
     }
     // Zoroark Illusion (minimum viable): while their team still has
-    // unrevealed slots and no Zoroark form has been revealed, ONE sampled
-    // world models "the active" as that Zoroark — otherwise Illusion is a
-    // permanent blind spot and gKOs walk into the wrong typing. The world is
-    // only built when a Zoroark set is COMPATIBLE with what the active has
-    // revealed (its moves, item, ability, tera): an active that has shown
-    // Earthquake is provably not a Zoroark, and that world was 1/8 of the
-    // budget spent on a falsehood. The Zoroark then counts as a revealed
-    // family for the phantom bench below (no second Zoroark).
+    // unrevealed slots and no Zoroark FAMILY member has been revealed (the
+    // generator allows one per family: a revealed Zoroark-Hisui rules the
+    // Unova one out too, S9), ONE sampled world models "the active" as that
+    // Zoroark — otherwise Illusion is a permanent blind spot and gKOs walk
+    // into the wrong typing. The world is only built when a Zoroark set is
+    // STRICTLY compatible with everything the active has revealed (moves,
+    // item, ability, tera — anyRoleCompatible, not the relaxed predictSet):
+    // an active that has shown Earthquake, Rough Skin or a Frisked Rocky
+    // Helmet is provably not a Zoroark, and that world was 1/8 of the budget
+    // spent on a falsehood. The Zoroark then counts as a revealed family for
+    // the phantom bench below (no second Zoroark), and the DISGUISE species
+    // — the real last-slot teammate Illusion copies — stays on the bench.
     std::vector<battle::ObservedPokemon> revealedForBench = state.opponentTeam();
     if (w == 1 && sim.them.hiddenCount > 0 && !world.them.mons.empty() &&
         !world.them.mons[world.them.active].fainted() &&
         world.them.active < state.opponentTeam().size()) {
         const battle::ObservedPokemon& activeObs = state.opponentTeam()[world.them.active];
+        bool familyRevealed = false;
+        for (const auto& obs : state.opponentTeam()) {
+            if (util::toId(obs.species).rfind("zoroark", 0) == 0) familyRevealed = true;
+        }
         const char* zoroId = nullptr;
         for (const char* z : {"zoroarkhisui", "zoroark"}) {
-            if (!dex_.randbats(z)) continue;
-            bool revealed = false;
-            for (const auto& obs : state.opponentTeam()) {
-                if (util::toId(obs.species) == z) revealed = true;
-            }
-            if (revealed) continue;
+            if (familyRevealed || !dex_.randbats(z) || !dex_.species(z)) continue;
             // Compatibility: the active's reveals, re-attributed to Zoroark.
             battle::ObservedPokemon asZoro = activeObs;
             asZoro.species = dex_.species(z)->name;
             if (asZoro.ability == "illusion") asZoro.ability.clear();
-            const battle::PredictedSet zp = battle::predictSet(asZoro, dex_);
-            // predictSet falls back to the revealed moves alone when no role
-            // fits; a compatible role always carries every revealed move plus
-            // a full pool, so a fit is a strict superset with tera options.
-            if (zp.possibleTeraTypes.empty() && !activeObs.moves.empty()) continue;
+            if (!battle::anyRoleCompatible(asZoro, dex_)) continue;
             zoroId = z;
             break;
         }
@@ -116,10 +118,20 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         const data::RandbatsSet* zset = zoroId ? dex_.randbats(zoroId) : nullptr;
         if (zs && zset) {
             auto& active = world.them.mons[world.them.active];
+            // The disguise is a real teammate: keep it as a fresh bench mon
+            // (Illusion copies the last party slot, whose true HP / status
+            // we have never seen) in the hidden slot the Zoroark occupies.
+            search::SimMon disguise = active;
+            disguise.c.hpPercent = 100;
+            disguise.c.status.clear();
+            disguise.c.boosts = {};
+            disguise.choiceLock.clear();
+            disguise.pendingTeraType.clear();
             battle::ObservedPokemon asZoro = activeObs;
             asZoro.species = zs->name;
             if (asZoro.ability == "illusion") asZoro.ability.clear();
             const battle::SampledRevealed drawn = battle::sampleRevealedSet(asZoro, dex_, rng_);
+            weight *= drawn.likelihood;
             search::SimMon zoro;
             zoro.c.level = zset->level;
             zoro.c.species = zs->name;
@@ -141,6 +153,12 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
                 ctx->themFlags[world.them.active] = flagsOfMoves(zoro.moves);
             }
             world.them.mons[world.them.active] = std::move(zoro);
+            if (ctx) {
+                ctx->themFlags.resize(world.them.mons.size());
+                ctx->themFlags.push_back(flagsOfMoves(disguise.moves));
+            }
+            world.them.mons.push_back(std::move(disguise));
+            world.them.hiddenCount -= 1;  // the Zoroark fills one unrevealed slot
             battle::ObservedPokemon stub;
             stub.species = zs->name;
             revealedForBench.push_back(stub);
@@ -178,6 +196,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         }
         world.them.hiddenCount -= static_cast<int>(hidden.size());
     }
+    if (ctx) ctx->worldWeight = weight;
     return world;
 }
 

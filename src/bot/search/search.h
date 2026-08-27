@@ -285,8 +285,12 @@ struct ThreatFlags {
 // search: one RootContext per sampled world, shared by every node under it.
 struct RootContext {
     std::vector<ThreatFlags> themFlags;  // per THEIR mon
-    std::vector<bool> usSwitchVeto;      // per OUR mon: dies on arrival — never
-                                         // generate the switch row (any depth)
+    // Likelihood weight of the sampled world this context belongs to
+    // (product of the revealed mons' draw likelihoods, SampledRevealed::
+    // likelihood); the root averages the per-world mixes by it. 1 = unweighted.
+    double worldWeight = 1.0;
+    std::vector<bool> usSwitchVeto;  // per OUR mon: dies on arrival — never
+                                     // generate the switch row (any depth)
     const ThreatFlags& them(size_t i) const {
         static const ThreatFlags none;
         return i < themFlags.size() ? themFlags[i] : none;
