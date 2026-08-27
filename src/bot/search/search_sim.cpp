@@ -191,10 +191,8 @@ std::string sleepTalkPick(const SimMon& user, const SimMon& target, const SimSta
         if (firstOther.empty()) firstOther = id;
         const data::MoveData* m = dex.move(id);
         if (!m || m->category == data::MoveCategory::Status) continue;
-        DamageContext ctx;
-        ctx.weather = st.weather;
-        ctx.terrain = st.terrain;
-        const double d = battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx).expected();
+        const double d =
+            battle::calc::estimateDamage(user.c, target.c, *m, dex, fieldContext(st)).expected();
         if (d > bestDmg) {
             bestDmg = d;
             best = id;
@@ -217,12 +215,9 @@ size_t bestReplacement(const SimSide& side, const SimSide& other, const SimState
         double score = 0;
         for (const auto& mId : side.mons[i].moves) {
             if (const data::MoveData* m = dex.move(mId)) {
-                DamageContext ctx;
-                ctx.weather = st.weather;
-                ctx.terrain = st.terrain;
-                score = std::max(
-                    score, battle::calc::estimateDamage(side.mons[i].c, oppActive.c, *m, dex, ctx)
-                               .expected());
+                score = std::max(score, battle::calc::estimateDamage(side.mons[i].c, oppActive.c,
+                                                                     *m, dex, fieldContext(st))
+                                            .expected());
             }
         }
         if (score > best) {
@@ -795,9 +790,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         return false;
     }
 
-    DamageContext ctx;
-    ctx.weather = st.weather;
-    ctx.terrain = st.terrain;
+    DamageContext ctx = fieldContext(st);
     ctx.defenderSide = &defSide.cond;
     ctx.defenderSwitchedIn = o.defenderSwitchedIn;  // Stakeout doubling
     // Analytic / Payback / Avalanche: this click is the turn's last action

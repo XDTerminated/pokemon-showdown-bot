@@ -279,6 +279,59 @@ inline int fallenCount(const SimSide& side) {
     return n;
 }
 
+// Expected residual damage on `m` next end of turn, in HP % (Q9): poison
+// 12, burn 6, toxic 6.25 x (turns served + 1), Leech Seed 12. The two
+// planning readers (uselessMove's heal-vs-chip arithmetic, evaluate's
+// no-progress ledger) share it; endOfTurn stays the authority on the real
+// tick (Magic Guard / Poison Heal / integer truncation live there).
+inline double residualChipPct(const SimMon& m) {
+    double chip = 0;
+    if (m.c.status == "tox") {
+        chip += 6.25 * (m.toxCounter + 1);
+    } else if (m.c.status == "psn") {
+        chip += 12;
+    } else if (m.c.status == "brn") {
+        chip += 6;
+    }
+    if (m.leechSeed) chip += 12;
+    return chip;
+}
+
+// DamageContext factories: the field (weather / terrain) alone, or the
+// field plus the defender's screens and the attacker's fallen count.
+inline battle::calc::DamageContext fieldContext(const SimState& s) {
+    battle::calc::DamageContext ctx;
+    ctx.weather = s.weather;
+    ctx.terrain = s.terrain;
+    return ctx;
+}
+inline battle::calc::DamageContext attackContext(const SimState& s, const SimSide& atk,
+                                                 const SimSide& def) {
+    battle::calc::DamageContext ctx = fieldContext(s);
+    ctx.defenderSide = &def.cond;
+    ctx.attackerFallen = fallenCount(atk);
+    return ctx;
+}
+
+// The root-union threat flags of a mon from its move list: Body Press,
+// phazing, Pain Split, sustained recovery (the allowlist, Wish included,
+// not md->heals — drain moves are damage, not recovery — plus drain moves
+// once the user is >= 2 offensive stages up), setup. ONE setter for the
+// root import and the sampled worlds.
+inline ThreatFlags threatFlagsOf(const std::vector<std::string>& moves, int liveOffStages,
+                                 const data::Dex& dex) {
+    ThreatFlags tf;
+    for (const auto& mid : moves) {
+        if (mid == "bodypress") tf.bodyPress = true;
+        if (isPhazeMove(mid)) tf.phaze = true;
+        if (mid == "painsplit") tf.painSplit = true;
+        if (isSustainedRecoveryId(mid) && mid != "painsplit") tf.heal = true;
+        if (isDrainSustainedRecovery(dex.move(mid), liveOffStages)) tf.heal = true;
+        if (isSetupMoveId(mid)) tf.setup = true;
+    }
+    return tf;
+}
+
 // The one squash every [0,1]-valued consumer shares (MCTS leaves, both
 // endgame solvers' depth-capped leaves; the agent's probToEval inverts it):
 // ~200 eval points is a near-certain win (poke-engine mcts.rs).

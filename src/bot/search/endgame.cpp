@@ -238,12 +238,8 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
         out.chanceFree = false;
         return out;
     }
-    battle::calc::DamageContext ctx;
-    ctx.weather = s.weather;
-    ctx.terrain = s.terrain;
-    ctx.defenderSide = &def.cond;
+    battle::calc::DamageContext ctx = attackContext(s, atk, def);
     ctx.defenderSwitchedIn = b.kind == Action::Switch;
-    ctx.attackerFallen = fallenCount(atk);
     const battle::calc::DamageEstimate est =
         battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx);
     // A standing Substitute takes the WHOLE hit (the server clips sub damage:
@@ -462,12 +458,8 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk, 
         return out;
     }
 
-    battle::calc::DamageContext ctx;
-    ctx.weather = mid.weather;
-    ctx.terrain = mid.terrain;
-    ctx.defenderSide = &def.cond;
+    battle::calc::DamageContext ctx = attackContext(mid, atk, def);
     ctx.defenderSwitchedIn = b.kind == Action::Switch;
-    ctx.attackerFallen = fallenCount(atk);
     // movesLast stays false: the branch's forced damage is priced before the
     // order is known, so Analytic / Payback / Avalanche read their unboosted
     // power here (conservative for the user).

@@ -11,24 +11,6 @@
 
 namespace bot {
 
-namespace {
-// Union flags of a sampled mon whose set IS its union (Zoroark world active,
-// phantom bench): the same allowlists the root import applies.
-search::ThreatFlags flagsOfMoves(const std::vector<std::string>& moves) {
-    search::ThreatFlags tf;
-    for (const auto& mid : moves) {
-        if (mid == "bodypress") tf.bodyPress = true;
-        if (search::isPhazeMove(mid)) tf.phaze = true;
-        if (mid == "painsplit") tf.painSplit = true;
-        // Allowlist (sustained: Wish counts), not md->heals: drain moves
-        // aren't recovery.
-        if (search::isSustainedRecoveryId(mid) && mid != "painsplit") tf.heal = true;
-        if (search::isSetupMoveId(mid)) tf.setup = true;
-    }
-    return tf;
-}
-}  // namespace
-
 search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
                                          const battle::BattleState& state, int w,
                                          search::RootContext* ctx) {
@@ -150,12 +132,12 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
                 if (ctx->themFlags.size() <= world.them.active) {
                     ctx->themFlags.resize(world.them.active + 1);
                 }
-                ctx->themFlags[world.them.active] = flagsOfMoves(zoro.moves);
+                ctx->themFlags[world.them.active] = search::threatFlagsOf(zoro.moves, 0, dex_);
             }
             world.them.mons[world.them.active] = std::move(zoro);
             if (ctx) {
                 ctx->themFlags.resize(world.them.mons.size());
-                ctx->themFlags.push_back(flagsOfMoves(disguise.moves));
+                ctx->themFlags.push_back(search::threatFlagsOf(disguise.moves, 0, dex_));
             }
             world.them.mons.push_back(std::move(disguise));
             world.them.hiddenCount -= 1;  // the Zoroark fills one unrevealed slot
@@ -190,7 +172,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             m.moves = hm.moves;
             if (ctx) {
                 ctx->themFlags.resize(world.them.mons.size());  // one entry per mon
-                ctx->themFlags.push_back(flagsOfMoves(m.moves));
+                ctx->themFlags.push_back(search::threatFlagsOf(m.moves, 0, dex_));
             }
             world.them.mons.push_back(std::move(m));
         }

@@ -446,23 +446,12 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         }
         // From the possible-move UNION: survives world sampling replacing m.moves
         // with a concrete 4-move set (evaluate() fears Def stages either way).
-        search::ThreatFlags tf;
-        tf.bodyPress = contains(p.possibleMoves, "bodypress");
         // Drain-as-recovery: their ACTIVE's live boosts make union drain
         // moves Roost-pace recovery (the evaluator re-checks concrete sets
         // per sim state; this flag covers worlds that sample the drain out).
         const battle::Boosts liveBoosts = mon.active ? state.opponentBoosts() : battle::Boosts{};
         const int liveOffStages = std::max(0, liveBoosts.atk) + std::max(0, liveBoosts.spa);
-        for (const auto& mid : p.possibleMoves) {
-            if (search::isPhazeMove(mid)) tf.phaze = true;  // boost stacking stays vetoed
-            if (mid == "painsplit") tf.painSplit = true;    // race term's 25-pt proxy
-            // No-progress term sees union recovery — allowlist (sustained:
-            // Wish counts), not md->heals (drain moves are damage, not
-            // recovery) — plus drain moves once the user is >=2 stages up.
-            if (search::isSustainedRecoveryId(mid) && mid != "painsplit") tf.heal = true;
-            if (search::isDrainSustainedRecovery(dex_.move(mid), liveOffStages)) tf.heal = true;
-            if (search::isSetupMoveId(mid)) tf.setup = true;  // Rest stays vetoed everywhere
-        }
+        const search::ThreatFlags tf = search::threatFlagsOf(p.possibleMoves, liveOffStages, dex_);
         m.substitute = mon.substitute;
         m.leechSeed = mon.leechSeed;
         m.confused = mon.confused;
