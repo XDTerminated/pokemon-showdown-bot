@@ -21,10 +21,20 @@ environment, not the bot).
   warning-free build (`-Wall -Wextra -Wshadow` propagate from bot_core).
   Fixes to decision logic should be **mutation-tested**: temporarily
   invert/neutralize the change and confirm specific checks fail.
-- Line endings are mixed per file (calc.cpp, battle_state.cpp,
-  opponent_model.cpp, CMakeLists.txt are CRLF; most others LF): keep each
-  file's own. Scripted edits must detect the ending; the Bash tool mangles
-  backslash escapes in heredocs — use script files or the Edit tool.
+- Line endings are LF everywhere (`.gitattributes` `* text=auto eol=lf`,
+  `.editorconfig`; the old per-file-CRLF rule was retired 2026-08-26).
+  Style is `.clang-format` (Google, 100 cols, 4-space, regrouped includes);
+  the binary is the pip `clang-format` package (`site-packages/clang_format/
+  data/bin/clang-format.exe`) — run it on touched C++ files. The Bash tool
+  mangles backslash escapes in heredocs — use script files or the Edit tool.
+- `showdown-bot --version` prints the git hash the binary was built from
+  (`generated/version.h`, refreshed every build); record THAT in the
+  lineage, not hand-copied SHA prefixes. `-DBOT_WERROR=ON` (off by default)
+  makes the compiler enforce the warning-free bar.
+- Game data: `scripts/update-data.ps1` merges Showdown's `sets.json` (the
+  generator's input) with pkmn's item lists via `scripts/merge_randbats.py`;
+  `scripts/schedule-update-data.ps1` registers a monthly Task Scheduler
+  refresh; the bot warns at startup when the sets are >45 days old.
 - Commit messages: no Claude co-author trailers. Write the message to a file
   and use `git commit -F` (PowerShell here-strings mangle multiline `-m`).
 
@@ -230,8 +240,9 @@ model measured healthy: envelope containment 0.886, median error 2.3pp
   (replays auto-uploaded per game; fetch `replay.pokemonshowdown.com/<id>.json`).
 - **Audit tooling is in-repo** (`tools/audit/`): the standard post-session
   report is `python tools/audit/audit.py --log <grind-out.txt> --cache <dir>
-  [--decisions <path>]` (each bot instance's decisions.jsonl lives in ITS
-  working directory — pass the right one), and paired-run comparison is
+  --bot <account> [--decisions <path>]` (each bot instance's decisions.jsonl
+  lives in ITS working directory — `--decisions` defaults to the cwd's; no
+  account name is baked in), and paired-run comparison is
   `tools/audit/paired.py`. decisions.jsonl rows: per-decision state (actives,
   boosts, hazards, alive counts, hidden), `v` (root search value), `d`
   (v - rootEval), `pwin`, reason string.
@@ -286,10 +297,12 @@ and consistency are the same variable.
 
 ## State: where everything lives on disk
 
-- **Repo root `decisions.jsonl`** — every decision of every single-bot ladder
-  session on the main account (~130k rows, sessions 22-37). Each bot instance
-  writes `decisions.jsonl` + reads `stop.grind` in its **own working
-  directory**, so paired-run decisions are NOT in the root file.
+- **`archive/decisions-sessions22-37.jsonl`** (git-ignored; untracked
+  2026-08-26, history before commit 786e797 still has it) — every decision
+  of every single-bot ladder session on the main account (~130k rows,
+  sessions 22-37); `archive/ml/imitation_rows*.jsonl` likewise. Each bot
+  instance writes `decisions.jsonl` + reads `stop.grind` in its **own
+  working directory**, so paired-run decisions are NOT in that file.
 - **Session data from the 2026-08 sessions** (grind logs, replay caches,
   paired-run directories, legacy audit scripts, ML artifacts) lives in the
   Claude session scratchpad:
@@ -456,3 +469,16 @@ As of 2026-08-11:
    (imperfect-info + simultaneous-move — CFR-style, not vanilla AlphaZero).
    Revisit only after the incremental loop visibly flattens WITH correct
    (paired) measurement.
+6. **MASTER PLAN 2026-08-26** (docs/master-plan-2026-08-26.md — closes the
+   four audits; every finding assigned to one step). **Step 0 (repo
+   hygiene) DONE 2026-08-26** in eight commits: audit docs committed; the
+   ~500 MB JSONL untracked into `archive/`; `.gitattributes`/`.editorconfig`/
+   `.clang-format` + one formatting-only commit; `BOT_WERROR` option,
+   `--version` from the git hash, data-age warning; audit/ops tooling
+   defaults; `gen9randombattle.json` rebuilt from sets.json + pkmn items
+   (the audit's 6 stale levels + 6 merged movepools fixed) with a monthly
+   refresh script. NOT done from Step 0: the Task Scheduler registration
+   itself (`scripts/schedule-update-data.ps1` needs a human-run once —
+   the automated session was not permitted to register a task). NEXT:
+   Step 1 (fix31 correctness one-liners), then Step 2 (Phase 0 inside the
+   fix31 binary), then the fix31 gauntlet vs fix30.
