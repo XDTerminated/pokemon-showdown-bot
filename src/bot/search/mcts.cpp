@@ -19,16 +19,10 @@ namespace bot::mcts {
 namespace {
 
 using search::Action;
-using search::leafSigmoid;
+using search::leafValue;
+using search::RootContext;
 using search::sideAlive;
 using search::SimState;
-
-// Leaf value in eval units. Root and leaves MUST use the same evaluator —
-// the sigmoid squashes their DIFFERENCE, and mixing scales here is precisely
-// the fix10 failure mode.
-double leafEval(const SimState& s, const data::Dex& dex) {
-    return search::evaluate(s, dex);
-}
 
 struct SideStats {
     std::vector<Action> actions;
@@ -116,11 +110,11 @@ struct Node {
     std::map<ChildKey, Child> children;
 };
 
-void initNode(Node& node, const SimState& s, const data::Dex& dex) {
-    node.us.actions = search::legalActionsFor(s.us, true, dex);
+void initNode(Node& node, const SimState& s, const data::Dex& dex, const RootContext& ctx) {
+    node.us.actions = search::legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
     node.them.actions = search::legalActionsFor(s.them, true, dex);
-    search::filterUselessMoves(node.us.actions, s, true, dex);
-    search::filterUselessMoves(node.them.actions, s, false, dex);
+    search::filterUselessMoves(node.us.actions, s, true, dex, ctx);
+    search::filterUselessMoves(node.them.actions, s, false, dex, ctx);
     if (node.us.actions.empty()) node.us.actions.push_back({Action::Move, "", 0, false});
     if (node.them.actions.empty()) node.them.actions.push_back({Action::Move, "", 0, false});
     node.us.visits.assign(node.us.actions.size(), 0);
@@ -133,16 +127,16 @@ void initNode(Node& node, const SimState& s, const data::Dex& dex) {
 
 // One MCTS iteration: descend by decoupled UCB1 / PUCT, expand, evaluate,
 // backprop. Returns the leaf value from OUR perspective in [0,1].
-double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootEval, int depthLeft,
-               std::mt19937& rng) {
+double iterate(Node& node, const SimState& s, const data::Dex& dex, const RootContext& ctx,
+               double rootEval, int depthLeft, std::mt19937& rng) {
     // Terminal or depth cap. Their side is tested FIRST so a simultaneous
     // last-mon double KO (Explosion / recoil / Life Orb trades) scores the
     // 0.5 tie the server gives it, not a loss (audit S20).
     if (!sideAlive(s.them) && s.them.hiddenCount == 0) return sideAlive(s.us) ? 1.0 : 0.5;
     if (!sideAlive(s.us)) return 0.0;
-    if (depthLeft <= 0) return leafSigmoid(leafEval(s, dex) - rootEval);
+    if (depthLeft <= 0) return leafValue(s, dex, ctx, rootEval);
 
-    if (node.us.actions.empty()) initNode(node, s, dex);
+    if (node.us.actions.empty()) initNode(node, s, dex, ctx);
 
     const size_t ui = node.us.pickUcb(node.visits, rng);
     const size_t ti = node.them.pickPuct(node.visits, rng);
@@ -159,13 +153,13 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootE
         value = (!sideAlive(next.them) && next.them.hiddenCount == 0)
                     ? (sideAlive(next.us) ? 1.0 : 0.5)
                 : !sideAlive(next.us) ? 0.0
-                                      : leafSigmoid(leafEval(next, dex) - rootEval);
+                                      : leafValue(next, dex, ctx, rootEval);
         child = node.children.emplace(key, Child{}).first;
         child->second.node = std::make_unique<Node>();
     } else {
         // Descend into the child with THIS visit's sampled state (iterate's
         // entry checks handle a sample that ended the game).
-        value = iterate(*child->second.node, next, dex, rootEval, depthLeft - 1, rng);
+        value = iterate(*child->second.node, next, dex, ctx, rootEval, depthLeft - 1, rng);
     }
     child->second.sum += value;
     child->second.n += 1;
@@ -225,7 +219,8 @@ std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q, in
 }
 
 std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
-                                   const SearchOptions& opts, int* iterationsOut) {
+                                   const SearchOptions& opts, int* iterationsOut,
+                                   const RootContext& ctx) {
     static thread_local std::mt19937 threadRng{std::random_device{}()};
     std::mt19937 seededRng;
     if (opts.seed) seededRng.seed(*opts.seed);
@@ -237,13 +232,13 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
     const uint64_t calcCalls0 = battle::calc::estimateDamageCalls();
     const uint64_t calcHits0 = battle::calc::estimateDamageMemoHits();
     Node rootNode;
-    initNode(rootNode, root, dex);
-    const double rootEval = leafEval(root, dex);
+    initNode(rootNode, root, dex, ctx);
+    const double rootEval = search::evaluate(root, dex, ctx);
 
     const auto start = std::chrono::steady_clock::now();
     int iterations = 0;
     while (true) {
-        iterate(rootNode, root, dex, rootEval, /*depthLeft=*/12, rng);
+        iterate(rootNode, root, dex, ctx, rootEval, /*depthLeft=*/12, rng);
         ++iterations;
         if (opts.maxIterations > 0 && iterations >= opts.maxIterations) break;
         if (timeBudgetMs > 0 && iterations % 256 == 0) {

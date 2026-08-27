@@ -96,8 +96,10 @@ public:
     // on top). Parts of the import are invisible from the outside otherwise
     // — the base typing a live Protean retype reverts to on switch-out, for
     // one.
-    search::SimState buildRootSim(const battle::Request& req,
-                                  const battle::BattleState& state) const;
+    // `ctx`, when given, receives the root's RootContext: their union threat
+    // flags (switch vetoes stay cleared — choose() sets those).
+    search::SimState buildRootSim(const battle::Request& req, const battle::BattleState& state,
+                                  search::RootContext* ctx = nullptr) const;
 
     // One sampled opponent world from the root sim (public for tests):
     // concrete item/ability/moveset draws for revealed mons, their pending
@@ -105,8 +107,11 @@ public:
     // a phantom bench filling every hidden slot. The returned world's
     // hiddenCount is 0: the flat kHidden placeholder is never consulted in
     // sampled worlds — root and leaf evals price the same material.
+    // `ctx`, when given, starts as the root's context and becomes the
+    // world's: the Zoroark world's active and the phantom bench get their
+    // union flags from their sampled moves.
     search::SimState sampleWorld(const search::SimState& sim, const battle::BattleState& state,
-                                 int worldIndex);
+                                 int worldIndex, search::RootContext* ctx = nullptr);
 
     // Tera spend gate on a search-chosen tera (public for tests): block only
     // when the calibrated P(win) at the current context (win_prob.h, v = the
@@ -148,7 +153,8 @@ public:
     // `onlyMoves` restricts the pick to non-switch rows (the anti-churn
     // tiebreak's best-move row). Returns -1 when nothing qualifies.
     static int pickEndgameRow(const std::vector<std::pair<search::Action, double>>& rows,
-                              const search::SimState& sim, const data::Dex& dex, bool onlyMoves);
+                              const search::SimState& sim, const data::Dex& dex, bool onlyMoves,
+                              const search::RootContext& ctx = search::kNoRoot);
 
     // Revenge-kill capability of `slot` vs the opponent's active: +60 when it
     // outspeeds and its best expected attack covers their current HP, +45 when
@@ -267,7 +273,8 @@ private:
                           const battle::Request* req = nullptr) const;
     double hazardEntryCost(const battle::TeamSlot& slot, const battle::BattleState& state) const;
     search::SimState buildRootSim(const battle::Request& req, const battle::BattleState& state,
-                                  const std::vector<std::string>& activeMoves) const;
+                                  const std::vector<std::string>& activeMoves,
+                                  search::RootContext* ctx) const;
     // predictSet, computed once per opponent mon per decision (the cache is
     // cleared at every choose()/pickSwitch entry and validated on the mon's
     // reveals): the union/roles feed every threat helper, the root import

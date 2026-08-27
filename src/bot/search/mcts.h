@@ -45,8 +45,11 @@ struct SearchOptions {
 // deltas vs the root. Runs until the clock or the iteration cap is hit.
 // Returns the root policy (visits per action plus the regret-matching mix);
 // `iterationsOut` receives the iteration count when non-null.
+// `ctx` is the root's RootContext (union threat flags, switch vetoes),
+// shared read-only by every node of the tree.
 std::vector<PolicyEntry> runSearch(const search::SimState& root, const data::Dex& dex,
-                                   const SearchOptions& opts, int* iterationsOut = nullptr);
+                                   const SearchOptions& opts, int* iterationsOut = nullptr,
+                                   const search::RootContext& ctx = search::kNoRoot);
 // Clock-only convenience (tests).
 inline std::vector<PolicyEntry> runSearch(const search::SimState& root, const data::Dex& dex,
                                           int timeBudgetMs) {

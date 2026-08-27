@@ -203,7 +203,8 @@ double SmartAgent::contextPWin(const battle::Request& req, const battle::BattleS
 }
 
 int SmartAgent::pickEndgameRow(const std::vector<std::pair<search::Action, double>>& rows,
-                               const search::SimState& sim, const data::Dex& dex, bool onlyMoves) {
+                               const search::SimState& sim, const data::Dex& dex, bool onlyMoves,
+                               const search::RootContext& ctx) {
     // The opponent's reply is not what separates tied rows — what OUR action
     // leaves behind is — so the tie eval runs our row against their no-action
     // filler (the same one the maximin uses for a side with no usable action).
@@ -214,7 +215,7 @@ int SmartAgent::pickEndgameRow(const std::vector<std::pair<search::Action, doubl
         if (onlyMoves && rows[i].first.kind == search::Action::Switch) continue;
         if (best >= 0 && rows[i].second < rows[best].second) continue;
         const double tie =
-            search::evaluate(search::simulateTurn(sim, rows[i].first, noop, dex), dex);
+            search::evaluate(search::simulateTurn(sim, rows[i].first, noop, dex), dex, ctx);
         if (best < 0 || rows[i].second > rows[best].second || tie > bestTie) {
             best = static_cast<int>(i);
             bestTie = tie;
@@ -224,18 +225,21 @@ int SmartAgent::pickEndgameRow(const std::vector<std::pair<search::Action, doubl
 }
 
 search::SimState SmartAgent::buildRootSim(const battle::Request& req,
-                                          const battle::BattleState& state) const {
+                                          const battle::BattleState& state,
+                                          search::RootContext* ctx) const {
     std::vector<std::string> ids;
     for (const auto& option : req.moves) {
         if (!option.disabled && option.pp > 0) ids.push_back(option.id);
     }
-    return buildRootSim(req, state, ids);
+    return buildRootSim(req, state, ids, ctx);
 }
 
 search::SimState SmartAgent::buildRootSim(const battle::Request& req,
                                           const battle::BattleState& state,
-                                          const std::vector<std::string>& activeMoves) const {
+                                          const std::vector<std::string>& activeMoves,
+                                          search::RootContext* ctx) const {
     const battle::ObservedPokemon* opp = state.opponentActive();
+    std::vector<search::ThreatFlags> themFlags;
     const bool teraAvailable = !req.teraType.empty();
     search::SimState sim;
     sim.turn = state.turn();
@@ -344,25 +348,22 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         }
         // From the possible-move UNION: survives world sampling replacing m.moves
         // with a concrete 4-move set (evaluate() fears Def stages either way).
-        m.bodyPressThreat = contains(p.possibleMoves, "bodypress");
+        search::ThreatFlags tf;
+        tf.bodyPress = contains(p.possibleMoves, "bodypress");
         // Drain-as-recovery: their ACTIVE's live boosts make union drain
         // moves Roost-pace recovery (the evaluator re-checks concrete sets
         // per sim state; this flag covers worlds that sample the drain out).
         const battle::Boosts liveBoosts = mon.active ? state.opponentBoosts() : battle::Boosts{};
         const int liveOffStages = std::max(0, liveBoosts.atk) + std::max(0, liveBoosts.spa);
         for (const auto& mid : p.possibleMoves) {
-            if (search::isPhazeMove(mid)) m.phazeThreat = true;  // boost stacking stays vetoed
-            if (mid == "painsplit") m.painSplitThreat = true;    // race term's 25-pt proxy
+            if (search::isPhazeMove(mid)) tf.phaze = true;  // boost stacking stays vetoed
+            if (mid == "painsplit") tf.painSplit = true;    // race term's 25-pt proxy
             // No-progress term sees union recovery — allowlist (sustained:
             // Wish counts), not md->heals (drain moves are damage, not
             // recovery) — plus drain moves once the user is >=2 stages up.
-            if (search::isSustainedRecoveryId(mid) && mid != "painsplit") {
-                m.healThreat = true;
-            }
-            if (search::isDrainSustainedRecovery(dex_.move(mid), liveOffStages)) {
-                m.healThreat = true;
-            }
-            if (search::isSetupMoveId(mid)) m.setupThreat = true;  // Rest stays vetoed everywhere
+            if (search::isSustainedRecoveryId(mid) && mid != "painsplit") tf.heal = true;
+            if (search::isDrainSustainedRecovery(dex_.move(mid), liveOffStages)) tf.heal = true;
+            if (search::isSetupMoveId(mid)) tf.setup = true;  // Rest stays vetoed everywhere
         }
         m.substitute = mon.substitute;
         m.leechSeed = mon.leechSeed;
@@ -379,6 +380,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         if (!mon.teraType.empty()) sim.them.teraUsed = true;
         if (&mon == opp) oppIdx = i;
         sim.them.mons.push_back(std::move(m));
+        themFlags.push_back(tf);
     }
     sim.them.active = oppIdx;
     // max(0, ...) like contextPWinLogistic: a 7th observed entry (forme/
@@ -468,6 +470,10 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         }
     }
 
+    if (ctx) {
+        ctx->themFlags = std::move(themFlags);
+        ctx->usSwitchVeto.assign(sim.us.mons.size(), false);
+    }
     return sim;
 }
 
@@ -1156,7 +1162,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     std::vector<std::string> activeMoveIds;
     activeMoveIds.reserve(evals.size());
     for (const auto& e : evals) activeMoveIds.push_back(e.option->id);
-    search::SimState sim = buildRootSim(req, state, activeMoveIds);
+    search::RootContext ctx;  // union threat flags + the switch vetoes below
+    search::SimState sim = buildRootSim(req, state, activeMoveIds, &ctx);
     const size_t activeIdx = sim.us.active;
 
     // Root switch veto: never generate a switch into a bench mon the opponent's
@@ -1198,7 +1205,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         const auto sackIt = sacksAgainst_.find(util::toId(opp->species));
         const bool sackCapped = sackIt != sacksAgainst_.end() && sackIt->second >= 2;
         if (anySafe) {
-            for (const auto& d : doomed) sim.us.mons[d.index].rootSwitchVeto = true;
+            for (const auto& d : doomed) ctx.usSwitchVeto[d.index] = true;
         } else if (!doomed.empty() && !sackCapped && sweepCostsPWin(*opp, req, state, 0.0) &&
                    !unbreakableWall(*opp, req, state)) {
             // (The unbreakable-wall case — no living mon out-chips the
@@ -1306,7 +1313,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
             for (const auto& d : doomed) {
                 if (!pick || pick->isActive || d.index != pick->index) {
-                    sim.us.mons[d.index].rootSwitchVeto = true;
+                    ctx.usSwitchVeto[d.index] = true;
                 }
             }
             // Do not bump sacksAgainst_ here: this path only sets veto flags;
@@ -1317,7 +1324,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             double bestMargin = -1e9;
             for (const auto& d : doomed) bestMargin = std::max(bestMargin, d.margin);
             for (const auto& d : doomed) {
-                if (d.margin < bestMargin - 5.0) sim.us.mons[d.index].rootSwitchVeto = true;
+                if (d.margin < bestMargin - 5.0) ctx.usSwitchVeto[d.index] = true;
             }
         }
     }
@@ -1329,7 +1336,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // (a 9-HP Moltres Roosted to 236 while every switch stayed vetoed).
     if (oppHp < 15 && !theyCanKOUs && !oppOutHealedUs) {
         for (size_t i = 0; i < sim.us.mons.size(); ++i) {
-            if (i != activeIdx) sim.us.mons[i].rootSwitchVeto = true;
+            if (i != activeIdx) ctx.usSwitchVeto[i] = true;
         }
     }
 
@@ -1340,14 +1347,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // would re-open the exact donation the wall contract just closed (the
     // stuck-move loop vs a wall is a stall, not a churn to escape by sacking).
     if (noProgress && !unbreakableWall(*opp, req, state)) {
-        for (auto& m : sim.us.mons) m.rootSwitchVeto = false;
+        std::fill(ctx.usSwitchVeto.begin(), ctx.usSwitchVeto.end(), false);
     }
     // Trapped: switch rows are illegal, so they must not exist in the tree —
     // the emission block used to catch the switch only after the whole
     // budget had been spent evaluating an escape we cannot make.
     if (req.trapped) {
         for (size_t i = 0; i < sim.us.mons.size(); ++i) {
-            if (i != activeIdx) sim.us.mons[i].rootSwitchVeto = true;
+            if (i != activeIdx) ctx.usSwitchVeto[i] = true;
         }
     }
 
@@ -1382,10 +1389,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // World w keeps its meaning across both (w == 0: their pending tera,
     // w == 1: the Zoroark world).
     std::vector<search::SimState> sampledWorlds;
+    std::vector<search::RootContext> worldCtx;  // parallel: each world's flags
     const auto worldAt = [&](int w) -> const search::SimState& {
         while (static_cast<int>(sampledWorlds.size()) <= w) {
+            worldCtx.push_back(ctx);
             sampledWorlds.push_back(
-                sampleWorld(sim, state, static_cast<int>(sampledWorlds.size())));
+                sampleWorld(sim, state, static_cast<int>(sampledWorlds.size()), &worldCtx.back()));
         }
         return sampledWorlds[w];
     };
@@ -1424,10 +1433,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             for (int w = 0; w < worlds; ++w) {
                 const search::SimState& world = worldAt(w);
                 const search::EndgameResult res =
-                    search::endgameSolve1v1(world, dex_, /*maxDepth=*/24, egBudgetMs);
+                    search::endgameSolve1v1(world, dex_, /*maxDepth=*/24, egBudgetMs, worldCtx[w]);
                 if (!res.solved) continue;
                 ++solvedWorlds;
-                rootEvalSum += search::evaluate(world, dex_);
+                rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
                 for (const auto& e : res.entries) {
                     const std::string key =
                         e.action.kind == search::Action::Switch
@@ -1443,16 +1452,16 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 std::vector<std::pair<search::Action, double>> rows;
                 rows.reserve(agg.size());
                 for (const auto& [k, v] : agg) rows.push_back({v.action, v.sum});
-                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false);
-                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true);
+                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false, ctx);
+                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true, ctx);
                 if (pick >= 0) {
                     best.action = rows[pick].first;
-                    best.value = rootEval + (rows[pick].second / solvedWorlds - 0.5) * 400.0;
+                    best.value = search::probToEval(rootEval, rows[pick].second / solvedWorlds);
                     if (movePick >= 0) {
                         best.hasBestMove = true;
                         best.bestMove = rows[movePick].first;
                         best.bestMoveValue =
-                            rootEval + (rows[movePick].second / solvedWorlds - 0.5) * 400.0;
+                            search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
                     }
                     endgameDecided = true;
                 }
@@ -1476,10 +1485,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             for (int w = 0; w < worlds; ++w) {
                 const search::SimState& world = worldAt(w);
                 const search::EndgameResult res =
-                    search::endgameSolve(world, dex_, /*maxDepth=*/14, egBudgetMs);
+                    search::endgameSolve(world, dex_, /*maxDepth=*/14, egBudgetMs, worldCtx[w]);
                 if (!res.solved) continue;
                 ++solvedWorlds;
-                rootEvalSum += search::evaluate(world, dex_);
+                rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
                 for (const auto& e : res.entries) {
                     const std::string key =
                         e.action.kind == search::Action::Switch
@@ -1495,8 +1504,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 std::vector<std::pair<search::Action, double>> rows;
                 rows.reserve(agg.size());
                 for (const auto& [k, v] : agg) rows.push_back({v.action, v.sum});
-                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false);
-                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true);
+                const int pick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/false, ctx);
+                const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true, ctx);
                 // A solve may PREEMPT the MCTS only when it found a winning or
                 // holding line. An exact-looking LOSS is far more often an
                 // EV-smearing artifact than a real forced loss (the chance-free
@@ -1508,12 +1517,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     // pts ~ certain), so the pwin/tera/anti-churn plumbing below
                     // reads endgame values like any search value.
                     best.action = rows[pick].first;
-                    best.value = rootEval + (rows[pick].second / solvedWorlds - 0.5) * 400.0;
+                    best.value = search::probToEval(rootEval, rows[pick].second / solvedWorlds);
                     if (movePick >= 0) {
                         best.hasBestMove = true;
                         best.bestMove = rows[movePick].first;
                         best.bestMoveValue =
-                            rootEval + (rows[movePick].second / solvedWorlds - 0.5) * 400.0;
+                            search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
                     }
                     endgameDecided = true;
                 }
@@ -1525,8 +1534,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // Decision already made above; the emission path below applies the
         // usual anti-churn/tera discipline and labels it "endgame solve".
     } else if (!useMcts_) {
-        rootEval = search::evaluate(sim, dex_);
-        best = search::bestAction(sim, dex_, searchDepth_, &rng_);
+        rootEval = search::evaluate(sim, dex_, ctx);
+        best = search::bestAction(sim, dex_, searchDepth_, &rng_, ctx);
     } else {
         // K sampled opponent worlds -> aggregate root POLICIES (never values).
         struct Agg {
@@ -1550,12 +1559,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // through a rootEval from a DIFFERENT evaluator mis-centers every
             // downstream eval-unit consumer (pwin, tera gates, anti-churn) by
             // the two evaluators' disagreement — the fix10 scale-mixing.
-            rootEvalSum += search::evaluate(world, dex_);
+            rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
             mcts::SearchOptions opts;
             opts.timeBudgetMs = searchIterations_ > 0 ? 0 : budget;
             opts.maxIterations = searchIterations_;
             opts.seed = worldSeeds[w];
-            for (const auto& e : mcts::runSearch(world, dex_, opts)) {
+            for (const auto& e : mcts::runSearch(world, dex_, opts, nullptr, worldCtx[w])) {
                 const std::string key = e.action.kind == search::Action::Switch
                                             ? "s" + std::to_string(e.action.switchTo)
                                             : "m" + e.action.moveId + (e.action.tera ? "T" : "");
@@ -1572,7 +1581,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         std::vector<const Agg*> band;
         std::vector<double> ws;
         for (const auto& [k, v] : agg) {
-            if (v.weight >= 0.75 * bestW) {
+            if (v.weight >= search::EvalScale::kVisitBand * bestW) {
                 band.push_back(&v);
                 ws.push_back(v.weight);
             }
@@ -1583,14 +1592,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // out of bounds. Degrade to the deterministic maximin instead, which
         // always yields an action, rather than crashing mid-battle.
         if (band.empty()) {
-            rootEval = search::evaluate(sim, dex_);
-            best = search::bestAction(sim, dex_, searchDepth_, &rng_);
+            rootEval = search::evaluate(sim, dex_, ctx);
+            best = search::bestAction(sim, dex_, searchDepth_, &rng_, ctx);
         } else {
             // Fragile position (sweep census on their active > 80): an
             // off-best sample is a donated turn to a sweeper — collapse the
             // band to the top-weight row, no randomization.
             const Agg* pick = nullptr;
-            if (search::activeSweepCensus(sim, dex_) > 80.0) {
+            if (search::activeSweepCensus(sim, dex_, ctx) > search::EvalScale::kFragileCensus) {
                 for (const Agg* a : band) {
                     if (!pick || a->weight > pick->weight) pick = a;
                 }
@@ -1616,7 +1625,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 if (mixTotal > 0) {
                     for (const auto& [k, v] : agg) {
                         const double p = v.mixSum / mixTotal;
-                        if (p >= 0.10) {
+                        if (p >= search::EvalScale::kMixFloor) {
                             mixRows.push_back(&v);
                             mixWs.push_back(p);
                         }
@@ -1641,7 +1650,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
             // Map [0,1] win-prob back onto the eval scale (200 pts ~ certain).
             const double avg = pick->weight > 0 ? pick->scoreSum / pick->weight : 0.5;
-            best.value = rootEval + (avg - 0.5) * 400.0;
+            best.value = search::probToEval(rootEval, avg);
             // Best non-switch entry for the anti-churn tiebreak below.
             const Agg* bestMovePick = nullptr;
             for (const auto& [k, v] : agg) {
@@ -1653,7 +1662,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 best.bestMove = bestMovePick->action;
                 const double mAvg =
                     bestMovePick->weight > 0 ? bestMovePick->scoreSum / bestMovePick->weight : 0.5;
-                best.bestMoveValue = rootEval + (mAvg - 0.5) * 400.0;
+                best.bestMoveValue = search::probToEval(rootEval, mAvg);
             }
         }
     }

@@ -55,7 +55,7 @@ struct EndgameResult {
 // either cap the result comes back `solved == false` and the caller falls
 // through to MCTS exactly as it does for a non-qualifying position.
 EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth = 14,
-                           int budgetMs = 0);
+                           int budgetMs = 0, const RootContext& ctx = kNoRoot);
 
 // The transposition key itself (exposed for tests): positions the solver must
 // NOT confuse have to hash apart, and the ones it may share have to collapse.
@@ -79,7 +79,7 @@ uint64_t endgamePositionKey(const SimState& s, int depthLeft, bool chanceFree);
 // sheet too: the maximin row is the best available gamble, unlike the
 // chance-free solver whose sub-0.5 sheets are usually EV artifacts.
 EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDepth = 24,
-                              int budgetMs = 0);
+                              int budgetMs = 0, const RootContext& ctx = kNoRoot);
 
 // The chance-free verdict for one turn (exposed for tests): true only when
 // nothing in `ours` vs `theirs` rolls dice — no act-chance status, no sub-100%

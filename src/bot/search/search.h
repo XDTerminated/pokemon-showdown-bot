@@ -123,21 +123,6 @@ struct SimMon {
                            // 6.25% x (counter+1); reset on switch-out
     bool encored = false;  // locked into lastMove (Encore legality)
     std::string lastMove;  // last move id used (Encore targeting)
-    // Body Press in the role-narrowed possible-move UNION, not just the
-    // (sampled) concrete set: Def boosts stay scary in every MCTS world.
-    bool bodyPressThreat = false;
-    // A setup move in the possible-move UNION (same rationale): Rest's sleep
-    // window stays vetoed even in sampled worlds that lack the setup move.
-    bool setupThreat = false;
-    // A recovery move in the possible-move UNION: the no-progress evaluator
-    // term prices this mon's healing even in worlds that sampled it out.
-    bool healThreat = false;
-    // Pain Split in the possible-move UNION (no flags.heal, so healThreat
-    // misses it): the race term prices it at a 25%/turn recovery proxy.
-    bool painSplitThreat = false;
-    // A phaze move (Roar class) in the possible-move UNION: boost stacking
-    // stays vetoed even in sampled worlds that lack the phaze itself.
-    bool phazeThreat = false;
     // Once-per-stay moves already used during the current stay (No Retreat /
     // Belly Drum / Fillet Away / Clangorous Soul fail on a repeat); cleared
     // when the mon switches out.
@@ -151,9 +136,6 @@ struct SimMon {
     // user leaves the field, and bench typing is live inside a search.
     // Empty whenever no retype is in force.
     std::vector<std::string> baseTypes;
-    // Root-only hard veto set by the agent: this bench mon dies on arrival to
-    // the opponent's possible-move union, so never generate the switch.
-    bool rootSwitchVeto = false;
     // Root-only: c.item is the root builder's damage-pessimism GUESS (Band /
     // Specs / Life Orb), not an observation. sampleWorld re-draws it from the
     // sampled role, so the guess never fixes every world's item (S1).
@@ -276,6 +258,67 @@ struct SimState {
     OpponentProfile themProfile;
 };
 
+// What the agent knows at the root about THEIR mons beyond the concrete set
+// a world sampled: the role-narrowed possible-move UNION. Body Press keeps
+// Def boosts scary, a setup move keeps Rest's sleep window vetoed, recovery
+// / Pain Split feed the no-progress and race terms, a phaze keeps boost
+// stacking vetoed — in every world, including the ones that sampled the
+// move out. Every consumer ORs these with a scan of the mon's concrete moves.
+struct ThreatFlags {
+    bool bodyPress = false;
+    bool setup = false;
+    bool heal = false;
+    bool painSplit = false;
+    bool phaze = false;
+};
+
+// Root-only facts the agent hands the search alongside a SimState (they used
+// to be smuggled inside SimMon, so a hand-built test state ran a different
+// evaluator than production). Indexed like the side's `mons`; a missing
+// index means "nothing known" / "switch allowed". Never mutated by the
+// search: one RootContext per sampled world, shared by every node under it.
+struct RootContext {
+    std::vector<ThreatFlags> themFlags;  // per THEIR mon
+    std::vector<bool> usSwitchVeto;      // per OUR mon: dies on arrival — never
+                                         // generate the switch row (any depth)
+    const ThreatFlags& them(size_t i) const {
+        static const ThreatFlags none;
+        return i < themFlags.size() ? themFlags[i] : none;
+    }
+    bool switchVetoed(size_t i) const { return i < usSwitchVeto.size() && usSwitchVeto[i]; }
+};
+inline const RootContext kNoRoot{};
+inline const ThreatFlags kNoFlags{};
+
+// The scale-coupled constants: every number that only makes sense relative
+// to the eval scale (~200 points = a near-certain win) lives here, so a
+// re-scaling of the evaluator moves them together.
+struct EvalScale {
+    // The one squash every [0,1]-valued consumer shares (MCTS leaves, both
+    // endgame solvers' depth-capped leaves): sigmoid(kLeafSigmoid * delta).
+    static constexpr double kLeafSigmoid = 0.0125;
+    // Its inverse for the agent: a root probability p maps back to
+    // rootEval + (p - 0.5) * kProbToEval eval units (probToEval below).
+    static constexpr double kProbToEval = 400.0;
+    // Sweep census on their active above which the root randomization
+    // bands (maximin near-tie band, MCTS visit band / mix) collapse to the
+    // best row: variance in a fragile position donates a turn to a sweeper.
+    static constexpr double kFragileCensus = 80.0;
+    // MCTS root: rows within kVisitBand of the top visit count form the
+    // fallback band; regret-matching mix rows under kMixFloor are dropped.
+    static constexpr double kVisitBand = 0.75;
+    static constexpr double kMixFloor = 0.10;
+    // Tera pricing: the spent-resource fee (poke-engine USED_TERA; 75
+    // starved every tera line) and the first-to-tera discipline bonus.
+    static constexpr double kTeraUsed = 25;
+    static constexpr double kTeraFirst = 15;
+    // Stake of one unrevealed opponent mon (alive + hp + item).
+    static constexpr double kHidden = 140;
+};
+inline double probToEval(double rootEval, double p) {
+    return rootEval + (p - 0.5) * EvalScale::kProbToEval;
+}
+
 struct Action {
     enum Kind { Move, Switch } kind = Move;
     std::string moveId;   // Move
@@ -284,14 +327,17 @@ struct Action {
 };
 
 // Static position evaluation, our-side minus their-side, using the
-// poke-engine weights from the strategy research (docs/strategy.md).
-double evaluate(const SimState& s, const data::Dex& dex);
+// poke-engine weights from the strategy research (docs/strategy.md). `ctx`
+// carries the root's union threat flags (production passes the sampled
+// world's; kNoRoot = nothing known beyond the concrete sets).
+double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx = kNoRoot);
 
 // Sweep census of THEIR active vs OUR side (the same fee evaluate() charges).
-// > ~80 marks a fragile position: the root randomization bands (maximin ±8,
-// MCTS 0.75*bestWeight) collapse to best-only there — variance in fragile
-// positions handed setup sweepers free turns.
-double activeSweepCensus(const SimState& s, const data::Dex& dex);
+// > EvalScale::kFragileCensus marks a fragile position: the root
+// randomization bands (maximin ±8, MCTS visit band / mix) collapse to
+// best-only there — variance in fragile positions handed setup sweepers
+// free turns.
+double activeSweepCensus(const SimState& s, const data::Dex& dex, const RootContext& ctx = kNoRoot);
 
 // Simultaneous-turn resolution: switches first, then moves by priority/speed.
 // Faints trigger a greedy replacement. With rng == nullptr, chance events are
@@ -355,11 +401,13 @@ struct SearchResult {
 // `rng` draws the root's anti-exploitation band pick; nullptr = a thread-local
 // generator seeded from random_device (unseeded live play).
 SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth,
-                        std::mt19937* rng = nullptr);
+                        std::mt19937* rng = nullptr, const RootContext& ctx = kNoRoot);
 
-// Shared with the MCTS engine (bot/mcts.cpp).
-std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex);
+// Shared with the MCTS engine and the endgame solvers. `switchVeto` (OUR
+// side only: &ctx.usSwitchVeto) drops the vetoed bench rows.
+std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex,
+                                    const std::vector<bool>* switchVeto = nullptr);
 void filterUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours,
-                        const data::Dex& dex);
+                        const data::Dex& dex, const RootContext& ctx = kNoRoot);
 
 }  // namespace bot::search
