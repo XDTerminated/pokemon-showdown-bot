@@ -27,7 +27,8 @@ SmartAgent::SmartAgent(const data::Dex& dex, const SmartAgentOptions& opts)
       searchTimeMs_(opts.searchTimeMs),
       sampleWorlds_(std::max(1, opts.sampleWorlds)),
       searchIterations_(std::max(0, opts.searchIterations)),
-      searchThreads_(std::max(0, opts.searchThreads)) {}
+      searchThreads_(std::max(0, opts.searchThreads)),
+      gates_(opts.gates) {}
 
 SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts, int searchTimeMs,
                        int sampleWorlds)
@@ -775,7 +776,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // already covers its HP — veto every zero-damage click outright, even if
     // they threaten a KO back (audit: Toxic Spikes into a 12.9% Drifblim that
     // then swept 6-0; "opp <= 20% + zero-damage move" stuck at 16.9%).
-    if (oppHp < 15) {
+    if (gates_.finishRule && oppHp < 15) {
         bool haveFinisher = false;
         for (const auto& e : evals) {
             if (e.damage.expected() * e.data->accuracyFraction() >= oppHp) {
@@ -949,7 +950,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     const bool oppBehindSub = opp->substitute;
 
     // (a) Guaranteed KO while safe -> take it (highest accuracy among them).
-    if (!mayNotAct && !dittoTarget && !oppBehindSub) {
+    if (gates_.gko && !mayNotAct && !dittoTarget && !oppBehindSub) {
         // Possible Triage gives their drain moves priority: they can heal back
         // above our KO range before we act, so only a KO with a wide margin
         // still counts as guaranteed (audit: healed through a "guaranteed" KO).
@@ -1138,7 +1139,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // "finisher" is a coin flip the search prices — and our priority must
     // beat their best LETHAL priority (their +2 Extreme Speed / Fake Out
     // resolves before our +1 Aqua Jet).
-    if (!mayNotAct && !outspeedMaybe && theyCanKOUs && !dittoTarget && !oppBehindSub) {
+    if (gates_.priorityFinisher && !mayNotAct && !outspeedMaybe && theyCanKOUs && !dittoTarget &&
+        !oppBehindSub) {
         for (const auto& e : evals) {
             // Sucker Punch is NEVER a guaranteed finisher: it fails outright
             // if the target picks a status move — which is exactly what a
@@ -1206,10 +1208,13 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // of opening another donation row.
         const auto sackIt = sacksAgainst_.find(util::toId(opp->species));
         const bool sackCapped = sackIt != sacksAgainst_.end() && sackIt->second >= 2;
-        if (anySafe) {
+        if (!gates_.rootSwitchVeto) {
+            // Gated off: every bench row stays open (doomedIdx still feeds
+            // the sack accounting of a search-chosen switch).
+        } else if (anySafe) {
             for (const auto& d : doomed) ctx.usSwitchVeto[d.index] = true;
-        } else if (!doomed.empty() && !sackCapped && sweepCostsPWin(*opp, req, state, 0.0) &&
-                   !unbreakableWall(*opp, req, state)) {
+        } else if (gates_.scoredSack && !doomed.empty() && !sackCapped &&
+                   sweepCostsPWin(*opp, req, state, 0.0) && !unbreakableWall(*opp, req, state)) {
             // (The unbreakable-wall case — no living mon out-chips the
             // threat's per-turn recovery — skips this scored-sack branch
             // entirely and takes the survival-margin else below: feeding the
@@ -1336,7 +1341,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // to finish off a sub-5%-HP mon). Suppressed when their active healed
     // back more than we damaged it last turn: "nearly dead" is a mirage then
     // (a 9-HP Moltres Roosted to 236 while every switch stayed vetoed).
-    if (oppHp < 15 && !theyCanKOUs && !oppOutHealedUs) {
+    if (gates_.finishDiscipline && oppHp < 15 && !theyCanKOUs && !oppOutHealedUs) {
         for (size_t i = 0; i < sim.us.mons.size(); ++i) {
             if (i != activeIdx) ctx.usSwitchVeto[i] = true;
         }
@@ -1712,7 +1717,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // >=90% of a live enemy win-condition's HP — unless staying is lethal
         // (losing the answer to a KO helps nobody).
         bool withdrawBlocked = false;
-        if (!stayingLethal && bestAttackFrom(*activeSlot, *opp, state, &req) >= 0.9 * oppHp &&
+        if (gates_.withdrawBlock && !stayingLethal &&
+            bestAttackFrom(*activeSlot, *opp, state, &req) >= 0.9 * oppHp &&
             sweepCostsPWin(*opp, req, state, rootEval)) {
             bool otherAnswer = false;
             for (const auto& slot : req.team) {
@@ -1722,7 +1728,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             if (!otherAnswer) withdrawBlocked = true;
         }
         if (!req.trapped && !withdrawBlocked &&
-            (turnsSinceSwitch_ > 1 || clearEdge || stayingLethal || noProgress)) {
+            (!gates_.antiChurn || turnsSinceSwitch_ > 1 || clearEdge || stayingLethal ||
+             noProgress)) {
             turnsSinceSwitch_ = 0;
             // A search-chosen switch into a mon that dies on arrival is a
             // sack: it counts against the per-enemy cap exactly like a
@@ -1775,9 +1782,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 // Sweep denial also FORCES the proposal onto a move row the
                 // search left un-tera'd: the audited games with a 4+-kill
                 // sweeper ended with tera unspent because no row proposed it.
-                bool tera = (best.action.tera || sweepDenial) && teraAvailable;
+                bool tera =
+                    (best.action.tera || (gates_.teraRewrite && sweepDenial)) && teraAvailable;
                 if (tera) lastTeraProposed_ = true;
-                if (tera) {
+                if (tera && !gates_.teraRewrite) {
+                    lastTeraClause_ = "search";  // gated off: the search's tera stands
+                } else if (tera) {
                     const bool gateBlocked = teraGateBlocks(contextPWin(req, state, best.value),
                                                             state.opponentTeam().size(), lastMon);
                     Combatant teraUs = us;

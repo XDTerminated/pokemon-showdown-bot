@@ -108,6 +108,16 @@ int main(int argc, char** argv) {
             bot::SmartAgent agent(dex, 2);
             CHECK(agent.choose(req, state) == "move 1");
             CHECK(agent.lastDecision() == "guaranteed KO");
+            // Gate flags (docs/gates.md): gate_gko off routes the same
+            // position through the search (the click still lands, the stage
+            // does not), all other gates untouched.
+            bot::SmartAgentOptions gated;
+            gated.gates.gko = false;
+            bot::SmartAgent noGko(dex, gated);
+            noGko.seed(3);
+            CHECK(noGko.choose(req, state) == "move 1");
+            CHECK(noGko.lastDecision() != "guaranteed KO");
+            CHECK(noGko.lastDecision().rfind("search", 0) == 0);
         }
         {  // EQ-immune Corviknight on their bench, EQ our only damaging move
            // (we'd be left helpless) -> fall through to search.

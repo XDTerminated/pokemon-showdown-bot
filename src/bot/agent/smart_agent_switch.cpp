@@ -150,7 +150,8 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
     // the battle and the survival-margin ranking below holds instead.
     const auto sackIt = opp ? sacksAgainst_.find(util::toId(opp->species)) : sacksAgainst_.end();
     const bool sackCapped = sackIt != sacksAgainst_.end() && sackIt->second >= 2;
-    if (!anySafe && opp && !sackCapped && sweepCostsPWin(*opp, req, state, 0.0)) {
+    if (gates_.scoredSack && !anySafe && opp && !sackCapped &&
+        sweepCostsPWin(*opp, req, state, 0.0)) {
         // Breakability gate: when no living mon's best chip per turn beats the
         // threat's per-turn recovery, every sack is pure donation into an
         // unbreakable wall — hold the line with the best survival-margin

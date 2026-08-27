@@ -12,6 +12,7 @@
 #include "battle/calc.h"
 #include "battle/opponent_model.h"
 #include "battle/request.h"
+#include "bot/agent/gates.h"
 #include "bot/search/search.h"
 #include "data/dex.h"
 
@@ -44,6 +45,8 @@ struct SmartAgentOptions {
     // results are aggregated in world order, so the root table is
     // bit-identical to a serial run under the same seed.
     int searchThreads = 0;
+    // [gate_*] the heuristic stages' on/off switches (gates.h).
+    Gates gates;
     // [seed] 0 = seed from random_device; otherwise the agent's generator
     // starts here. World sampling, the per-world search seeds and the root
     // band picks all draw from it, so a seeded agent is reproducible.
@@ -310,6 +313,7 @@ private:
     int sampleWorlds_;
     int searchIterations_;  // > 0: fixed iterations per world, no clocks
     int searchThreads_;     // 0 = hardware concurrency
+    Gates gates_;
     int turnsSinceSwitch_ = 99;
     std::string lastDecision_;
     double lastSearchValue_ = 0;

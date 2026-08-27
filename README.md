@@ -101,6 +101,7 @@ All keys (defaults from `src/util/config.h`):
 | `sample_worlds` | `8` | Opponent-set samples per decision (MCTS). |
 | `search_iterations` | `0` | `> 0`: every MCTS world runs exactly this many iterations and the endgame solvers get no wall clock — decisions become a pure function of position + seed (golden replays). `0` = `search_time_ms`. |
 | `search_threads` | `0` | Threads the K sampled worlds (MCTS + endgame solvers) run on per decision; `0` = logical CPUs. Each world keeps its per-world budget, so wall clock per decision drops ~K-fold; the root table is bit-identical to a serial run under the same seed. |
+| `gate_gko`, `gate_priority_finisher`, `gate_finish_rule`, `gate_finish_discipline`, `gate_root_switch_veto`, `gate_scored_sack`, `gate_anti_churn`, `gate_tera_rewrite`, `gate_withdraw_block` | `true` | On/off switches for the heuristic stages that pre-empt or rewrite the search; see `docs/gates.md` for what each does when off and the pre-registered experiments. |
 | `seed` | `0` | `0` = random. Otherwise every per-room agent derives its RNG from it (world sampling, per-world search seeds, root picks): reproducible runs. |
 | `data_dir` | `data` | Where the game-data JSONs live (see `scripts/update-data.ps1`). |
 | `challenge_user` | `""` | If set, (re-)challenge this user instead of laddering. |
