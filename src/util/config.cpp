@@ -47,6 +47,7 @@ Config Config::load(const std::string& path) {
     cfg.gates.antiChurn = j.value("gate_anti_churn", true);
     cfg.gates.teraRewrite = j.value("gate_tera_rewrite", true);
     cfg.gates.withdrawBlock = j.value("gate_withdraw_block", true);
+    cfg.gates.belief = j.value("gate_belief", false);
     cfg.data_dir = j.value("data_dir", "data");
     cfg.challenge_user = j.value("challenge_user", "");
     if (j.contains("accept_from")) {
@@ -100,6 +101,7 @@ static const char* const kKnownKeys[] = {
     "gate_anti_churn",
     "gate_tera_rewrite",
     "gate_withdraw_block",
+    "gate_belief",
     "data_dir",
     "challenge_user",
     "accept_from",

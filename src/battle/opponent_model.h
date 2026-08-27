@@ -89,6 +89,13 @@ struct SampledRevealed {
 };
 SampledRevealed sampleRevealedSet(const ObservedPokemon& mon, const data::Dex& dex,
                                   std::mt19937& rng, const TeamDetails* team = nullptr);
+// The moves half of sampleRevealedSet for a GIVEN role (the belief-driven
+// world sampler picks the role, item and ability itself and only needs the
+// generator's moveset for that role, seeded with the reveals and
+// PP-filtered like every other draw).
+std::vector<std::string> sampleRoleMoves(const ObservedPokemon& mon, const data::RandbatsRole& role,
+                                         const data::Dex& dex, std::mt19937& rng,
+                                         const TeamDetails* team = nullptr);
 // The moves half of sampleRevealedSet.
 std::vector<std::string> sampleMoveset(const ObservedPokemon& mon, const data::Dex& dex,
                                        std::mt19937& rng);
