@@ -174,6 +174,13 @@ struct SimMon {
     // Slow Start: turns left of the halved Atk/Spe (5 from entry, ticking at
     // end of turn like Speed Boost); c.slowStartDone once it reaches 0.
     int slowStartTurns = 0;
+    // --- Step 3 (S2/M8): the Substitute's own HP pool, % of max HP. A fresh
+    // sub has 25; every hit into it is CAPPED at what is left (the server
+    // clips sub damage — nothing overflows to real HP) and breaks it at 0.
+    // Only meaningful while `substitute` is true; a root-observed sub of
+    // unknown health imports 25 (subHp()). ---
+    int subHpLeft = 0;
+    int subHp() const { return !substitute ? 0 : subHpLeft > 0 ? subHpLeft : 25; }
     bool fainted() const { return c.hpPercent <= 0; }
 };
 

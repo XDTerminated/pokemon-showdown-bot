@@ -364,8 +364,9 @@ int main(int argc, char** argv) {
         CHECK(hasHeal(s));  // gain 40 > 6.25 tick: healing works again
     }
 
-    // --- Substitute absorbs up to 25% before real HP; status moves fail
-    // against it. ---
+    // --- Substitute takes the WHOLE hit (S2: the server clips sub damage,
+    // nothing overflows): the big hit breaks it and real HP is untouched;
+    // status moves fail against it. ---
     {
         SimState s;
         s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
@@ -377,8 +378,9 @@ int main(int argc, char** argv) {
         const SimState withSub = simulateTurn(s, eq, noop, dex);
         s.them.mons[0].substitute = false;
         const SimState noSub = simulateTurn(s, eq, noop, dex);
-        CHECK(!withSub.them.mons[0].substitute);  // the big hit broke the sub
-        CHECK(withSub.them.mons[0].c.hpPercent == noSub.them.mons[0].c.hpPercent + 25);
+        CHECK(!withSub.them.mons[0].substitute);         // the big hit broke the sub
+        CHECK(withSub.them.mons[0].c.hpPercent == 100);  // ...and nothing leaked through
+        CHECK(noSub.them.mons[0].c.hpPercent < 100);
 
         // Will-O-Wisp into a Sub is a wasted click (vetoed, and no-op if forced).
         SimState st;
@@ -1682,18 +1684,19 @@ int main(int argc, char** argv) {
         s.them.mons[0].substitute = true;
         CHECK(!endgameTurnChanceFree(s, eq, roost, dex));  // sub: the roll decides
         s.them.mons[0].substitute = false;
-        // ...and the far side of the same correction: a hit that goes through
-        // the sub AND the mon behind it on the low roll is a REAL guaranteed
-        // KO — the old blanket suppression denied every sub'd position that
-        // verdict. The 75%-accurate Magma Storm makes the guaranteed-KO
-        // exemption the only route to an exact turn: faster Garchomp removes
-        // Heatran (sub included) before its roll is ever asked for.
+        // S2: a hit into a sub never reaches the mon behind it, so the
+        // guaranteed-KO exemption cannot fire through a sub — a subbed Heatran
+        // survives the 4x Earthquake and its 75%-accurate Magma Storm IS
+        // asked for: the turn is not chance-free. (Pre-S2 the overflow model
+        // called this an exact KO.) Without the sub the exemption holds.
         SimState thru;
         thru.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
         SimMon subbed = makeMon(dex, "Heatran", 80, {"magmastorm"});
         subbed.substitute = true;
         thru.them.mons.push_back(subbed);
         const Action magma{Action::Move, "magmastorm", 0, false};
+        CHECK(!endgameTurnChanceFree(thru, eq, magma, dex));
+        thru.them.mons[0].substitute = false;
         CHECK(endgameTurnChanceFree(thru, eq, magma, dex));
 
         // POST-hazard: their switch resolves before our move, so the KO is
@@ -3017,6 +3020,66 @@ int main(int argc, char** argv) {
             }
         }
         CHECK(statused > 60 && statused < 140 && onlyPool);
+    }
+
+    // --- Step 3 / S2 / M8: the Substitute has its own HP pool. A 50%-ish
+    // hit into a sub at 30% real HP breaks the sub and leaves the 30% alone
+    // (the old model leaked the overflow); two small hits deplete the sub
+    // cumulatively (the old model never broke it); Knock Off / Rocky Helmet
+    // / secondaries do not reach the holder through it; sound bypasses. ---
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        SimState s;
+        SimMon tusk =
+            makeMon(dex, "Great Tusk", 80, {"knockoff", "headlongrush", "boomburst", "rapidspin"});
+        s.us.mons.push_back(tusk);
+        SimMon pex = makeMon(dex, "Toxapex", 80, {"splash"});
+        pex.c.hpPercent = 30;
+        pex.substitute = true;
+        pex.subHpLeft = 25;
+        pex.c.item = "rockyhelmet";
+        s.them.mons.push_back(pex);
+        // Headlong Rush (STAB, 2x into Poison): well over 25% -> sub breaks,
+        // real HP untouched, no helmet chip (contact was with the sub).
+        const SimState cc = simulateTurn(s, {Action::Move, "headlongrush", 0}, kNoopMove, dex);
+        CHECK(!cc.them.mons[0].substitute);
+        CHECK(cc.them.mons[0].c.hpPercent == 30);
+        CHECK(cc.us.mons[0].c.hpPercent == 100);
+        // Knock Off into the sub: item stays.
+        const SimState ko = simulateTurn(s, {Action::Move, "knockoff", 0}, kNoopMove, dex);
+        CHECK(ko.them.mons[0].c.item == "rockyhelmet" && !ko.them.mons[0].c.itemGone);
+        // Two Rapid Spins (~15% each into Toxapex) deplete the pool
+        // cumulatively: the second one breaks what the first left (the old
+        // model compared every hit against a fresh 25 and never broke it).
+        const SimState half = simulateTurn(s, {Action::Move, "rapidspin", 0}, kNoopMove, dex);
+        CHECK(half.them.mons[0].substitute && half.them.mons[0].subHpLeft < 25 &&
+              half.them.mons[0].subHpLeft > 0);
+        const SimState broke = simulateTurn(half, {Action::Move, "rapidspin", 0}, kNoopMove, dex);
+        CHECK(!broke.them.mons[0].substitute);
+        CHECK(broke.them.mons[0].c.hpPercent == 30);
+        // Sound (Boomburst) goes through the sub into real HP.
+        const SimState snd = simulateTurn(s, {Action::Move, "boomburst", 0}, kNoopMove, dex);
+        CHECK(snd.them.mons[0].substitute && snd.them.mons[0].c.hpPercent < 30);
+        // Clicking Substitute sets the 25 pool and costs 25.
+        SimState mk;
+        mk.us.mons.push_back(makeMon(dex, "Toxapex", 80, {"substitute"}));
+        mk.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState made = simulateTurn(mk, {Action::Move, "substitute", 0}, kNoopMove, dex);
+        CHECK(made.us.mons[0].substitute && made.us.mons[0].subHpLeft == 25 &&
+              made.us.mons[0].c.hpPercent == 75);
+        // Endgame gate: a click into a sub can never be a guaranteed KO of
+        // the mon behind it — a 4x Earthquake into a 10%-HP subbed Heatran
+        // is at most "breaks the sub".
+        SimState eg;
+        eg.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimMon heat = makeMon(dex, "Heatran", 80, {"splash"});
+        heat.c.hpPercent = 10;
+        heat.substitute = true;
+        heat.subHpLeft = 25;
+        eg.them.mons.push_back(heat);
+        const SimState hit = simulateTurn(eg, {Action::Move, "earthquake", 0}, kNoopMove, dex);
+        CHECK(!hit.them.mons[0].fainted() && !hit.them.mons[0].substitute &&
+              hit.them.mons[0].c.hpPercent == 10);
     }
 
     return finishSuite("search");

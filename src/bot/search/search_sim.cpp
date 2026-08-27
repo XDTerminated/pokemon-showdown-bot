@@ -236,10 +236,16 @@ void pivotOut(SimState& st, bool ours, bool passBoosts, bool passSub, const data
     if (to == side.active) return;  // nobody to pivot to
     const battle::Boosts boosts = side.mons[side.active].c.boosts;
     const bool sub = side.mons[side.active].substitute;
+    const int subHp = side.mons[side.active].subHp();
     applySwitch(st, ours, to, dex);
     SimMon& in = side.mons[side.active];
     if (passBoosts) in.c.boosts = boosts;
-    if (passSub) in.substitute = passBoosts ? sub : true;
+    if (passSub) {
+        // Baton Pass hands over the sub AS IT STANDS; Shed Tail makes a
+        // fresh 25% one (its user paid half its HP for it).
+        in.substitute = passBoosts ? sub : true;
+        in.subHpLeft = passBoosts ? (sub ? subHp : 0) : 25;
+    }
 }
 
 // --- the click ----------------------------------------------------------------
@@ -558,6 +564,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         const int screenTurns = attacker.c.item == "lightclay" ? 8 : 5;
         if (id == "substitute" && !attacker.substitute && attacker.c.hpPercent > 25) {
             attacker.substitute = true;
+            attacker.subHpLeft = 25;  // its body: 25% of max HP (S2)
             attacker.c.hpPercent -= 25;
         } else if (id == "leechseed" && !defender.substitute && inflictionLands &&
                    !hasType(effectiveTypes(defender.c), "Grass")) {
@@ -582,6 +589,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             // (activeTurns 0) gets the plain 3.
             defender.tauntTurns = o.movesFirst || o.defenderSwitchedIn ? 3 : 4;
         } else if ((id == "trick" || id == "switcheroo") && inflictionLands &&
+                   !defender.substitute &&  // Trick fails into a Substitute (M8)
                    !battle::calc::itemUnremovable(defender.c) &&
                    !battle::calc::itemUnremovable(attacker.c)) {
             std::swap(attacker.c.item, defender.c.item);
@@ -612,6 +620,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
                 side->cond.spikes = side->cond.toxicSpikes = 0;
                 side->cond.stickyWeb = false;
                 side->mons[side->active].substitute = false;
+                side->mons[side->active].subHpLeft = 0;
             }
         } else if (id == "courtchange") {
             std::swap(atkSide.cond, defSide.cond);
@@ -750,17 +759,28 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
                 0, attacker.c.hpPercent - static_cast<int>(std::lround(50 * crashP * actChance)));
         }
     }
-    // Substitute eats the hit before real HP (its body is 25% of max HP);
-    // sound moves and Infiltrator go straight through.
+    // Substitute takes the WHOLE hit (S2/M8): damage into it is capped at
+    // the sub's remaining HP, nothing overflows to real HP, and it breaks at
+    // 0. Sound / bypasssub moves and Infiltrator go straight through.
     const bool hadSub = defender.substitute;
-    const bool bypassesSub = move->isSound || attacker.c.ability == "infiltrator";
-    if (hadSub && !bypassesSub && dealt > 0) {
-        const double absorbed = std::min(dealt, 25.0);
-        if (dealt >= 25.0) defender.substitute = false;
-        dealt -= absorbed;
-        // A hit the Substitute took still pops an Air Balloon (server:
-        // onAfterSubDamage).
-        if (defender.c.item == "airballoon") consumeItem(defender);
+    const bool bypassesSub =
+        move->isSound || move->bypassSub || attacker.c.ability == "infiltrator";
+    // `subHit`: this click resolved into the sub — real HP, items, contact
+    // punishment, secondaries and Knock Off all stay untouched below.
+    const bool subHit = hadSub && !bypassesSub;
+    if (subHit) {
+        if (dealt > 0) {
+            const int subDmg = std::min(defender.subHp(), static_cast<int>(dealt + 1e-9));
+            defender.subHpLeft = defender.subHp() - subDmg;
+            if (defender.subHpLeft <= 0) {
+                defender.substitute = false;
+                defender.subHpLeft = 0;
+            }
+            // A hit the Substitute took still pops an Air Balloon (server:
+            // onAfterSubDamage).
+            if (defender.c.item == "airballoon") consumeItem(defender);
+        }
+        dealt = 0;
     }
     // Damage is floored to whole percent: the bounds the solvers reason with
     // (minPercent >= hp is a guaranteed KO) then agree with what the sim
@@ -789,7 +809,8 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     }
     // Items that react to being hit: a Focus Sash that just held at 1 HP is
     // gone, an Air Balloon pops, a Weakness Policy fires on a super-effective
-    // hit, a Sitrus Berry restores 25% below half.
+    // hit, a Sitrus Berry restores 25% below half. None of it through a sub
+    // (dmg is 0 when the sub took the hit).
     if (dmg > 0 && connected) {
         // Focus Sash: a hit that would have KO'd from full leaves 1 HP and
         // consumes the sash. The calc already caps the roll; here the EV
@@ -852,8 +873,10 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             std::max(0, attacker.c.hpPercent - static_cast<int>(10 * actChance * evConnect));
     }
     // Contact punishment (Rocky Helmet 1/6, Rough Skin / Iron Barbs 1/8);
-    // a sampled miss makes no contact, Magic Guard takes none.
-    if (move->makesContact && !attacker.fainted() && !magicGuard && (rng ? hit : evConnect > 0)) {
+    // a sampled miss makes no contact, Magic Guard takes none, and a hit the
+    // Substitute took made contact with the sub, not the holder (M8).
+    if (move->makesContact && !attacker.fainted() && !magicGuard && !subHit &&
+        (rng ? hit : evConnect > 0)) {
         if (defender.c.item == "rockyhelmet") {
             attacker.c.hpPercent =
                 std::max(0, attacker.c.hpPercent - static_cast<int>(16 * actChance * evConnect));
@@ -1139,6 +1162,7 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
 // retype and stat stages all end with the stay.
 void leaveField(SimMon& out) {
     out.substitute = out.leechSeed = out.confused = out.encored = false;
+    out.subHpLeft = 0;
     out.encoreTurns = out.tauntTurns = out.confusedTurns = out.yawnTurns = 0;
     out.saltCure = out.flinched = out.mustRecharge = false;
     out.toxCounter = 0;  // the toxic ramp restarts after a switch
