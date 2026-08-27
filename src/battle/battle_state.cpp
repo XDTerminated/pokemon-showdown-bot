@@ -327,6 +327,9 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // reads it.
         if (msg.type == "-ability" && args.size() > 1) {
             ourActiveAbility_ = util::toId(args[1]);
+            if (ourActiveAbility_ == "intrepidsword" || ourActiveAbility_ == "dauntlessshield") {
+                ourSwordShieldFired_.push_back(nicknameOf(args[0]));
+            }
         }
         // |-item|p1a: Us|Leftovers|[from] move: Trick — the item that just
         // landed on OUR slot is the one THEIR active was generated with.
@@ -458,6 +461,9 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             const std::string* from = protocol::fromTag(args, 2);
             mon->ability =
                 from && from->find("Trace") != std::string::npos ? "trace" : util::toId(args[1]);
+            if (mon->ability == "intrepidsword" || mon->ability == "dauntlessshield") {
+                mon->swordShieldFired = true;  // once per battle
+            }
         }
     } else if (msg.type == "-item") {
         // |-item|p2a: Foe|Choice Scarf ([from] ability: Frisk|[of] p1a: Us)
@@ -851,6 +857,12 @@ ObservedPokemon* BattleState::upsertOpponent(const std::string& identArg,
     opponents_.push_back(std::move(mon));
     byNickname_[nickname] = opponents_.size() - 1;
     return &opponents_.back();
+}
+
+bool BattleState::ourSwordShieldFired(const std::string& ident) const {
+    const std::string nick = nicknameOf(ident);
+    return std::find(ourSwordShieldFired_.begin(), ourSwordShieldFired_.end(), nick) !=
+           ourSwordShieldFired_.end();
 }
 
 ObservedPokemon* BattleState::findOpponent(const std::string& identArg) {

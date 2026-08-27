@@ -157,6 +157,9 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
                 if ((mId == "fakeout" || mId == "firstimpression") && active.turnsOnField > 0) {
                     continue;
                 }
+                // Gigaton Hammer / Blood Moon can't be selected two turns in
+                // a row (flags.cantusetwice: the move used last is disabled).
+                if (m && m->cantUseTwice && active.lastMove == mId) continue;
                 pushMove(mId);
             }
             if (actions.size() == before) {

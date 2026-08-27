@@ -45,6 +45,10 @@ struct Combatant {
     // Mimikyu only: Disguise already broken. While intact, the first hit only
     // busts the disguise (1/8 max HP); the sim flips this after the first hit.
     bool disguiseBusted = false;
+    // Slow Start's 5 turns are over: the ability no longer halves Atk / Spe.
+    // The sim ticks it (SimMon::slowStartTurns); the root seeds it from the
+    // turns already served.
+    bool slowStartDone = false;
 };
 
 struct DamageContext {

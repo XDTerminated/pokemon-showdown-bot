@@ -666,7 +666,9 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
         if (!physical && srcAbility == "flareboost" && atkSource.status == "brn") {
             atkMod = chainMod(atkMod, 6144);
         }
-        if (physical && srcAbility == "slowstart") atkMod = chainMod(atkMod, 2048);
+        if (physical && srcAbility == "slowstart" && !atkSource.slowStartDone) {
+            atkMod = chainMod(atkMod, 2048);
+        }
         if (srcAbility == "waterbubble" && moveType == "Water") atkMod = chainMod(atkMod, 8192);
         if (srcAbility == "transistor" && moveType == "Electric") {
             atkMod = chainMod(atkMod, 5325);
@@ -1048,6 +1050,7 @@ double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& we
     } else if (mon.ability == "quickfeet" && !mon.status.empty()) {
         mods *= 1.5;
     }
+    if (mon.ability == "slowstart" && !mon.slowStartDone) mods *= 0.5;
     if (mods != 1.0) spe = pokeRound(spe * mods);
     if (mon.status == "par" && mon.ability != "quickfeet") {
         spe = tr(spe / 2.0);  // paralysis applies last

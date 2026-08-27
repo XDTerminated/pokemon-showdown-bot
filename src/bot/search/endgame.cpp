@@ -77,6 +77,8 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num((m.substitute << 4) | (m.leechSeed << 3) | (m.confused << 2) | (m.encored << 1) |
               m.proteanUsed);
         k.num((m.mustRecharge << 3) | (m.saltCure << 2) | (m.flinched << 1) | m.c.boosterActivated);
+        k.num((m.swordShieldFired << 2) | (m.truantNext << 1) | m.c.slowStartDone);
+        k.num(m.slowStartTurns);
         k.num(m.sleepTurns);
         k.num(m.protectCount);
         k.num(m.turnsOnField);

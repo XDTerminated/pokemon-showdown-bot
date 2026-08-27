@@ -2440,5 +2440,462 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ===== Step 1 simulator group (docs/master-plan-2026-08-26.md) =====
+    const Action kSplash{Action::Move, "splash", 0};
+
+    // --- S3/M6: recoil and drain read the damage actually DEALT (clipped to
+    // the target's remaining HP), not the raw roll. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Staraptor", 80, {"bravebird"}));
+        SimMon target = makeMon(dex, "Heatran", 80, {"splash"});
+        target.c.hpPercent = 5;
+        s.them.mons.push_back(target);
+        const SimState after = simulateTurn(s, {Action::Move, "bravebird", 0}, kSplash, dex);
+        CHECK(after.them.mons[0].fainted());
+        CHECK(after.us.mons[0].c.hpPercent >= 95);  // 1/3 of 5%, not of the 60%+ roll
+    }
+    {
+        SimState s;
+        SimMon user = makeMon(dex, "Conkeldurr", 80, {"drainpunch"});
+        user.c.hpPercent = 50;
+        s.us.mons.push_back(user);
+        SimMon target = makeMon(dex, "Heatran", 80, {"splash"});
+        target.c.hpPercent = 5;
+        s.them.mons.push_back(target);
+        const SimState after = simulateTurn(s, {Action::Move, "drainpunch", 0}, kSplash, dex);
+        CHECK(after.them.mons[0].fainted());
+        CHECK(after.us.mons[0].c.hpPercent <= 56);  // half of 5%, not of the roll
+    }
+
+    // --- S4: a residual KO is a faint; Leftovers does not revive it. ---
+    {
+        SimState s;
+        s.weather = "Sandstorm";
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"splash"}));
+        SimMon wall = makeMon(dex, "Blissey", 80, {"splash"});
+        wall.c.hpPercent = 6;
+        wall.c.item = "leftovers";
+        s.them.mons.push_back(wall);
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"splash"}));
+        const SimState after = simulateTurn(s, kSplash, kSplash, dex);
+        CHECK(after.them.mons[0].fainted());
+        CHECK(after.them.active == 1);
+    }
+    // Wish resolves AFTER weather damage (server residual order 4 vs 1): a
+    // 5% mon in sand with a Wish pending dies before the Wish lands.
+    {
+        SimState s;
+        s.weather = "Sandstorm";
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"splash"}));
+        SimMon wall = makeMon(dex, "Blissey", 80, {"splash"});
+        wall.c.hpPercent = 5;
+        s.them.mons.push_back(wall);
+        s.them.wishPending = 1;
+        const SimState after = simulateTurn(s, kSplash, kSplash, dex);
+        CHECK(after.them.mons[0].fainted());
+    }
+
+    // --- S11/M7: self stat changes ride the hit. Draco Meteor into a fresh
+    // Protect, Close Combat into a Ghost: no drop. Sheer Force deletes the
+    // folded Power-Up Punch boost. Throat Spray needs the hit too. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Hydreigon", 80, {"dracometeor"}));
+        s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"protect"}));
+        const SimState after =
+            simulateTurn(s, {Action::Move, "dracometeor", 0}, {Action::Move, "protect", 0}, dex);
+        CHECK(after.them.mons[0].c.hpPercent == 100);
+        CHECK(after.us.mons[0].c.boosts.spa == 0);
+    }
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Conkeldurr", 80, {"closecombat"}));
+        s.them.mons.push_back(makeMon(dex, "Gengar", 80, {"splash"}));
+        const SimState after = simulateTurn(s, {Action::Move, "closecombat", 0}, kSplash, dex);
+        CHECK(after.them.mons[0].c.hpPercent == 100);
+        CHECK(after.us.mons[0].c.boosts.def == 0 && after.us.mons[0].c.boosts.spd == 0);
+    }
+    {
+        SimState s;
+        SimMon puncher = makeMon(dex, "Conkeldurr", 80, {"poweruppunch"});
+        puncher.c.ability = "sheerforce";
+        s.us.mons.push_back(puncher);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState after = simulateTurn(s, {Action::Move, "poweruppunch", 0}, kSplash, dex);
+        CHECK(after.them.mons[0].c.hpPercent < 100);
+        CHECK(after.us.mons[0].c.boosts.atk == 0);
+        // ...and without Sheer Force the +1 lands as before.
+        s.us.mons[0].c.ability = "guts";
+        const SimState plain = simulateTurn(s, {Action::Move, "poweruppunch", 0}, kSplash, dex);
+        CHECK(plain.us.mons[0].c.boosts.atk == 1);
+    }
+    {
+        SimState s;
+        SimMon singer = makeMon(dex, "Hydreigon", 80, {"boomburst"});  // slower than Garchomp
+        singer.c.item = "throatspray";
+        s.us.mons.push_back(singer);
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"protect"}));
+        const SimState after =
+            simulateTurn(s, {Action::Move, "boomburst", 0}, {Action::Move, "protect", 0}, dex);
+        CHECK(after.us.mons[0].c.boosts.spa == 0);
+        CHECK(after.us.mons[0].c.item == "throatspray");
+    }
+
+    // --- S22: hazards (foeSide) resolve into a fainted foe: their Explosion
+    // goes first, our Stealth Rock still lands. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"stealthrock"}));
+        s.them.mons.push_back(makeMon(dex, "Electrode", 80, {"explosion"}));
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"splash"}));
+        const SimState after =
+            simulateTurn(s, {Action::Move, "stealthrock", 0}, {Action::Move, "explosion", 0}, dex);
+        CHECK(after.them.mons[0].fainted());
+        CHECK(!after.us.mons[0].fainted());
+        CHECK(after.them.cond.stealthRock);
+    }
+
+    // --- M5: Flame Orb / Toxic Orb fire at end of turn; Poison Heal + Toxic
+    // Orb heals from the next residual; type immunity respected. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"splash"}));
+        SimMon bear = makeMon(dex, "Ursaluna", 80, {"splash"});
+        bear.c.item = "flameorb";
+        s.them.mons.push_back(bear);
+        const SimState after = simulateTurn(s, kSplash, kSplash, dex);
+        CHECK(after.them.mons[0].c.status == "brn");
+        CHECK(after.them.mons[0].c.hpPercent == 100);  // the burn ticks from next turn
+        const SimState after2 = simulateTurn(after, kSplash, kSplash, dex);
+        CHECK(after2.them.mons[0].c.hpPercent == 94);
+    }
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"splash"}));
+        SimMon gliscor = makeMon(dex, "Gliscor", 80, {"splash"});
+        gliscor.c.item = "toxicorb";
+        gliscor.c.ability = "poisonheal";
+        gliscor.c.hpPercent = 50;
+        s.them.mons.push_back(gliscor);
+        const SimState after = simulateTurn(s, kSplash, kSplash, dex);
+        CHECK(after.them.mons[0].c.status == "tox");
+        CHECK(after.them.mons[0].c.hpPercent == 50);
+        const SimState after2 = simulateTurn(after, kSplash, kSplash, dex);
+        CHECK(after2.them.mons[0].c.hpPercent == 62);
+    }
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"splash"}));
+        SimMon heatran = makeMon(dex, "Heatran", 80, {"splash"});  // Fire/Steel
+        heatran.c.item = "flameorb";
+        s.them.mons.push_back(heatran);
+        const SimState after = simulateTurn(s, kSplash, kSplash, dex);
+        CHECK(after.them.mons[0].c.status.empty());
+    }
+
+    // --- Roar goes through Protect (no protect flag on the server). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Skarmory", 80, {"roar"}));
+        s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"protect"}));
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"splash"}));
+        const SimState after =
+            simulateTurn(s, {Action::Move, "roar", 0}, {Action::Move, "protect", 0}, dex);
+        CHECK(after.them.active == 1);
+    }
+
+    // --- cantusetwice: Gigaton Hammer is not selectable right after itself. ---
+    {
+        SimSide side;
+        SimMon tink = makeMon(dex, "Tinkaton", 80, {"gigatonhammer", "knockoff"});
+        tink.lastMove = "gigatonhammer";
+        side.mons.push_back(tink);
+        bool hammer = false;
+        for (const auto& a : legalActionsFor(side, false, dex)) {
+            hammer = hammer || (a.kind == Action::Move && a.moveId == "gigatonhammer");
+        }
+        CHECK(!hammer);
+        side.mons[0].lastMove = "knockoff";
+        hammer = false;
+        for (const auto& a : legalActionsFor(side, false, dex)) {
+            hammer = hammer || (a.kind == Action::Move && a.moveId == "gigatonhammer");
+        }
+        CHECK(hammer);
+    }
+
+    // --- Taunt lasts one turn longer when the target already moved. ---
+    {
+        SimState s;
+        SimMon taunter = makeMon(dex, "Sableye", 80, {"taunt"});  // slower than Garchomp
+        s.us.mons.push_back(taunter);
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"swordsdance"}));
+        const SimState slow =
+            simulateTurn(s, {Action::Move, "taunt", 0}, {Action::Move, "swordsdance", 0}, dex);
+        CHECK(slow.them.mons[0].tauntTurns == 3);  // 4 set, one ticked
+        s.us.mons[0].c.ability = "prankster";      // now moves first
+        const SimState fast =
+            simulateTurn(s, {Action::Move, "taunt", 0}, {Action::Move, "swordsdance", 0}, dex);
+        CHECK(fast.them.mons[0].tauntTurns == 2);  // 3 set, one ticked
+    }
+
+    // --- Encore likewise: a slower Encore (the target already moved) runs 4. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Sableye", 80, {"encore"}));  // slower than Garchomp
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"swordsdance"}));
+        const SimState slow =
+            simulateTurn(s, {Action::Move, "encore", 0}, {Action::Move, "swordsdance", 0}, dex);
+        CHECK(slow.them.mons[0].encored && slow.them.mons[0].encoreTurns == 3);  // 4, one ticked
+    }
+
+    // --- Protect fails when the user would act last (their switch resolved
+    // already): no chain advance, so next turn's Protect is certain. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"protect"}));
+        s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"earthpower"}));
+        s.them.mons.push_back(makeMon(dex, "Toxapex", 80, {"scald"}));
+        const SimState t1 =
+            simulateTurn(s, {Action::Move, "protect", 0}, {Action::Switch, "", 1}, dex);
+        CHECK(t1.us.mons[0].protectCount == 0);
+        const SimState t2 =
+            simulateTurn(t1, {Action::Move, "protect", 0}, {Action::Move, "scald", 0}, dex);
+        CHECK(t2.us.mons[0].c.hpPercent == 100);  // a fresh Protect, not a 1/3 one
+    }
+
+    // --- procs() honours accuracy in EV mode: a paralyzed Zap Cannon user's
+    // 100% secondary is 0.5 x 0.75 likely — below the EV gate. ---
+    {
+        SimState s;
+        SimMon zapper = makeMon(dex, "Magnezone", 80, {"zapcannon"});
+        zapper.c.status = "par";
+        s.us.mons.push_back(zapper);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState after = simulateTurn(s, {Action::Move, "zapcannon", 0}, kSplash, dex);
+        CHECK(after.them.mons[0].c.status.empty());
+        s.us.mons[0].c.status.clear();  // healthy: 0.5 exactly, procs
+        const SimState healthy = simulateTurn(s, {Action::Move, "zapcannon", 0}, kSplash, dex);
+        CHECK(healthy.them.mons[0].c.status == "par");
+    }
+
+    // --- Forced mode: a Protect-blocked click still retypes Protean. ---
+    {
+        SimState s;
+        SimMon frog = makeMon(dex, "Greninja", 80, {"earthquake"});
+        frog.c.ability = "protean";
+        s.us.mons.push_back(frog);
+        s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"protect"}));
+        ForcedClick blocked;
+        blocked.blocked = true;
+        ForcedClick plain;
+        const SimState after = simulateTurnForced(
+            s, {Action::Move, "earthquake", 0}, {Action::Move, "protect", 0}, blocked, plain, dex);
+        CHECK(after.them.mons[0].c.hpPercent == 100);
+        CHECK(after.us.mons[0].c.types.size() == 1 && after.us.mons[0].c.types[0] == "Ground");
+    }
+
+    // --- A paralyzed Protect user is act-rolled ONCE in sampled mode: the
+    // block rate is ~0.75, not 0.75^2. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimMon heatran = makeMon(dex, "Heatran", 80, {"protect"});
+        heatran.c.status = "par";
+        s.them.mons.push_back(heatran);
+        std::mt19937 rng(7);
+        int blocked = 0, chainKept = 0;
+        const int n = 2000;
+        for (int i = 0; i < n; ++i) {
+            const SimState after = simulateTurn(s, {Action::Move, "earthquake", 0},
+                                                {Action::Move, "protect", 0}, dex, &rng);
+            if (after.them.mons[0].c.hpPercent == 100) {
+                ++blocked;
+                // The block was rolled here; the click must not re-roll the
+                // paralysis and drop the chain a quarter of the time.
+                if (after.them.mons[0].protectCount == 1) ++chainKept;
+            }
+        }
+        CHECK(blocked > 0.69 * n && blocked < 0.81 * n);
+        CHECK(chainKept == blocked);
+    }
+
+    // --- Booster Energy is NOT consumed under the ability's own sun. ---
+    {
+        SimState s;
+        s.weather = "SunnyDay";
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"splash"}));
+        SimMon tusk = makeMon(dex, "Great Tusk", 80, {"splash"});
+        tusk.c.item = "boosterenergy";
+        tusk.c.ability = "protosynthesis";
+        s.us.mons.push_back(tusk);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState sunny = applyTurnPrelude(s, {Action::Switch, "", 1}, kSplash, dex);
+        CHECK(sunny.us.mons[1].c.item == "boosterenergy" && !sunny.us.mons[1].c.boosterActivated);
+        s.weather.clear();
+        const SimState plain = applyTurnPrelude(s, {Action::Switch, "", 1}, kSplash, dex);
+        CHECK(plain.us.mons[1].c.item.empty() && plain.us.mons[1].c.boosterActivated);
+    }
+
+    // --- Air Balloon pops when the Substitute takes the hit. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"tackle"}));
+        SimMon heatran = makeMon(dex, "Heatran", 80, {"splash"});
+        heatran.c.item = "airballoon";
+        heatran.substitute = true;
+        s.them.mons.push_back(heatran);
+        const SimState after = simulateTurn(s, {Action::Move, "tackle", 0}, kSplash, dex);
+        CHECK(after.them.mons[0].c.hpPercent == 100 && after.them.mons[0].substitute);
+        CHECK(after.them.mons[0].c.item.empty() && after.them.mons[0].c.itemGone);
+    }
+
+    // --- Intrepid Sword fires ONCE per battle: a re-entry gets nothing, and a
+    // root-seeded flag suppresses the first entry too. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"splash"}));
+        SimMon zacian = makeMon(dex, "Zacian", 80, {"splash"});
+        zacian.c.ability = "intrepidsword";
+        s.us.mons.push_back(zacian);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState in1 = applyTurnPrelude(s, {Action::Switch, "", 1}, kSplash, dex);
+        CHECK(in1.us.mons[1].c.boosts.atk == 1);
+        const SimState out = applyTurnPrelude(in1, {Action::Switch, "", 0}, kSplash, dex);
+        const SimState in2 = applyTurnPrelude(out, {Action::Switch, "", 1}, kSplash, dex);
+        CHECK(in2.us.mons[1].c.boosts.atk == 0);
+        s.us.mons[1].swordShieldFired = true;
+        const SimState seeded = applyTurnPrelude(s, {Action::Switch, "", 1}, kSplash, dex);
+        CHECK(seeded.us.mons[1].c.boosts.atk == 0);
+    }
+
+    // --- Truant: Slaking attacks every other turn. ---
+    {
+        SimState s;
+        SimMon slaking = makeMon(dex, "Slaking", 80, {"tackle"});
+        slaking.c.ability = "truant";
+        s.us.mons.push_back(slaking);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const Action hit{Action::Move, "tackle", 0};
+        const SimState t1 = simulateTurn(s, hit, kSplash, dex);
+        CHECK(t1.them.mons[0].c.hpPercent < 100);
+        const SimState t2 = simulateTurn(t1, hit, kSplash, dex);
+        CHECK(t2.them.mons[0].c.hpPercent == t1.them.mons[0].c.hpPercent);  // loafing
+        const SimState t3 = simulateTurn(t2, hit, kSplash, dex);
+        CHECK(t3.them.mons[0].c.hpPercent < t2.them.mons[0].c.hpPercent);
+        // Root seeding: an odd turn count means it acted last turn.
+        SimMon seeded = slaking;
+        seeded.turnsOnField = 1;
+        seedFieldCounters(seeded);
+        CHECK(seeded.truantNext);
+        seeded.turnsOnField = 2;
+        seedFieldCounters(seeded);
+        CHECK(!seeded.truantNext);
+    }
+
+    // --- Slow Start halves Speed and expires after 5 turns on the field. ---
+    {
+        SimMon giga = makeMon(dex, "Regigigas", 80, {"splash"});
+        giga.c.ability = "slowstart";
+        const double slow = battle::calc::effectiveSpeed(giga.c, false, "", "");
+        giga.c.slowStartDone = true;
+        const double full = battle::calc::effectiveSpeed(giga.c, false, "", "");
+        CHECK(slow < full && std::abs(slow - full / 2) <= 1.0);
+        giga.c.slowStartDone = false;
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"splash"}));
+        s.us.mons.push_back(giga);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        SimState cur = simulateTurn(s, {Action::Switch, "", 1}, kSplash, dex);
+        CHECK(cur.us.mons[1].slowStartTurns == 5);
+        for (int i = 0; i < 4; ++i) cur = simulateTurn(cur, kSplash, kSplash, dex);
+        CHECK(!cur.us.mons[1].c.slowStartDone);
+        cur = simulateTurn(cur, kSplash, kSplash, dex);
+        CHECK(cur.us.mons[1].c.slowStartDone);
+        // Root seeding from the turns already served.
+        giga.turnsOnField = 6;
+        seedFieldCounters(giga);
+        CHECK(giga.c.slowStartDone);
+        giga.turnsOnField = 3;
+        seedFieldCounters(giga);
+        CHECK(!giga.c.slowStartDone && giga.slowStartTurns == 3);
+    }
+
+    // --- Freeze: a Fire hit thaws the target; a defrost move thaws its user
+    // (and acts in full). ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Heatran", 80, {"flamethrower"}));
+        SimMon frozen = makeMon(dex, "Blissey", 80, {"splash"});
+        frozen.c.status = "frz";
+        s.them.mons.push_back(frozen);
+        const SimState after = simulateTurn(s, {Action::Move, "flamethrower", 0}, kSplash, dex);
+        CHECK(after.them.mons[0].c.status.empty());
+    }
+    {
+        SimState s;
+        SimMon frozen = makeMon(dex, "Arcanine", 80, {"flareblitz"});
+        frozen.c.status = "frz";
+        s.us.mons.push_back(frozen);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState after = simulateTurn(s, {Action::Move, "flareblitz", 0}, kSplash, dex);
+        CHECK(after.us.mons[0].c.status.empty());
+        CHECK(after.them.mons[0].c.hpPercent < 70);  // the full hit, not 20% of it
+    }
+
+    // --- High Jump Kick into a Ghost: the crash is certain. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Conkeldurr", 80, {"highjumpkick"}));
+        s.them.mons.push_back(makeMon(dex, "Gengar", 80, {"splash"}));
+        const SimState after = simulateTurn(s, {Action::Move, "highjumpkick", 0}, kSplash, dex);
+        CHECK(after.us.mons[0].c.hpPercent == 50);
+    }
+
+    // --- Rest fails under Electric Terrain for a grounded user. ---
+    {
+        SimState s;
+        s.terrain = "electricterrain";
+        SimMon lax = makeMon(dex, "Snorlax", 80, {"rest"});
+        lax.c.hpPercent = 50;
+        s.us.mons.push_back(lax);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState after = simulateTurn(s, {Action::Move, "rest", 0}, kSplash, dex);
+        CHECK(after.us.mons[0].c.hpPercent == 50 && after.us.mons[0].c.status.empty());
+        s.terrain.clear();
+        const SimState ok = simulateTurn(s, {Action::Move, "rest", 0}, kSplash, dex);
+        CHECK(ok.us.mons[0].c.hpPercent == 100 && ok.us.mons[0].c.status == "slp");
+    }
+
+    // --- Revival Blessing revives a fainted bench mon at 50%; the user heals
+    // nothing; it fails with nobody down. ---
+    {
+        SimState s;
+        SimMon pawmot = makeMon(dex, "Pawmot", 80, {"revivalblessing"});
+        pawmot.c.hpPercent = 50;
+        s.us.mons.push_back(pawmot);
+        SimMon dead = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        dead.c.hpPercent = 0;
+        s.us.mons.push_back(dead);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState after = simulateTurn(s, {Action::Move, "revivalblessing", 0}, kSplash, dex);
+        CHECK(after.us.mons[0].c.hpPercent == 50);
+        CHECK(after.us.mons[1].c.hpPercent == 50);
+        s.us.mons[1].c.hpPercent = 100;
+        const SimState none = simulateTurn(s, {Action::Move, "revivalblessing", 0}, kSplash, dex);
+        CHECK(none.us.mons[0].c.hpPercent == 50 && none.us.mons[1].c.hpPercent == 100);
+    }
+
+    // --- Heat Rock: Sunny Day lasts 8 turns. ---
+    {
+        SimState s;
+        SimMon torkoal = makeMon(dex, "Torkoal", 80, {"sunnyday"});
+        torkoal.c.item = "heatrock";
+        s.us.mons.push_back(torkoal);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState after = simulateTurn(s, {Action::Move, "sunnyday", 0}, kSplash, dex);
+        CHECK(after.weather == "SunnyDay" && after.weatherTurns == 7);  // 8, one ticked
+    }
+
     return finishSuite("search");
 }
