@@ -2699,7 +2699,10 @@ int main(int argc, char** argv) {
         slot.ident = "p1: Blob";
         req.team.push_back(slot);
         bot::SmartAgent agent(dex, 2);
-        const auto& us = agent.buildRootSim(req, state).us.mons[0].c;
+        // (A reference into the temporary SimState dangled here before the
+        // state became plain data — freed heap memory happened to survive.)
+        const bot::search::SimState root = agent.buildRootSim(req, state);
+        const auto& us = root.us.mons[0].c;
         const battle::calc::Stats copied =
             battle::calc::estimateRandbatsStats(dex.species("Slowking")->baseStats, 82);
         CHECK(us.stats.spa == copied.spa && us.stats.def == copied.def);

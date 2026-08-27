@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "battle/battle_state.h"
@@ -250,7 +251,7 @@ inline void seedFieldCounters(SimMon& m) {
 }
 
 struct SimSide {
-    std::vector<SimMon> mons;  // [active] is the one on the field
+    data::FixedVec<SimMon, 6> mons;  // [active] is the one on the field
     size_t active = 0;
     battle::SideConditions cond;
     int hiddenCount = 0;         // opponent mons not yet revealed (count into the eval)
@@ -328,6 +329,10 @@ struct SimState {
     // copied unchanged through sampling/simulation.
     OpponentProfile themProfile;
 };
+// The search state is plain data (Step 6 / architecture review F1): copying
+// a SimState is one memcpy, no allocation. A std::string / std::vector
+// member added anywhere below Combatant trips this.
+static_assert(std::is_trivially_copyable_v<SimState>, "SimState must stay plain data");
 
 // What the agent knows at the root about THEIR mons beyond the concrete set
 // a world sampled: the role-narrowed possible-move UNION. Body Press keeps

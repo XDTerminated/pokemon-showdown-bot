@@ -56,7 +56,7 @@ struct Hasher {
 #if defined(__GLIBCXX__) && defined(_WIN64)
 static_assert(sizeof(battle::calc::Combatant) == 104, "Combatant changed: update hashSide");
 static_assert(sizeof(SimMon) == 512, "SimMon changed: update hashSide");
-static_assert(sizeof(SimSide) == 112, "SimSide changed: update hashSide");
+static_assert(sizeof(SimSide) == 3168, "SimSide changed: update hashSide");
 static_assert(sizeof(battle::SideConditions) == 44, "SideConditions changed: update hashSide");
 #endif
 

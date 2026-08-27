@@ -243,6 +243,14 @@ struct FixedVec {
     const T* data() const { return v.data(); }
     T& operator[](size_t i) { return v[i]; }
     const T& operator[](size_t i) const { return v[i]; }
+    T& at(size_t i) {
+        if (i >= n) throw std::out_of_range("FixedVec::at");
+        return v[i];
+    }
+    const T& at(size_t i) const {
+        if (i >= n) throw std::out_of_range("FixedVec::at");
+        return v[i];
+    }
     T& front() { return v[0]; }
     const T& front() const { return v[0]; }
     T& back() { return v[n - 1]; }
