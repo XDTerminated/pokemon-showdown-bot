@@ -480,27 +480,86 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
     return sim;
 }
 
+namespace {
+
+// The candidate-table key of a root action ("m<move>[T]" / "s<slot>"): the
+// aggregation key across worlds and the decision log's row id.
+std::string actionKey(const search::Action& a) {
+    return a.kind == search::Action::Switch ? "s" + std::to_string(a.switchTo)
+                                            : "m" + a.moveId + (a.tera ? "T" : "");
+}
+
+CandidateRow& rowFor(std::vector<CandidateRow>& rows, const std::string& key, size_t worlds) {
+    for (auto& r : rows) {
+        if (r.key == key) return r;
+    }
+    rows.push_back(CandidateRow{});
+    rows.back().key = key;
+    rows.back().worlds.resize(worlds);
+    return rows.back();
+}
+
+// Endgame sheet -> readout table: one column per world (visits 1 = solved,
+// avgScore = the row's worst-case value there), the row's avgScore the mean
+// over solved worlds — exactly the sheet choose() picks from.
+void fillEndgameTable(DecisionReadout& out, const std::vector<search::EndgameResult>& results) {
+    out.candidates.clear();
+    for (size_t w = 0; w < results.size(); ++w) {
+        if (!results[w].solved) continue;
+        for (const auto& e : results[w].entries) {
+            CandidateRow& r = rowFor(out.candidates, actionKey(e.action), results.size());
+            r.worlds[w] = CandidateWorld{1.0, e.value, 0.0};
+            r.visits += 1;
+            r.avgScore += e.value;
+        }
+    }
+    for (auto& r : out.candidates) {
+        if (r.visits > 0) r.avgScore /= r.visits;
+    }
+}
+
+// MCTS policies -> readout table: per-world visits / mean value / mix, the
+// row's visits and mix world-summed, avgScore visit-weighted — the same
+// aggregation the pick below uses.
+void fillMctsTable(DecisionReadout& out,
+                   const std::vector<std::vector<mcts::PolicyEntry>>& policies,
+                   const std::vector<unsigned>& seeds, const std::vector<int>& iterations) {
+    out.candidates.clear();
+    for (size_t w = 0; w < policies.size(); ++w) {
+        for (const auto& e : policies[w]) {
+            CandidateRow& r = rowFor(out.candidates, actionKey(e.action), policies.size());
+            r.worlds[w] = CandidateWorld{e.weight, e.avgScore, e.mixProb};
+            r.visits += e.weight;
+            r.mixProb += e.mixProb;
+            r.avgScore += e.avgScore * e.weight;
+        }
+    }
+    for (auto& r : out.candidates) {
+        if (r.visits > 0) r.avgScore /= r.visits;
+    }
+    out.worldSeeds = seeds;
+    out.worldIterations = iterations;
+}
+
+}  // namespace
+
 std::string SmartAgent::choose(const battle::Request& req, const battle::BattleState& state) {
     predictCache_.clear();
-    lastSearchValue_ = 0;
-    lastSearchDelta_ = 0;
-    lastTeraProposed_ = false;
-    lastMixedPick_ = false;
-    lastTeraClause_.clear();
-    lastThreatTypical_ = -1;
-    lastThreatMax_ = -1;
-    lastPWin_ = -1;
+    readout_ = DecisionReadout{};
     if (req.wait) {
-        lastDecision_ = "bailout: wait";
+        readout_.stage = Stage::Wait;
+        readout_.reason = "bailout: wait";
         return "";
     }
     if (req.teamPreview) {
-        lastDecision_ = "bailout: team preview";
+        readout_.stage = Stage::TeamPreview;
+        readout_.reason = "bailout: team preview";
         return "default";
     }
     if (req.forceSwitch) return pickSwitch(req, state);
     if (req.moves.empty()) {
-        lastDecision_ = "bailout: no moves in request";
+        readout_.stage = Stage::Bailout;
+        readout_.reason = "bailout: no moves in request";
         return "default";
     }
 
@@ -509,10 +568,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // dropping through every filter to a blind "default".
     for (size_t i = 0; i < req.moves.size(); ++i) {
         if (req.moves[i].id == "recharge" && !req.moves[i].disabled) {
-            lastDecision_ = "bailout: recharge turn";
+            readout_.stage = Stage::Recharge;
+            readout_.reason = "bailout: recharge turn";
             // Forced turn, but log a real pwin instead of the -1 sentinel
             // (it polluted the training rows and every pwin-trace audit).
-            lastPWin_ = contextPWin(req, state, 0.0);
+            readout_.pwin = contextPWin(req, state, 0.0);
             return "move " + std::to_string(i + 1);
         }
     }
@@ -527,7 +587,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // Provisional P(win) at v=0 so shortcut decisions (guaranteed KO, priority
     // finisher, opening) log a calibrated pwin too; the search path overwrites
     // it with P at the chosen action's value.
-    lastPWin_ = contextPWin(req, state, 0.0);
+    readout_.pwin = contextPWin(req, state, 0.0);
 
     // Opponent unknown (first request of the game): strongest STAB by power.
     if (!activeSlot || !opp) {
@@ -550,10 +610,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
         }
         if (bestScore >= 0) {
-            lastDecision_ = "opening: strongest STAB";
+            readout_.stage = Stage::Opening;
+            readout_.reason = "opening: strongest STAB";
             return "move " + std::to_string(bestIdx + 1);
         }
-        lastDecision_ = "bailout: opening with no damaging move";
+        readout_.stage = Stage::Bailout;
+        readout_.reason = "bailout: opening with no damaging move";
         return "default";
     }
 
@@ -756,7 +818,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
     }
     if (evals.empty()) {
-        lastDecision_ = "bailout: no usable moves";
+        readout_.stage = Stage::Bailout;
+        readout_.reason = "bailout: no usable moves";
         return "default";
     }
 
@@ -903,14 +966,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // shortcut paths reach here with exactly that, and flagging every one
         // of them "proposed" inflated the audit's tera-proposal rate.
         if (e.data->category != data::MoveCategory::Status && e.damage.guaranteedKO(oppHp)) {
-            lastTeraClause_ = "alreadyKO";
+            readout_.teraClause = "alreadyKO";
             return choice;
         }
         // Tera came up — record it BEFORE discipline rules, like the search
         // path does, so a declined tera still logs proposed=true alongside
-        // the clause teraDiscipline writes (header contract: lastTeraClause_
+        // the clause teraDiscipline writes (header contract: readout_.teraClause
         // is non-empty only when tera actually came up).
-        lastTeraProposed_ = true;
+        readout_.teraProposed = true;
         Combatant teraUs = us;
         teraUs.teraType = req.teraType;
         const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
@@ -940,7 +1003,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // still goes through the search: its root sim feeds the decision log and
     // the tera decision.)
     if (evals.size() == 1 && req.trapped) {
-        lastDecision_ = "forced: only move";
+        readout_.stage = Stage::Forced;
+        readout_.reason = "forced: only move";
         return withTera(evals[0]);
     }
 
@@ -1129,7 +1193,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // seq230). Being wrong while slower is a free death.
         if (bestKO.e && !immuneSwitchIn &&
             ((outspeedMaybe && !theyCanPriorityKOUs) || threat.maxPercent < ourHp - 15)) {
-            lastDecision_ = "guaranteed KO";
+            readout_.stage = Stage::GuaranteedKO;
+            readout_.reason = "guaranteed KO";
             return withTera(*bestKO.e);
         }
     }
@@ -1152,7 +1217,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             const double prio = effectivePriority(*e.data, e.option->id, us);
             if (prio > 0 && prio > theirLethalPriority && e.damage.maxDamage > 0 &&
                 e.damage.guaranteedKO(oppHp)) {
-                lastDecision_ = "priority finisher";
+                readout_.stage = Stage::PriorityFinisher;
+                readout_.reason = "priority finisher";
                 return withTera(e);
             }
         }
@@ -1389,7 +1455,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // Both fall through to MCTS when the position doesn't qualify or a solve
     // blows its budget. The audited blown leads live here (1v1/2v2
     // heal-races misjudged, speed-order errors). ---
+    for (size_t i = 0; i < ctx.usSwitchVeto.size(); ++i) {
+        if (ctx.usSwitchVeto[i]) readout_.vetoedSwitches.push_back(i);
+    }
     bool endgameDecided = false;
+    Stage searchStage = Stage::Maximin;  // which search stage answered
     // Sampled worlds are shared between the endgame solvers and the MCTS: a
     // solve that declines (sub-0.5 sheet, blown budget) hands its worlds on,
     // and the MCTS samples only the indices the solvers never reached.
@@ -1450,16 +1520,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 ++solvedWorlds;
                 rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
                 for (const auto& e : res.entries) {
-                    const std::string key =
-                        e.action.kind == search::Action::Switch
-                            ? "s" + std::to_string(e.action.switchTo)
-                            : "m" + e.action.moveId + (e.action.tera ? "T" : "");
+                    const std::string key = actionKey(e.action);
                     auto& slot = agg[key];
                     slot.sum += e.value;
                     slot.action = e.action;
                 }
             }
             if (solvedWorlds > 0 && !agg.empty()) {
+                fillEndgameTable(readout_, results);
                 rootEval = rootEvalSum / solvedWorlds;
                 std::vector<std::pair<search::Action, double>> rows;
                 rows.reserve(agg.size());
@@ -1475,6 +1543,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                         best.bestMoveValue =
                             search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
                     }
+                    searchStage = Stage::Endgame1v1;
                     endgameDecided = true;
                 }
             }
@@ -1507,16 +1576,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 ++solvedWorlds;
                 rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
                 for (const auto& e : res.entries) {
-                    const std::string key =
-                        e.action.kind == search::Action::Switch
-                            ? "s" + std::to_string(e.action.switchTo)
-                            : "m" + e.action.moveId + (e.action.tera ? "T" : "");
+                    const std::string key = actionKey(e.action);
                     auto& slot = agg[key];
                     slot.sum += e.value;
                     slot.action = e.action;
                 }
             }
             if (solvedWorlds > 0 && !agg.empty()) {
+                fillEndgameTable(readout_, results);
                 rootEval = rootEvalSum / solvedWorlds;
                 std::vector<std::pair<search::Action, double>> rows;
                 rows.reserve(agg.size());
@@ -1541,6 +1608,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                         best.bestMoveValue =
                             search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
                     }
+                    searchStage = Stage::EndgameChanceFree;
                     endgameDecided = true;
                 }
             }
@@ -1593,9 +1661,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // the two evaluators' disagreement — the fix10 scale-mixing.
             rootEvalSum += search::evaluate(world, dex_, worldCtx[w]);
             for (const auto& e : policies[w]) {
-                const std::string key = e.action.kind == search::Action::Switch
-                                            ? "s" + std::to_string(e.action.switchTo)
-                                            : "m" + e.action.moveId + (e.action.tera ? "T" : "");
+                const std::string key = actionKey(e.action);
                 auto& slot = agg[key];
                 slot.weight += e.weight;
                 slot.scoreSum += e.avgScore * e.weight;
@@ -1603,6 +1669,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 slot.action = e.action;
             }
         }
+        fillMctsTable(readout_, policies, worldSeeds, worldIterations);
         rootEval = rootEvalSum / sampleWorlds_;
         double bestW = 0;
         for (const auto& [k, v] : agg) bestW = std::max(bestW, v.weight);
@@ -1674,7 +1741,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 for (const auto& [k, v] : agg) {
                     if (!top || v.weight > top->weight) top = &v;
                 }
-                lastMixedPick_ = top != nullptr && top != pick;
+                readout_.mixedPick = top != nullptr && top != pick;
+                searchStage = readout_.mixedPick ? Stage::MctsMix : Stage::Mcts;
             }
             // Map [0,1] win-prob back onto the eval scale (200 pts ~ certain).
             const double avg = pick->weight > 0 ? pick->scoreSum / pick->weight : 0.5;
@@ -1694,11 +1762,13 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
         }
     }
-    lastSearchValue_ = best.value;
-    lastSearchDelta_ = best.value - rootEval;
-    lastPWin_ = contextPWin(req, state, best.value);
+    readout_.v = best.value;
+    readout_.d = best.value - rootEval;
+    readout_.pwin = contextPWin(req, state, best.value);
+    readout_.stage = searchStage;
+    readout_.chosenKey = actionKey(best.action);
     const std::string decisionTag =
-        endgameDecided ? "endgame solve" : (lastMixedPick_ ? "search mix" : "search");
+        endgameDecided ? "endgame solve" : (readout_.mixedPick ? "search mix" : "search");
     std::string fallbackReason = "search empty";
     if (best.action.kind == search::Action::Switch) {
         // Anti-churn tiebreak: a repeat switch (turnsSinceSwitch_ <= 1) is
@@ -1738,17 +1808,17 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 doomedIdx.end()) {
                 ++sacksAgainst_[util::toId(opp->species)];
             }
-            lastDecision_ = decisionTag +
-                            " switch v=" + std::to_string(static_cast<int>(best.value)) +
-                            " d=" + std::to_string(static_cast<int>(best.value - rootEval));
+            readout_.reason = decisionTag +
+                              " switch v=" + std::to_string(static_cast<int>(best.value)) +
+                              " d=" + std::to_string(static_cast<int>(best.value - rootEval));
             // The switch may be refused (server hint; S15): the log explains
             // the "[Unavailable choice]" re-request that follows.
-            if (maybeTrappedApplies(req, dex_)) lastDecision_ += " maybe-trapped";
+            if (maybeTrappedApplies(req, dex_)) readout_.reason += " maybe-trapped";
             if (best.action.switchTo < req.team.size()) {
                 const Threat swThreat = opponentThreat(*opp, req.team[best.action.switchTo], state,
                                                        /*targetSwitchingIn=*/true);
-                lastThreatTypical_ = swThreat.typicalPercent;
-                lastThreatMax_ = swThreat.maxPercent;
+                readout_.threatTypical = swThreat.typicalPercent;
+                readout_.threatMax = swThreat.maxPercent;
             }
             return "switch " + std::to_string(best.action.switchTo + 1);
         }
@@ -1760,10 +1830,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         if (best.hasBestMove) {
             best.action = best.bestMove;
             best.value = best.bestMoveValue;
+            readout_.chosenKey = actionKey(best.action);
             // Every logged number describes the move actually played.
-            lastSearchValue_ = best.value;
-            lastSearchDelta_ = best.value - rootEval;
-            lastPWin_ = contextPWin(req, state, best.value);
+            readout_.v = best.value;
+            readout_.d = best.value - rootEval;
+            readout_.pwin = contextPWin(req, state, best.value);
         } else {
             best.action = search::Action{};
         }
@@ -1784,9 +1855,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 // sweeper ended with tera unspent because no row proposed it.
                 bool tera =
                     (best.action.tera || (gates_.teraRewrite && sweepDenial)) && teraAvailable;
-                if (tera) lastTeraProposed_ = true;
+                if (tera) readout_.teraProposed = true;
                 if (tera && !gates_.teraRewrite) {
-                    lastTeraClause_ = "search";  // gated off: the search's tera stands
+                    readout_.teraClause = "search";  // gated off: the search's tera stands
                 } else if (tera) {
                     const bool gateBlocked = teraGateBlocks(contextPWin(req, state, best.value),
                                                             state.opponentTeam().size(), lastMon);
@@ -1798,8 +1869,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 }
                 std::string choice = "move " + std::to_string(e.index + 1);
                 if (tera) choice += " terastallize";
-                lastDecision_ = decisionTag + " v=" + std::to_string(static_cast<int>(best.value)) +
-                                " d=" + std::to_string(delta) + (tera ? " +tera" : "");
+                readout_.reason = decisionTag +
+                                  " v=" + std::to_string(static_cast<int>(best.value)) +
+                                  " d=" + std::to_string(delta) + (tera ? " +tera" : "");
                 return choice;
             }
         }
@@ -1815,7 +1887,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             fallback = &e;
         }
     }
-    lastDecision_ = "fallback (" + fallbackReason + "): best expected damage";
+    readout_.stage = Stage::Fallback;
+    readout_.reason = "fallback (" + fallbackReason + "): best expected damage";
     return withTera(*fallback);
 }
 

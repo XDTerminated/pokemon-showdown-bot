@@ -320,30 +320,32 @@ bool SmartAgent::teraDiscipline(const data::MoveData& md, const battle::calc::Da
     // gKOs that needed nothing). This outranks even sweep denial: killing
     // the boosted sweeper IS the denial.
     if (damaging && dmg.guaranteedKO(oppHp)) {
-        lastTeraClause_ = "alreadyKO";
+        readout_.teraClause = "alreadyKO";
         return false;
     }
     // Sweep denial: defensive spend vs a boosted multi-kill sweeper —
     // independent of the damage/2HKO thresholds, the status-move
     // suppression, and the P(win) gate.
     if (sweepDenial) {
-        lastTeraClause_ = "sweepDenial";
+        readout_.teraClause = "sweepDenial";
         return true;
     }
     if (gateBlocked) {
-        lastTeraClause_ = "gate";
+        readout_.teraClause = "gate";
         return false;
     }
     if (!damaging) {
-        lastTeraClause_ = "status";
+        readout_.teraClause = "status";
         return false;
     }
     const bool convertsKO = teraDmg.guaranteedKO(oppHp);
     if (convertsKO || flipsDefense || breaks2HKO) {
-        lastTeraClause_ = convertsKO ? "convertsKO" : flipsDefense ? "flipsDefense" : "breaks2HKO";
+        readout_.teraClause = convertsKO     ? "convertsKO"
+                              : flipsDefense ? "flipsDefense"
+                                             : "breaks2HKO";
         return true;
     }
-    lastTeraClause_ = "noBenefit";
+    readout_.teraClause = "noBenefit";
     return false;
 }
 

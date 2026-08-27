@@ -69,6 +69,19 @@ def test_buckets_and_outcomes():
              "hidden": 0, "ourAlive": 2, "oppAlive": 1, "pwin": 0.9},
             {"type": "decision", "battle": "battle-gen9randombattle-2", "turn": 10,
              "hidden": 1, "ourAlive": 1, "oppAlive": 1, "pwin": 0.2},
+            # schema 2 (Step 2): stage id, null v/d on a shortcut row, and the
+            # candidate table on a search row -- all must read through.
+            {"type": "decision", "schema": 2, "stage": "gko", "reason": "guaranteed KO",
+             "battle": "battle-gen9randombattle-2", "turn": 11, "choice": "move 1",
+             "v": None, "d": None, "hidden": 1, "ourAlive": 1, "oppAlive": 1, "pwin": 0.3,
+             "candidates": [], "chosen": "", "worldSeeds": [], "vetoedSwitches": []},
+            {"type": "decision", "schema": 2, "stage": "mctsMix", "reason": "search mix v=1 d=2",
+             "battle": "battle-gen9randombattle-2", "turn": 12, "choice": "move 2",
+             "v": 1.0, "d": 2.0, "hidden": 1, "ourAlive": 1, "oppAlive": 1, "pwin": 0.4,
+             "candidates": [{"key": "mearthquake", "visits": 10, "mixProb": 1.5,
+                             "avgScore": 0.6, "worlds": [{"visits": 5, "avgScore": 0.6,
+                                                          "mixProb": 0.75}] * 2}],
+             "chosen": "mearthquake", "worldSeeds": [1, 2], "vetoedSwitches": [1]},
         ]
         with open(dec, "w", encoding="utf-8") as f:
             for r in rows:
@@ -80,6 +93,12 @@ def test_buckets_and_outcomes():
         lb = session.lead_buckets(dec, set(res))
         assert lb["held-lead@0.7"] == {"battle-gen9randombattle-1"}
         assert lb["+1-mon@t25"] == {"battle-gen9randombattle-1"}
+        got = list(session.iter_decisions(dec))
+        assert len(got) == 4
+        assert got[2]["v"] is None and got[2]["stage"] == "gko"
+        assert got[3]["candidates"][0]["worlds"][1]["mixProb"] == 0.75
+        # the dedupe key tolerates a null v
+        assert round(got[2].get("v") or 0, 3) == 0
 
 
 if __name__ == "__main__":

@@ -278,8 +278,11 @@ int main(int argc, char** argv) {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::steady_clock::now() - t0)
                                 .count();
-            std::printf("bench threads=%d choice=%s reason=%s wall=%lldms\n", benchThreads,
-                        choice.c_str(), bench.lastDecision().c_str(), static_cast<long long>(ms));
+            int totalIterations = 0;
+            for (int it : bench.readout().worldIterations) totalIterations += it;
+            std::printf("bench threads=%d choice=%s reason=%s wall=%lldms iterations=%d\n",
+                        benchThreads, choice.c_str(), bench.readout().reason.c_str(),
+                        static_cast<long long>(ms), totalIterations);
             std::fclose(f);
             return 0;
         }
@@ -293,10 +296,21 @@ int main(int argc, char** argv) {
             std::fprintf(f, "  them %s hp=%d\n", m.species.c_str(), m.hpPercent());
         }
         const std::string choice = agent.choose(req, state);
+        const DecisionReadout& r = agent.readout();
         std::fprintf(f, "choice=%s reason=%s v=%.6f d=%.6f pwin=%.6f tera=%d/%s\n", choice.c_str(),
-                     agent.lastDecision().c_str(), agent.lastSearchValue(), agent.lastSearchDelta(),
-                     agent.lastPWin(), agent.lastTeraProposed() ? 1 : 0,
-                     agent.lastTeraClause().c_str());
+                     r.reason.c_str(), r.v.value_or(0.0), r.d.value_or(0.0), r.pwin,
+                     r.teraProposed ? 1 : 0, r.teraClause.c_str());
+        std::fprintf(f, "stage=%s chosen=%s vetoed=", toString(r.stage), r.chosenKey.c_str());
+        for (size_t i : r.vetoedSwitches) std::fprintf(f, "%zu,", i);
+        std::fprintf(f, "\n");
+        for (const auto& c : r.candidates) {
+            std::fprintf(f, "  %-24s visits=%.0f mix=%.6f avg=%.6f |", c.key.c_str(), c.visits,
+                         c.mixProb, c.avgScore);
+            for (const auto& w : c.worlds) {
+                std::fprintf(f, " %.0f/%.6f/%.6f", w.visits, w.avgScore, w.mixProb);
+            }
+            std::fprintf(f, "\n");
+        }
     }
     std::fclose(f);
     std::printf("wrote %s (%d positions, %d agent positions)\n", argv[2], positions,

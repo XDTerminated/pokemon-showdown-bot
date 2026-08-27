@@ -606,14 +606,7 @@ void BattleManager::workerLoop() {
         // Snapshot the agent's per-decision readouts NOW, while this worker
         // still holds the room's `choosing` claim: once it is released below
         // another worker may start the next choose() on this same agent.
-        const std::string reason = agent->lastDecision();
-        const double searchValue = agent->lastSearchValue();
-        const double searchDelta = agent->lastSearchDelta();
-        const bool teraProposed = agent->lastTeraProposed();
-        const std::string teraClause = agent->lastTeraClause();
-        const double threatTypical = agent->lastThreatTypical();
-        const double threatMax = agent->lastThreatMax();
-        const double pwin = agent->lastPWin();
+        const bot::DecisionReadout readout = agent->readout();
         lock.lock();
 
         auto after = battles_.find(room);
@@ -641,10 +634,9 @@ void BattleManager::workerLoop() {
         }
         if (sent) {
             lock.unlock();
-            std::cout << "[decide] " << room << ": " << choice << " (" << reason << ")\n";
+            std::cout << "[decide] " << room << ": " << choice << " (" << readout.reason << ")\n";
             // Bank the decision for future ML: one JSONL line per choose().
-            decisionLog_.logDecision(room, req, snapshot, choice, reason, searchValue, searchDelta,
-                                     teraProposed, teraClause, threatTypical, threatMax, pwin);
+            decisionLog_.logDecision(room, req, snapshot, choice, readout);
             lock.lock();
         }
     }

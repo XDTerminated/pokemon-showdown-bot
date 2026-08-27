@@ -13,6 +13,7 @@
 #include "battle/opponent_model.h"
 #include "battle/request.h"
 #include "bot/agent/gates.h"
+#include "bot/decision_readout.h"
 #include "bot/search/search.h"
 #include "data/dex.h"
 
@@ -69,32 +70,11 @@ public:
     // Same contract as the other agents: "/choose" payload, "" for wait.
     std::string choose(const battle::Request& req, const battle::BattleState& state);
 
-    // One-line rationale for the most recent choice (for decision logging).
-    const std::string& lastDecision() const { return lastDecision_; }
-    // The search's root value and its delta vs the root eval for the most
-    // recent choice (0 when a shortcut answered before the search ran).
-    // Deltas are the calibrated quantity — maximin's worst-casing gives
-    // absolute values a pessimistic offset.
-    double lastSearchValue() const { return lastSearchValue_; }
-    double lastSearchDelta() const { return lastSearchDelta_; }
-    // Tera instrumentation for the decision log: whether any path proposed
-    // spending tera this turn, and which clause decided the spend/suppression
-    // (gate / status / alreadyKO / convertsKO / flipsDefense / breaks2HKO /
-    // noBenefit). Empty when tera never came up.
-    bool lastTeraProposed() const { return lastTeraProposed_; }
-    const std::string& lastTeraClause() const { return lastTeraClause_; }
-    // Threat numbers behind the most recent SWITCH decision (typical/max
-    // incoming % into the chosen switch-in); -1 when the choice wasn't a
-    // switch.
-    double lastThreatTypical() const { return lastThreatTypical_; }
-    double lastThreatMax() const { return lastThreatMax_; }
-    // Calibrated P(win) at the most recent decision's context (win_prob.h,
-    // v = the search's best value, or 0 when a shortcut answered before the
-    // search ran); -1 when no battle context was available (wait/preview).
-    double lastPWin() const { return lastPWin_; }
-    // MCTS root: the regret-matching mix picked a non-visit-best row (the
-    // "search mix" decision tag; audited at 5-15% of decisions).
-    bool lastMixedPick() const { return lastMixedPick_; }
+    // Everything about the most recent decision (decision_readout.h): the
+    // stage that decided, the reason string, v/d/pwin, tera and switch-threat
+    // instrumentation, the search root candidate table with per-world rows
+    // and seeds, and the root switch vetoes. Reset at every choose().
+    const DecisionReadout& readout() const { return readout_; }
 
     // The search-root import (public for tests): live observations turned
     // into search-side state — our full team with the active's usable moves
@@ -315,15 +295,7 @@ private:
     int searchThreads_;     // 0 = hardware concurrency
     Gates gates_;
     int turnsSinceSwitch_ = 99;
-    std::string lastDecision_;
-    double lastSearchValue_ = 0;
-    double lastSearchDelta_ = 0;
-    bool lastTeraProposed_ = false;
-    bool lastMixedPick_ = false;  // MCTS root: mix picked a non-visit-best row (audit)
-    std::string lastTeraClause_;
-    double lastThreatTypical_ = -1;
-    double lastThreatMax_ = -1;
-    double lastPWin_ = -1;
+    DecisionReadout readout_;
     struct PredictCacheEntry {
         const battle::ObservedPokemon* key;
         battle::ObservedPokemon reveals;
