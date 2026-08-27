@@ -7,7 +7,7 @@ Replays are the source of truth for ratings — the public rating API 404s for
 these accounts — and for anything the decision log doesn't carry.
 
 Usage:
-    s = Session(log_path, cache_dir, bot_name="ExistingBalance376")
+    s = Session(log_path, cache_dir, bot_name="<the account that played the log>")
     s.fetch_replays()
     print(s.implied_strength())        # (elo, se, n, wins, opp_mean)
 
@@ -29,7 +29,10 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 
-DECISIONS_DEFAULT = r"c:\ProgramFolder\pokemon-showdown-bot\decisions.jsonl"
+# Relative to the cwd: each bot instance writes its own decisions.jsonl into
+# its working directory, so run the audit from (or point --decisions at) the
+# directory of the instance that played the log.
+DECISIONS_DEFAULT = "decisions.jsonl"
 
 _RESULT = re.compile(r"\[battle\] (WON|LOST|TIED) (battle-\S+)")
 _BID_NUM = re.compile(r"battle-gen9randombattle-(\d+)")
@@ -133,8 +136,7 @@ def bucket_report(label, results, buckets):
 
 
 class Session:
-    def __init__(self, log_path, cache_dir, bot_name="ExistingBalance376",
-                 decisions_path=DECISIONS_DEFAULT):
+    def __init__(self, log_path, cache_dir, bot_name, decisions_path=DECISIONS_DEFAULT):
         self.log_path = log_path
         self.cache_dir = cache_dir
         self.bot_name = bot_name

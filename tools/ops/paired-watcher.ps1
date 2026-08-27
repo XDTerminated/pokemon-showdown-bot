@@ -8,13 +8,13 @@
 # deadline. Before both pid files exist (paired-launch.ps1 still bringing a
 # side up) a zero-alive count is NOT treated as "run over".
 #
-# Usage (defaults = the v6 paired run, 2026-08-25):
-#   powershell -File tools\ops\paired-watcher.ps1 -HomeDir <dir> -OutName out17
+# Usage (-HomeDir and -OutName are mandatory):
+#   powershell -File tools\ops\paired-watcher.ps1 -HomeDir <dir> -OutName out18
 param(
-    [string]$HomeDir = 'C:\Users\sgupt\AppData\Local\Temp\claude\c--ProgramFolder-pokemon-showdown-bot\e650a5f2-53e7-45f5-a484-14c9035cd74e\scratchpad',
+    [Parameter(Mandatory = $true)][string]$HomeDir,
     [string]$SideA = 'acctA',
     [string]$SideB = 'acctB',
-    [string]$OutName = 'out16',
+    [Parameter(Mandatory = $true)][string]$OutName,
     [int]$MinGames = 120,
     [double]$StopWR = 0.40,
     [int]$PollSec = 300,

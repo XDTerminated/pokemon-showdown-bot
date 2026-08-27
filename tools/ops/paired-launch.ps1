@@ -11,16 +11,17 @@
 # sessions clear in ~5-90 min). Writes the PID to $HomeDir\<side>\pid for
 # paired-watcher.ps1.
 #
-# Usage (defaults = the v6 paired run, 2026-08-25):
-#   powershell -File tools\ops\paired-launch.ps1 -HomeDir <dir> -ExeA botFix29.exe -ExeB botFix28.exe -OutName out17
+# Usage (-HomeDir, -ExeA, -ExeB and -OutName are mandatory: a paired run
+# is never a rerun of the previous one):
+#   powershell -File tools\ops\paired-launch.ps1 -HomeDir <dir> -ExeA botFix31.exe -ExeB botFix30.exe -OutName out18
 param(
-    [string]$HomeDir = 'C:\Users\sgupt\AppData\Local\Temp\claude\c--ProgramFolder-pokemon-showdown-bot\e650a5f2-53e7-45f5-a484-14c9035cd74e\scratchpad',
-    [string]$BinDir = 'C:\ProgramFolder\pokemon-showdown-bot\ab\bin',
-    [string]$ExeA = 'botFix28.exe',
-    [string]$ExeB = 'botFix25.exe',
+    [Parameter(Mandatory = $true)][string]$HomeDir,
+    [string]$BinDir = (Join-Path $PSScriptRoot '..\..\ab\bin'),
+    [Parameter(Mandatory = $true)][string]$ExeA,
+    [Parameter(Mandatory = $true)][string]$ExeB,
     [string]$SideA = 'acctA',
     [string]$SideB = 'acctB',
-    [string]$OutName = 'out16',        # stdout file name (without .txt); stderr goes to err<suffix>.txt
+    [Parameter(Mandatory = $true)][string]$OutName,   # stdout file name (without .txt); stderr goes to err<suffix>.txt
     [string]$ConfigName = 'grind.json',
     [int]$LoginWaitSec = 100,          # how long to watch a fresh process for the login line
     [int]$MaxTries = 20,

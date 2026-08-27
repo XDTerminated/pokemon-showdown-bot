@@ -39,7 +39,8 @@ ops scripts keep the last paired run's values as documented defaults).
   (`python tools/audit/test_session.py` or `python -m pytest tools/audit`).
 - `audit.py` — the standard post-session report:
   `python tools/audit/audit.py --log grind-out.txt --cache replays/
-  [--decisions <that instance's decisions.jsonl>]`. Games with no decision
+  --bot <account> [--decisions <that instance's decisions.jsonl>]`
+  (`--decisions` defaults to `./decisions.jsonl`; no account name is baked in). Games with no decision
   rows get their own "no rows" length bucket instead of vanishing.
 - `paired.py` — drift-free build comparison across two same-window sessions on
   two accounts (THE way to compare builds on ladder; single-session implied

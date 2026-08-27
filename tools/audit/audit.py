@@ -2,7 +2,7 @@
 """Standard session audit CLI.
 
     python tools/audit/audit.py --log <grind-out.txt> --cache <replay-dir>
-        [--bot ExistingBalance376] [--decisions decisions.jsonl]
+        --bot <account name> [--decisions decisions.jsonl]
 
 Prints: record, implied strength (with the environment-term caveat), blown
 leads, loss taxonomy, WR by game length. Pass the decisions.jsonl of the bot
@@ -20,8 +20,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--log", required=True)
     ap.add_argument("--cache", required=True)
-    ap.add_argument("--bot", default="ExistingBalance376")
-    ap.add_argument("--decisions", default=DECISIONS_DEFAULT)
+    ap.add_argument("--bot", required=True, help="the account that played the log")
+    ap.add_argument("--decisions", default=DECISIONS_DEFAULT,
+                    help="that instance's decisions.jsonl (default: ./decisions.jsonl)")
     args = ap.parse_args()
 
     s = Session(args.log, args.cache, args.bot, args.decisions)
