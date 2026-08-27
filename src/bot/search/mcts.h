@@ -8,6 +8,13 @@
 
 namespace bot::mcts {
 
+// Legality fingerprint of a position: what each active may click right now
+// (lock state, recharge, Taunt / Heal Block / Throat Chop, switch vetoes).
+// Part of the child key so a node built under one lock state is never
+// descended with a state whose legal action set differs (the frozen action
+// lists would otherwise index a move the other state cannot make).
+uint64_t legalityKey(const search::SimState& s);
+
 // Root policy entry: one of OUR actions with its accumulated visit share.
 struct PolicyEntry {
     search::Action action;

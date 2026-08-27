@@ -143,20 +143,13 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
             actions.push_back({Action::Move, "", 0, false});  // the turn is lost
         } else {
             std::vector<std::string> pool = active.moves;
-            // Hard locks, strongest first: a two-turn move mid-charge and an
-            // Outrage-class rampage allow nothing else at all (not even a
-            // switch — see below); Encore and a Choice item narrow the pool.
-            if (!active.chargingMove.empty() && contains(active.moves, active.chargingMove)) {
-                pool = {active.chargingMove};
-            } else if (active.lockedMoveTurns > 0 && !active.lockedMove.empty() &&
-                       contains(active.moves, active.lockedMove)) {
-                pool = {active.lockedMove};
-            } else if (active.encored && !active.lastMove.empty() &&
-                       contains(active.moves, active.lastMove)) {
-                pool = {active.lastMove};
-            } else if (!active.choiceLock.empty() && isChoiceItem(active.c.item) &&
-                       !active.c.itemGone && contains(active.moves, active.choiceLock)) {
-                pool = {active.choiceLock};
+            // Hard locks, strongest first (search_internal.h lockedClick —
+            // the sim resolves any other click as this move): a two-turn
+            // move mid-charge and an Outrage-class rampage allow nothing
+            // else at all (not even a switch — see below); Encore and a
+            // held Choice item narrow the pool.
+            if (const std::string locked = lockedClick(active); !locked.empty()) {
+                pool = {locked};
             }
             const size_t before = actions.size();
             for (const auto& mId : pool) {

@@ -1900,9 +1900,16 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
     }
 
     // The move each side will actually click (a faster Encore can rewrite
-    // the slower side's before it resolves).
+    // the slower side's before it resolves). A click the mon's lock forbids
+    // (Choice / Encore / rampage / charge) resolves as the locked move.
     std::string clicks[2] = {ours.kind == Action::Move ? ours.moveId : std::string(),
                              theirs.kind == Action::Move ? theirs.moveId : std::string()};
+    for (int i = 0; i < 2; ++i) {
+        if (clicks[i].empty()) continue;
+        const SimSide& side = i == 0 ? next.us : next.them;
+        const std::string locked = lockedClick(side.mons[side.active]);
+        if (!locked.empty() && clicks[i] != locked) clicks[i] = locked;
+    }
     for (size_t idx = 0; idx < order.size(); ++idx) {
         const Turn& turn = order[idx];
         if (turn.action->kind != Action::Move || turn.action->moveId.empty()) continue;

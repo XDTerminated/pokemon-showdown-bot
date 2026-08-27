@@ -167,6 +167,26 @@ inline bool isTrappedBy(const SimMon& active, const SimMon* trapper) {
     return false;
 }
 
+// The move a lock forces on `m` this turn, or "" when it may choose freely.
+// Precedence matches legalActions: a two-turn move mid-charge, an Outrage
+// rampage, Encore (into lastMove), a HELD Choice item's lock. The sim's
+// runTurn resolves any other click as this move (closes the MCTS
+// frozen-action-list case: a node built under one lock state can be
+// descended with another — the illegal click now resolves legally instead
+// of executing a move the server would refuse).
+inline std::string lockedClick(const SimMon& m) {
+    if (!m.chargingMove.empty() && contains(m.moves, m.chargingMove)) return m.chargingMove;
+    if (m.lockedMoveTurns > 0 && !m.lockedMove.empty() && contains(m.moves, m.lockedMove)) {
+        return m.lockedMove;
+    }
+    if (m.encored && !m.lastMove.empty() && contains(m.moves, m.lastMove)) return m.lastMove;
+    if (!m.choiceLock.empty() && isChoiceItem(m.c.item) && !m.c.itemGone &&
+        contains(m.moves, m.choiceLock)) {
+        return m.choiceLock;
+    }
+    return std::string();
+}
+
 inline bool sideAlive(const SimSide& side) {
     for (const auto& m : side.mons) {
         if (!m.fainted()) return true;

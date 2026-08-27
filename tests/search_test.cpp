@@ -3704,5 +3704,35 @@ int main(int argc, char** argv) {
         CHECK(!endgameTurnChanceFree(fb, fbA, kNoopMove, dex));
     }
 
+    // --- Step 3: the sim enforces locks itself. A Choice-locked Great Tusk
+    // clicking Close Combat resolves as Earthquake; an Encored mon likewise;
+    // a Ditto-less check that a knocked-off Choice item frees the click. ---
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        SimState s;
+        SimMon tusk = makeMon(dex, "Great Tusk", 80, {"earthquake", "closecombat"});
+        tusk.c.item = "choiceband";
+        tusk.choiceLock = "earthquake";
+        s.us.mons.push_back(tusk);
+        s.them.mons.push_back(makeMon(dex, "Corviknight", 80, {"splash"}));  // EQ immune
+        const SimState locked = simulateTurn(s, {Action::Move, "closecombat", 0}, kNoopMove, dex);
+        CHECK(locked.them.mons[0].c.hpPercent == 100);  // the Earthquake did nothing
+        CHECK(locked.us.mons[0].lastMove == "earthquake");
+        SimState freed = s;
+        freed.us.mons[0].c.itemGone = true;  // Knock Off took the Band
+        CHECK(simulateTurn(freed, {Action::Move, "closecombat", 0}, kNoopMove, dex)
+                  .them.mons[0]
+                  .c.hpPercent < 100);
+        SimState enc = s;
+        enc.us.mons[0].c.item.clear();
+        enc.us.mons[0].choiceLock.clear();
+        enc.us.mons[0].encored = true;
+        enc.us.mons[0].encoreTurns = 2;
+        enc.us.mons[0].lastMove = "earthquake";
+        CHECK(simulateTurn(enc, {Action::Move, "closecombat", 0}, kNoopMove, dex)
+                  .them.mons[0]
+                  .c.hpPercent == 100);
+    }
+
     return finishSuite("search");
 }

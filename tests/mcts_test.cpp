@@ -104,5 +104,31 @@ int main(int argc, char** argv) {
         CHECK(seen);
     }
 
+    // --- Legality key: a Choice lock, an Encore, a charge, a Taunt each
+    // change the fingerprint; an unrelated HP change does not. ---
+    {
+        search::SimState s;
+        search::SimMon tusk = makeMon(dex, "Great Tusk", 80, {"earthquake", "closecombat"});
+        tusk.c.item = "choiceband";
+        s.us.mons.push_back(tusk);
+        s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));
+        const uint64_t base = mcts::legalityKey(s);
+        search::SimState hp = s;
+        hp.them.mons[0].c.hpPercent = 40;
+        CHECK(mcts::legalityKey(hp) == base);
+        search::SimState lock = s;
+        lock.us.mons[0].choiceLock = "earthquake";
+        CHECK(mcts::legalityKey(lock) != base);
+        search::SimState knocked = lock;
+        knocked.us.mons[0].c.itemGone = true;
+        CHECK(mcts::legalityKey(knocked) != mcts::legalityKey(lock));
+        search::SimState taunt = s;
+        taunt.them.mons[0].tauntTurns = 2;
+        CHECK(mcts::legalityKey(taunt) != base);
+        search::SimState charge = s;
+        charge.us.mons[0].chargingMove = "earthquake";
+        CHECK(mcts::legalityKey(charge) != base);
+    }
+
     return finishSuite("mcts");
 }
