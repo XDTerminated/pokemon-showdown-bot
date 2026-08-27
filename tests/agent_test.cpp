@@ -2574,5 +2574,178 @@ int main(int argc, char** argv) {
         CHECK(j2["candidates"][0]["worlds"].size() == 4);
     }
 
+    // --- Step 3 / S5: contradictory evidence relaxes item -> ability -> tera
+    // instead of collapsing the mon to its revealed moves with no ability and
+    // no item. ---
+    {
+        // Garchomp with a Frisked Air Balloon: no role carries it. The item is
+        // dropped, the moves-compatible roles stand.
+        battle::ObservedPokemon chomp;
+        chomp.species = "Garchomp";
+        chomp.details = "Garchomp, L74";
+        chomp.moves = {"swordsdance"};  // Setup Sweeper only
+        chomp.originalItem = "airballoon";
+        const battle::PredictedSet p = battle::predictSet(chomp, dex);
+        CHECK(contains(p.possibleMoves, "swordsdance"));
+        CHECK(p.possibleMoves.size() > 1);  // the role's whole pool, not one move
+        CHECK(contains(p.possibleAbilities, "roughskin"));
+        CHECK(!contains(p.possibleMoves, "stealthrock"));  // Fast Support still excluded
+        std::mt19937 rng(5);
+        const battle::SampledRevealed r = battle::sampleRevealedSet(chomp, dex, rng);
+        CHECK(r.moves.size() == 4 && r.ability == "roughskin");
+        // Ability contradicted too (a wrong read): the ability falls next, the
+        // revealed move still narrows the roles.
+        chomp.ability = "levitate";
+        const battle::PredictedSet q = battle::predictSet(chomp, dex);
+        CHECK(contains(q.possibleMoves, "swordsdance") && q.possibleMoves.size() > 1);
+        CHECK(!contains(q.possibleMoves, "stealthrock"));
+        // Everything contradicted, even the tera: the role union is the floor
+        // and the revealed move is always in it.
+        chomp.moves = {"tackle"};  // in no Garchomp role
+        chomp.teraType = "Bug";
+        const battle::PredictedSet u = battle::predictSet(chomp, dex);
+        CHECK(contains(u.possibleMoves, "tackle"));
+        CHECK(contains(u.possibleMoves, "stealthrock") && contains(u.possibleMoves, "swordsdance"));
+        // Species missing from the data: the revealed moves alone.
+        battle::ObservedPokemon unknown;
+        unknown.species = "Missingno";
+        unknown.details = "Missingno, L80";
+        unknown.moves = {"tackle"};
+        CHECK(battle::predictSet(unknown, dex).possibleMoves == std::vector<std::string>{"tackle"});
+        // Strict fit (the Zoroark disproof test) is NOT relaxed.
+        CHECK(!battle::anyRoleCompatible(chomp, dex));
+        battle::ObservedPokemon clean;
+        clean.species = "Garchomp";
+        clean.details = "Garchomp, L74";
+        clean.moves = {"swordsdance"};
+        CHECK(battle::anyRoleCompatible(clean, dex));
+    }
+
+    // --- Step 3 / S6: a knocked-off item is never re-pinned as held, and a
+    // Booster Energy popped on an EARLIER stay does not re-arm on re-entry. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-s6\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n";
+        battle::Request req;
+        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
+        bot::SmartAgent agent(dex, 2, true, 200, 2);
+        // Ditto's only item is a Choice Scarf: knocked off, the root must not
+        // hand it back (1.5x Speed + a lock on an itemless mon).
+        const battle::BattleState knocked =
+            makeState(base +
+                      "|switch|p2a: Foe|Ditto, L87|100/100\n"
+                      "|turn|1\n"
+                      "|move|p1a: Us|Knock Off|p2a: Foe\n"
+                      "|-damage|p2a: Foe|80/100\n"
+                      "|-enditem|p2a: Foe|Choice Scarf|[from] move: Knock Off|[of] p1a: Us\n"
+                      "|turn|2\n");
+        const bot::search::SimState sim = agent.buildRootSim(req, knocked);
+        CHECK(sim.them.mons[sim.them.active].c.itemGone);
+        CHECK(sim.them.mons[sim.them.active].c.item.empty());
+        // Booster Energy: active during the stay it popped ...
+        const std::string tusk = base +
+                                 "|switch|p2a: Foe|Great Tusk, L77|100/100\n"
+                                 "|-enditem|p2a: Foe|Booster Energy\n"
+                                 "|-activate|p2a: Foe|ability: Protosynthesis|[fromitem]\n"
+                                 "|-start|p2a: Foe|protosynthesisatk\n"
+                                 "|turn|1\n";
+        const battle::BattleState popped = makeState(tusk);
+        const bot::search::SimState s1 = agent.buildRootSim(req, popped);
+        CHECK(s1.them.mons[s1.them.active].c.boosterActivated);
+        // ... but not on a later re-entry.
+        const battle::BattleState reentered = makeState(tusk +
+                                                        "|switch|p2a: Other|Blissey, L85|100/100\n"
+                                                        "|turn|2\n"
+                                                        "|switch|p2a: Foe|Great Tusk, L77|100/100\n"
+                                                        "|turn|3\n");
+        const bot::search::SimState s2 = agent.buildRootSim(req, reentered);
+        CHECK(!s2.them.mons[s2.them.active].c.boosterActivated);
+        CHECK(s2.them.mons[s2.them.active].c.itemGone);
+    }
+
+    // --- Step 3 / S13: the Boots read needs hazards that could have chipped
+    // the arrival. Spikes alone say nothing about a Flying-type; Stealth
+    // Rock does. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-s13\n"
+            "|player|p1|OurBot|169|\n"
+            "|player|p2|Enemy|170|1200\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Lead|Blissey, L85|100/100\n";
+        const battle::BattleState spikes =
+            makeState(base +
+                      "|-sidestart|p2: Enemy|Spikes\n"
+                      "|switch|p2a: Foe|Tornadus-Therian, L79|100/100\n"
+                      "|turn|2\n");
+        const battle::PredictedSet ps = battle::predictSet(spikes.opponentTeam()[1], dex);
+        CHECK(ps.possibleItems.size() > 1);  // Specs / AV still on the table
+        const battle::BattleState rocks =
+            makeState(base +
+                      "|-sidestart|p2: Enemy|move: Stealth Rock\n"
+                      "|switch|p2a: Foe|Tornadus-Therian, L79|100/100\n"
+                      "|turn|2\n");
+        const battle::PredictedSet pr = battle::predictSet(rocks.opponentTeam()[1], dex);
+        CHECK(pr.possibleItems == std::vector<std::string>{"heavydutyboots"});
+        // A grounded arrival over Spikes still reads Boots.
+        const battle::BattleState grounded = makeState(base +
+                                                       "|-sidestart|p2: Enemy|Spikes\n"
+                                                       "|switch|p2a: Foe|Chien-Pao, L72|100/100\n"
+                                                       "|turn|2\n");
+        const battle::PredictedSet pg = battle::predictSet(grounded.opponentTeam()[1], dex);
+        CHECK(pg.possibleItems == std::vector<std::string>{"heavydutyboots"});
+    }
+
+    // --- Step 3 / S9: the Zoroark world respects the family clause, is
+    // disproved by a revealed item that fits no Zoroark role, and keeps the
+    // disguise species on the bench. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-zoro2\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n";
+        battle::Request req;
+        req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
+        bot::SmartAgent agent(dex, 2, true, 200, 2);
+        // Baseline: Great Tusk with nothing revealed -> the world IS Zoroark
+        // and Great Tusk sits on the bench, one hidden slot consumed.
+        const battle::BattleState fresh =
+            makeState(base + "|switch|p2a: Foe|Great Tusk, L77|100/100\n|turn|1\n");
+        agent.choose(req, fresh);
+        const bot::search::SimState zw =
+            agent.sampleWorld(agent.buildRootSim(req, fresh), fresh, 1);
+        CHECK(zw.them.mons[zw.them.active].c.species.rfind("Zoroark", 0) == 0);
+        bool tuskOnBench = false;
+        for (size_t i = 0; i < zw.them.mons.size(); ++i) {
+            if (i != zw.them.active && zw.them.mons[i].c.species == "Great Tusk")
+                tuskOnBench = true;
+        }
+        CHECK(tuskOnBench);
+        CHECK(zw.them.mons.size() == 6 && zw.them.hiddenCount == 0);
+        // Family clause: a revealed Zoroark-Hisui rules the Unova one out too.
+        const battle::BattleState hisui = makeState(base +
+                                                    "|switch|p2a: Zo|Zoroark-Hisui, L80|100/100\n"
+                                                    "|switch|p2a: Foe|Great Tusk, L77|100/100\n"
+                                                    "|turn|2\n");
+        agent.choose(req, hisui);
+        const bot::search::SimState hw =
+            agent.sampleWorld(agent.buildRootSim(req, hisui), hisui, 1);
+        CHECK(hw.them.mons[hw.them.active].c.species == "Great Tusk");
+        // Disproof by item: a Frisked Leftovers fits no Zoroark role.
+        const battle::BattleState frisked =
+            makeState(base +
+                      "|switch|p2a: Foe|Great Tusk, L77|100/100\n"
+                      "|-item|p2a: Foe|Leftovers|[from] ability: Frisk|[of] p1a: Us\n"
+                      "|turn|1\n");
+        agent.choose(req, frisked);
+        const bot::search::SimState fw =
+            agent.sampleWorld(agent.buildRootSim(req, frisked), frisked, 1);
+        CHECK(fw.them.mons[fw.them.active].c.species == "Great Tusk");
+    }
+
     return finishSuite("agent");
 }

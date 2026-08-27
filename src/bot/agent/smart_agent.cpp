@@ -123,9 +123,6 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
         !mon.ability.empty()
             ? mon.ability
             : (predicted.possibleAbilities.size() == 1 ? predicted.possibleAbilities[0] : "");
-    c.item = !mon.item.empty()
-                 ? mon.item
-                 : (predicted.possibleItems.size() == 1 ? predicted.possibleItems[0] : "");
     // Only a CONSUMED or knocked-off item proves they are holding nothing; an
     // unknown item is still an item (every randbats set carries one), so an
     // unpinned c.item must not read as "no item" to Knock Off.
@@ -134,9 +131,16 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     // role item list is "known itemless", not "unknown item"): Acrobatics
     // reads 110 and Knock Off gains nothing.
     if (mon.item.empty() && mon.lastItem.empty() && predicted.knownItemless) c.itemGone = true;
-    // A Booster Energy popped on entry keeps its Protosynthesis / Quark Drive
-    // boost until the mon leaves the field.
-    if (mon.active && mon.lastItem == "boosterenergy") c.boosterActivated = true;
+    // The single-candidate pin only while the item is UNKNOWN: a knocked-off
+    // Scarf re-pinned as held gave an itemless mon 1.5x Speed and a Choice
+    // lock in every world (S6). itemGone and a non-empty item never coexist.
+    c.item = !mon.item.empty()                                      ? mon.item
+             : (!c.itemGone && predicted.possibleItems.size() == 1) ? predicted.possibleItems[0]
+                                                                    : "";
+    // A Booster Energy popped THIS stay keeps its Protosynthesis / Quark
+    // Drive boost until the mon leaves the field; a re-entry has no booster
+    // to pop (S6 — lastItem alone re-armed it on every stay).
+    if (mon.active && mon.boosterPoppedThisStay) c.boosterActivated = true;
     // Disguise approximation: any HP loss means the disguise is gone.
     if (c.hpPercent < 100) c.disguiseBusted = true;
     // Transformed Ditto IS our mon: stats (not HP), types, weight copied at

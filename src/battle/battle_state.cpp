@@ -468,7 +468,12 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // |-ability|p2a: Foe|Intimidate|boost. A traced ability is announced
         // as |-ability|p2a: Foe|<copied>|Trace|[from] ability: Trace|[of] ...:
         // the mon's OWN ability is Trace, which is what set inference wants.
-        if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
+        // A transformed mon (Imposter Ditto) announces the COPIED ability
+        // (Intimidate, Pressure, Drought): file nothing on its own record —
+        // Ditto's only role would become incompatible and the set collapse
+        // (S5/S8). The `move` handler carries the same guard.
+        if (ObservedPokemon* mon = findOpponent(args[0]);
+            mon && args.size() > 1 && mon->transformedInto.empty()) {
             const std::string* from = protocol::fromTag(args, 2);
             mon->ability =
                 from && from->find("Trace") != std::string::npos ? "trace" : util::toId(args[1]);
@@ -485,7 +490,15 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             const std::string* from = protocol::fromTag(args, 2);
             const bool trick = from && (from->find("Trick") != std::string::npos ||
                                         from->find("Switcheroo") != std::string::npos);
-            if (trick) {
+            // A STOLEN item (Magician / Pickpocket / Thief / Covet) came from
+            // our mon: it is held now but says nothing about the generated
+            // set (S14 — it used to become originalItem and collapse every
+            // role, S5).
+            const bool stolen = from && (from->find("Magician") != std::string::npos ||
+                                         from->find("Pickpocket") != std::string::npos ||
+                                         from->find("Thief") != std::string::npos ||
+                                         from->find("Covet") != std::string::npos);
+            if (trick || stolen) {
                 mon->item = id;
                 mon->itemSwapped = true;
             } else {
@@ -500,6 +513,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             mon->lastItem = id;
             if (!mon->itemSwapped && mon->originalItem.empty()) mon->originalItem = id;
             mon->item.clear();
+            if (id == "boosterenergy") mon->boosterPoppedThisStay = true;
             const std::string* from = protocol::fromTag(args, 2);
             if (from && (from->find("Trick") != std::string::npos ||
                          from->find("Switcheroo") != std::string::npos)) {
@@ -627,6 +641,8 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
         mon.substitute = mon.leechSeed = mon.confused = mon.encored = false;
         mon.transformedInto.clear();  // Transform ends on switch-out
         mon.transformedLevel = 0;
+        mon.boosterPoppedThisStay = false;  // the Booster boost ends with the stay (S6)
+
         mon.typesOverride.clear();  // typechange reverts on switch-out
         // Leaving the field ends a Choice lock: the OUTGOING mon's lastMove
         // must not follow it to the bench (S12; predictSet collapsed a
@@ -661,6 +677,7 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
     if (oppConditions_.stealthRock || oppConditions_.spikes > 0) {
         mon->enteredWithHazards = true;  // if no chip follows -> likely Boots
     }
+    if (oppConditions_.stealthRock) mon->enteredWithStealthRock = true;
 }
 
 void BattleState::handleReplace(const std::vector<std::string>& args) {
@@ -829,7 +846,9 @@ void BattleState::harvestSourceTags(const protocol::Message& msg) {
     ObservedPokemon* mon = findOpponent(holder);
     if (!mon) return;
     if (isAbility) {
-        mon->ability = named;
+        // Transformed: the sourced ability is the copied one (S8). Imposter
+        // itself is announced on the |-transform| line and IS Ditto's own.
+        if (mon->transformedInto.empty() || named == "imposter") mon->ability = named;
     } else if (msg.type != "-enditem") {
         noteItem(*mon, named);
     }

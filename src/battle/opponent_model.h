@@ -31,6 +31,13 @@ struct PredictedSet {
 // "revealed info only" for species missing from the randbats data.
 PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex);
 
+// STRICT fit: some role of the species carries every revealed move, the
+// revealed ability, the generated item and the tera type. predictSet /
+// sampleRevealedSet relax contradictory evidence (S5); this does not -- it is
+// the disproof test (the Zoroark world: a revealed Rough Skin or a Frisked
+// Rocky Helmet fits no Zoroark role, S9). False for a species without data.
+bool anyRoleCompatible(const ObservedPokemon& mon, const data::Dex& dex);
+
 // Turn-order Choice Scarf read (battle_manager::observeTurnOrder): true when
 // something OTHER than a Scarf can explain `opp` moving before us at equal
 // dex priority with `firstMoveId` — Trick Room, any weather (Swift Swim
@@ -52,8 +59,10 @@ bool speedExplainedWithoutScarf(const BattleState& state, const ObservedPokemon&
 // item come from the SAME role (a Wallbreaker's Choice Band never pairs with
 // a Bulky Setup's Sitrus Berry). Cross-role unions produce combinations no
 // real set runs, and pool-wide pins collapsed every sampled world into the
-// same one. Falls back to the revealed moves alone when no role matches. A
-// Choice lock does not narrow the draw: the sim tracks the lock itself.
+// same one. Contradictory evidence relaxes item -> ability -> tera before
+// the whole role list stands in (S5); only a species without data falls
+// back to the revealed moves alone. A Choice lock does not narrow the draw:
+// the sim tracks the lock itself.
 struct SampledRevealed {
     std::vector<std::string> moves;
     std::string ability;  // id, empty when unknown

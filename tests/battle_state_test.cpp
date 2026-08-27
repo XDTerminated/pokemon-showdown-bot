@@ -881,5 +881,71 @@ int main() {
         CHECK(st.ourTypesOverride().empty());  // reverts on switch-out
     }
 
+    // --- Step 3 / S8 + S14: a transformed Ditto's announced ability is the
+    // copied one (nothing is filed on Ditto's record); a stolen item is held
+    // but is not the generated item. ---
+    {
+        const std::string base =
+            ">battle-gen9randombattle-s8\n"
+            "|player|p1|OurBot|169|\n"
+            "|player|p2|Enemy|170|1200\n"
+            "|switch|p1a: Us|Gyarados, L80|100/100\n"
+            "|switch|p2a: Foe|Cramorant, L86|100/100\n";
+        auto feed = [&](const std::string& extra) {
+            battle::BattleState st;
+            for (const auto& msg : protocol::parseFrame(base + extra)) {
+                st.observe(msg, "ourbot");
+            }
+            return st;
+        };
+        battle::BattleState st = feed(
+            "|switch|p2a: Blob|Ditto, L87|100/100\n"
+            "|-transform|p2a: Blob|p1a: Us|[from] ability: Imposter\n"
+            "|-ability|p2a: Blob|Intimidate|boost\n"
+            "|-unboost|p1a: Us|atk|1\n");
+        CHECK(st.opponentTeam().back().transformedInto == "Gyarados");
+        CHECK(st.opponentTeam().back().ability == "imposter");  // Imposter is its own
+        // Sourced announcements while transformed: same guard.
+        st = feed(
+            "|switch|p2a: Blob|Ditto, L87|100/100\n"
+            "|-transform|p2a: Blob|p1a: Us|[from] ability: Imposter\n"
+            "|-weather|SunnyDay|[from] ability: Drought|[of] p2a: Blob\n");
+        CHECK(st.opponentTeam().back().ability == "imposter");
+        // Mutation control: an untransformed mon still files its announcement.
+        st = feed("|-ability|p2a: Foe|Gulp Missile\n");
+        CHECK(st.opponentTeam()[0].ability == "gulpmissile");
+        // S14: Magician / Thief.
+        st = feed("|-item|p2a: Foe|Leftovers|[from] ability: Magician|[of] p1a: Us\n");
+        CHECK(st.opponentTeam()[0].item == "leftovers");
+        CHECK(st.opponentTeam()[0].originalItem.empty());
+        CHECK(st.opponentTeam()[0].itemSwapped);
+        st = feed("|-item|p2a: Foe|Leftovers|[from] move: Thief|[of] p1a: Us\n");
+        CHECK(st.opponentTeam()[0].originalItem.empty());
+        // Mutation control: a Frisked item IS the generated one.
+        st = feed("|-item|p2a: Foe|Leftovers|[from] ability: Frisk|[of] p1a: Us\n");
+        CHECK(st.opponentTeam()[0].originalItem == "leftovers");
+        // S13 flag: Stealth Rock on entry vs Spikes only.
+        st = feed(
+            "|-sidestart|p2: Enemy|Spikes\n"
+            "|switch|p2a: T|Tornadus-Therian, L79|100/100\n");
+        CHECK(st.opponentTeam().back().enteredWithHazards);
+        CHECK(!st.opponentTeam().back().enteredWithStealthRock);
+        st = feed(
+            "|-sidestart|p2: Enemy|move: Stealth Rock\n"
+            "|switch|p2a: T|Tornadus-Therian, L79|100/100\n");
+        CHECK(st.opponentTeam().back().enteredWithStealthRock);
+        // S6 flag: Booster popped this stay, cleared on switch-out.
+        st = feed(
+            "|switch|p2a: T|Great Tusk, L77|100/100\n"
+            "|-enditem|p2a: T|Booster Energy\n");
+        CHECK(st.opponentTeam().back().boosterPoppedThisStay);
+        st = feed(
+            "|switch|p2a: T|Great Tusk, L77|100/100\n"
+            "|-enditem|p2a: T|Booster Energy\n"
+            "|switch|p2a: Foe|Cramorant, L86|100/100\n");
+        CHECK(!st.opponentTeam().back().boosterPoppedThisStay);
+        CHECK(st.opponentTeam().back().lastItem == "boosterenergy");
+    }
+
     return finishSuite("battle-state");
 }

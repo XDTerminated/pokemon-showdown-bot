@@ -28,11 +28,18 @@ bool containsId(const std::vector<std::string>& displayNames, const std::string&
     return false;
 }
 
-bool roleCompatible(const data::RandbatsRole& role, const ObservedPokemon& mon) {
+// Which reveals a compatibility check may IGNORE (S5 relaxation order).
+enum Relax : unsigned { kRelaxNone = 0, kRelaxItem = 1, kRelaxAbility = 2, kRelaxTera = 4 };
+
+bool roleCompatible(const data::RandbatsRole& role, const ObservedPokemon& mon,
+                    unsigned relax = kRelaxNone) {
     for (const auto& moveId : mon.moves) {
         if (!contains(role.moves, moveId)) return false;  // role.moves already ids
     }
-    if (!mon.ability.empty() && !containsId(role.abilities, mon.ability)) return false;
+    if (!(relax & kRelaxAbility) && !mon.ability.empty() &&
+        !containsId(role.abilities, mon.ability)) {
+        return false;
+    }
     // Item evidence is the item the SET was generated with: the first item
     // revealed outside a Trick (originalItem). A Tricked-in item says nothing
     // about the set; an item never seen before a Trick leaves no evidence.
@@ -40,9 +47,33 @@ bool roleCompatible(const data::RandbatsRole& role, const ObservedPokemon& mon) 
                                 : mon.itemSwapped         ? std::string()
                                 : !mon.item.empty()       ? mon.item
                                                           : mon.lastItem;
-    if (!itemId.empty() && !containsId(role.items, itemId)) return false;
-    if (!mon.teraType.empty() && !contains(role.teraTypes, mon.teraType)) return false;
+    if (!(relax & kRelaxItem) && !itemId.empty() && !containsId(role.items, itemId)) return false;
+    if (!(relax & kRelaxTera) && !mon.teraType.empty() && !contains(role.teraTypes, mon.teraType)) {
+        return false;
+    }
     return true;
+}
+
+// The roles a revealed mon can be running. Contradictory evidence (a stale
+// data file, a wrong Scarf read, an item that reached them from us) used to
+// leave NO role and collapse the mon to its revealed moves with no ability
+// and no item -- a one-move, no-threat model of a full set (S5). Constraints
+// are dropped in order -- item, then ability, then tera -- before the whole
+// role list stands in: the revealed MOVES are the one reading that cannot
+// be wrong, and the species' role union is the floor for what it can throw.
+std::vector<const data::RandbatsRole*> compatibleRoles(const data::RandbatsSet& set,
+                                                       const ObservedPokemon& mon) {
+    std::vector<const data::RandbatsRole*> out;
+    constexpr unsigned kOrder[] = {kRelaxNone, kRelaxItem, kRelaxItem | kRelaxAbility,
+                                   kRelaxItem | kRelaxAbility | kRelaxTera};
+    for (unsigned relax : kOrder) {
+        for (const auto& role : set.roles) {
+            if (roleCompatible(role, mon, relax)) out.push_back(&role);
+        }
+        if (!out.empty()) return out;
+    }
+    for (const auto& role : set.roles) out.push_back(&role);
+    return out;
 }
 
 bool isAttackMove(const data::MoveData* m) {
@@ -214,8 +245,8 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
         bool firstRole = true;
         bool anyNonFourPool = false;
         bool anyRole = false, anyRoleWithItems = false;
-        for (const auto& role : set->roles) {
-            if (!roleCompatible(role, mon)) continue;
+        for (const data::RandbatsRole* rolePtr : compatibleRoles(*set, mon)) {
+            const data::RandbatsRole& role = *rolePtr;
             anyRole = true;
             if (!role.items.empty()) anyRoleWithItems = true;
             for (const auto& m : role.moves) addUnique(predicted.possibleMoves, m);
@@ -257,17 +288,22 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
         predicted.knownItemless = anyRole && !anyRoleWithItems;
     }
 
-    // Every role got filtered out (stale data / unusual set) or species unknown:
-    // trust what we've actually seen.
-    if (predicted.possibleMoves.empty()) predicted.possibleMoves = mon.moves;
+    // Species unknown: trust what we've actually seen. The revealed moves are
+    // always in the union (a relaxed role fit is a superset of them by
+    // construction; a species missing from the data has nothing else).
+    for (const auto& m : mon.moves) addUnique(predicted.possibleMoves, m);
     if (!mon.ability.empty()) predicted.possibleAbilities = {mon.ability};
     if (!mon.item.empty()) predicted.possibleItems = {mon.item};
     if (!mon.teraType.empty()) predicted.possibleTeraTypes = {mon.teraType};
 
     // Heavy-Duty Boots inference from hazard chip (foul-play's trick): entering
     // over our hazards without taking chip means Boots (barring Magic Guard);
-    // taking chip rules Boots out.
-    if (mon.item.empty()) {
+    // taking chip rules Boots out. Only while the item is UNKNOWN: a consumed
+    // or knocked-off item (lastItem) is not re-pinned as held (S6). And only
+    // when the hazards could have chipped it at all (S13): Spikes miss an
+    // ungrounded arrival -- Flying type, a possible Levitate or Air Balloon --
+    // while Stealth Rock chips everything.
+    if (mon.item.empty() && mon.lastItem.empty()) {
         if (mon.tookEntryHazardDamage) {
             predicted.possibleItems.erase(
                 std::remove(predicted.possibleItems.begin(), predicted.possibleItems.end(),
@@ -275,7 +311,15 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
                 predicted.possibleItems.end());
         } else if (mon.enteredWithHazards && contains(predicted.possibleItems, "heavydutyboots") &&
                    !containsId(predicted.possibleAbilities, "magicguard")) {
-            predicted.possibleItems = {"heavydutyboots"};
+            bool grounded = true;
+            if (const data::Species* sp = dex.species(mon.species)) {
+                for (const auto& t : sp->types) grounded = grounded && t != "Flying";
+            }
+            if (containsId(predicted.possibleAbilities, "levitate")) grounded = false;
+            if (contains(predicted.possibleItems, "airballoon")) grounded = false;
+            if (mon.enteredWithStealthRock || grounded) {
+                predicted.possibleItems = {"heavydutyboots"};
+            }
         }
     }
 
@@ -296,6 +340,15 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
     // exhaustion does not change.
     dropExhaustedMoves(predicted.possibleMoves, mon, dex);
     return predicted;
+}
+
+bool anyRoleCompatible(const ObservedPokemon& mon, const data::Dex& dex) {
+    const data::RandbatsSet* set = dex.randbats(mon.species);
+    if (!set) return false;
+    for (const auto& role : set->roles) {
+        if (roleCompatible(role, mon)) return true;
+    }
+    return false;
 }
 
 bool speedExplainedWithoutScarf(const BattleState& state, const ObservedPokemon& opp,
@@ -331,12 +384,8 @@ SampledRevealed sampleRevealedSet(const ObservedPokemon& mon, const data::Dex& d
     out.item = mon.item;
     const data::RandbatsSet* set = dex.randbats(mon.species);
     std::vector<const data::RandbatsRole*> compatible;
-    if (set) {
-        for (const auto& role : set->roles) {
-            if (roleCompatible(role, mon)) compatible.push_back(&role);
-        }
-    }
-    // Species unknown or every role filtered out: revealed info only.
+    if (set) compatible = compatibleRoles(*set, mon);  // relaxed, never empty (S5)
+    // Species unknown: revealed info only.
     if (!compatible.empty()) {
         const data::RandbatsRole& role =
             *compatible[std::uniform_int_distribution<size_t>(0, compatible.size() - 1)(rng)];
