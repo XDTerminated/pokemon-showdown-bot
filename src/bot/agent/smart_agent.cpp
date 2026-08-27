@@ -1698,5 +1698,3 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
 }
 
 }  // namespace bot
-
-
