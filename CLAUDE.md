@@ -511,3 +511,10 @@ As of 2026-08-11:
    the automated session was not permitted to register a task). NEXT:
    Step 1 (fix31 correctness one-liners), then Step 2 (Phase 0 inside the
    fix31 binary), then the fix31 gauntlet vs fix30.
+   **Step 3A (branch step3/state) DONE 2026-08-27**: BattleState tracks
+   what the log exposes — S18 timers (Taunt/Encore/Yawn/tox/sleep/Salt
+   Cure/recharge, screens/Tailwind/weather/terrain/Trick Room remaining
+   turns), the stored Request + our PP ledger, root import of all of it;
+   S16/S7/S17 (`SimMon::fullMoves`), protocol LOW items, S10 drag/cant
+   records. Population rates re-measured (docs/profile-rates-2026-08-26.md,
+   constants unchanged); mutation sets 1+2 (17 mutations) all caught.
