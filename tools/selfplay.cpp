@@ -102,7 +102,7 @@ search::SimMon fromSampled(const battle::SampledOpponent& s, const data::Dex& de
     m.c.item = s.item;
     m.c.itemGone = s.item.empty();
     m.moves = s.moves;
-    m.pendingTeraType = s.teraType;
+    m.pendingTeraType = data::typeFromName(s.teraType);
     return m;
 }
 
@@ -273,9 +273,10 @@ public:
                 const search::SimMon& actor = postS.mons[expected[s]];
                 const search::SimMon& preActor = preS.mons[expected[s]];
                 if (acts[s].kind == search::Action::Move) {
-                    if (acts[s].tera && preActor.c.teraType.empty() && !actor.c.teraType.empty()) {
+                    if (acts[s].tera && preActor.c.teraType == data::Type::None &&
+                        actor.c.teraType != data::Type::None) {
                         lines += "|-terastallize|" + ident(s, expected[s]) + "|" +
-                                 actor.c.teraType + "\n";
+                                 std::string(data::typeName(actor.c.teraType)) + "\n";
                     }
                     const bool acted = actor.lastMove == acts[s].moveId ||
                                        (actor.fainted() && !preActor.fainted());
@@ -529,8 +530,9 @@ private:
             slot.moves = m.moves;
             slot.item = m.c.itemGone ? "" : m.c.item;
             slot.ability = m.c.ability;
-            slot.teraType = m.c.teraType.empty() ? m.pendingTeraType : m.c.teraType;
-            slot.terastallized = !m.c.teraType.empty();
+            slot.teraType = std::string(data::typeName(
+                m.c.teraType == data::Type::None ? m.pendingTeraType : m.c.teraType));
+            slot.terastallized = m.c.teraType != data::Type::None;
             slot.stats = {m.c.stats.atk, m.c.stats.def, m.c.stats.spa, m.c.stats.spd,
                           m.c.stats.spe};
             r.team.push_back(std::move(slot));
@@ -558,8 +560,8 @@ private:
             r.moves.push_back({id, std::max(0, left), disabled});
         }
         if (!anyUsable) r.moves = {{"struggle", 1, false}};
-        if (s.teraAvailable && !s.teraUsed && !active.pendingTeraType.empty()) {
-            r.teraType = active.pendingTeraType;
+        if (s.teraAvailable && !s.teraUsed && active.pendingTeraType != data::Type::None) {
+            r.teraType = std::string(data::typeName(active.pendingTeraType));
         }
         return r;
     }

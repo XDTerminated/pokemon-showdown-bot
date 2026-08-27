@@ -127,10 +127,10 @@ SimMon toSimMon(const battle::ObservedPokemon& p, const battle::Boosts* boosts,
     }
     if (!p.typesOverride.empty()) {
         m.baseTypes = m.c.types;
-        m.c.types = p.typesOverride;
+        m.c.types = data::TypeList(p.typesOverride);
         m.c.proteanUsed = true;
     }
-    m.c.teraType = p.teraType;
+    m.c.teraType = data::typeFromName(p.teraType);
     if (boosts) m.c.boosts = *boosts;
     m.c.status = p.status;
     m.c.hpPercent = p.fainted ? 0 : p.hpPercent();
@@ -457,7 +457,7 @@ private:
                 sm.c.status.clear();
                 sm.substitute = sm.leechSeed = sm.confused = sm.encored = false;
                 sm.lastMove.clear();
-                sm.c.teraType.clear();
+                sm.c.teraType = data::Type::None;
                 s.mons.push_back(std::move(sm));
             }
             s.active = act;
@@ -498,8 +498,8 @@ private:
             const auto& team = viewOf(live_, side).opponentTeam();
             for (const auto& mon : team) {
                 if (mon.species == s.mons[s.active].c.species && !mon.teraType.empty()) {
-                    s.mons[s.active].pendingTeraType = mon.teraType;
-                    s.mons[s.active].c.teraType.clear();
+                    s.mons[s.active].pendingTeraType = data::typeFromName(mon.teraType);
+                    s.mons[s.active].c.teraType = data::Type::None;
                     s.teraAvailable = true;
                     s.teraUsed = false;
                 }

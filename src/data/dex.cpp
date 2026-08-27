@@ -61,7 +61,7 @@ void Dex::loadPokedex(const std::string& dataDir) {
     for (const auto& [id, entry] : pokedex.items()) {
         Species s;
         s.name = entry.value("name", id);
-        s.types = stringList(entry.value("types", nlohmann::json::array()));
+        s.types = TypeList(stringList(entry.value("types", nlohmann::json::array())));
         s.weightkg = entry.value("weightkg", 0.0);
         s.nfe = entry.contains("evos") && entry["evos"].is_array() && !entry["evos"].empty();
         if (entry.contains("baseStats")) {
@@ -79,7 +79,8 @@ void Dex::loadMoves(const std::string& dataDir) {
     for (const auto& [id, entry] : moves.items()) {
         MoveData m;
         m.name = entry.value("name", id);
-        m.type = entry.value("type", "Normal");
+        m.id = MoveId::intern(id);
+        m.type = typeFromName(entry.value("type", "Normal"));
         m.basePower = entry.value("basePower", 0);
         m.pp = entry.value("pp", 0);
         m.priority = entry.value("priority", 0);
@@ -389,9 +390,16 @@ void Dex::loadAbilities(const std::string& dataDir) {
 
 void Dex::loadTypeChart(const std::string& dataDir) {
     const auto chart = loadJsonFile(dataDir + "/typechart.json");
+    for (auto& row : typeChart_) {
+        for (double& cell : row) cell = 1.0;
+    }
     for (const auto& [attacker, row] : chart.items()) {
+        const Type a = typeFromName(attacker);
+        if (a == Type::Unknown) continue;
         for (const auto& [defender, mult] : row.items()) {
-            typeChart_[attacker][defender] = mult.get<double>();
+            const Type d = typeFromName(defender);
+            if (d == Type::Unknown) continue;
+            typeChart_[static_cast<int>(a)][static_cast<int>(d)] = mult.get<double>();
         }
     }
 }
@@ -472,19 +480,6 @@ const ItemData* Dex::item(const std::string& nameOrId) const {
 const AbilityData* Dex::ability(const std::string& nameOrId) const {
     auto it = abilities_.find(util::toId(nameOrId));
     return it == abilities_.end() ? nullptr : &it->second;
-}
-
-double Dex::effectiveness(const std::string& attackType,
-                          const std::vector<std::string>& defenderTypes) const {
-    auto row = typeChart_.find(attackType);
-    if (row == typeChart_.end()) return 1.0;
-
-    double mult = 1.0;
-    for (const auto& defType : defenderTypes) {
-        auto cell = row->second.find(defType);
-        if (cell != row->second.end()) mult *= cell->second;
-    }
-    return mult;
 }
 
 }  // namespace data

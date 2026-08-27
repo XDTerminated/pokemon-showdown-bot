@@ -227,13 +227,13 @@ int main(int argc, char** argv) {
 
     // Tera defender: EQ vs Heatran tera'd to Grass is 0.5x, not 4x.
     Combatant teraHeatran = heatran;
-    teraHeatran.teraType = "Grass";
+    teraHeatran.teraType = data::Type::Grass;
     auto teraDef = battle::calc::estimateDamage(garchomp, teraHeatran, *earthquake, dex);
     CHECK(teraDef.maxDamage < tv3b.maxDamage / 4);
 
     // Tera attacker matching original type: STAB becomes 2.0 (damage grows).
     Combatant teraChomp = garchomp;
-    teraChomp.teraType = "Ground";
+    teraChomp.teraType = data::Type::Ground;
     auto teraAtk = battle::calc::estimateDamage(teraChomp, toxapex, *earthquake, dex);
     CHECK(teraAtk.maxDamage > tv2.maxDamage);
 
@@ -327,7 +327,7 @@ int main(int argc, char** argv) {
     // --- Form-dependent move types (regression: Ivy Cudgel data-typed Grass
     // always; the bot switched Water Absorb Cacturne OUT of a Wellspring one) ---
     const auto* ivycudgel = dex.move("Ivy Cudgel");
-    CHECK(ivycudgel && ivycudgel->type == "Grass");
+    CHECK(ivycudgel && ivycudgel->type == data::Type::Grass);
     Combatant ogerpon = makeMon(dex, "Ogerpon-Wellspring", 80);
     ogerpon.species = "Ogerpon-Wellspring";
     Combatant absorber = makeMon(dex, "Vaporeon", 80);
@@ -379,11 +379,11 @@ int main(int argc, char** argv) {
     auto plainTb = battle::calc::estimateDamage(mismagius, blissey, *terablast, dex);
     CHECK(plainTb.maxDamage > 0);  // untera'd: plain Normal, neutral into Blissey
     Combatant teraFighting = mismagius;
-    teraFighting.teraType = "Fighting";
+    teraFighting.teraType = data::Type::Fighting;
     auto teraTb = battle::calc::estimateDamage(teraFighting, blissey, *terablast, dex);
     CHECK(teraTb.maxDamage >= plainTb.maxDamage * 5 / 2);  // 2x SE + 1.5 STAB ~ 3x
     Combatant teraGhost = mismagius;
-    teraGhost.teraType = "Ghost";
+    teraGhost.teraType = data::Type::Ghost;
     CHECK(battle::calc::estimateDamage(teraGhost, blissey, *terablast, dex).maxDamage ==
           0);  // resolved Ghost: Normal-types are immune
     // Weak tera-type moves get floored to 60 BP: 50-BP Rapid Spin at tera
@@ -391,7 +391,7 @@ int main(int argc, char** argv) {
     const auto* rapidspin = dex.move("Rapid Spin");
     CHECK(rapidspin && rapidspin->basePower == 50);
     Combatant teraNormalChomp = garchomp;
-    teraNormalChomp.teraType = "Normal";
+    teraNormalChomp.teraType = data::Type::Normal;
     CHECK(battle::calc::estimateDamage(teraNormalChomp, toxapex, *rapidspin, dex).maxDamage >
           battle::calc::estimateDamage(garchomp, toxapex, *rapidspin, dex).maxDamage * 3 / 2);
 
@@ -573,11 +573,11 @@ int main(int argc, char** argv) {
         sand.weather = "Sandstorm";
         const DamageContext calm;
         Combatant teraRock = makeMon(dex, "Blissey", 80);
-        teraRock.teraType = "Rock";
+        teraRock.teraType = data::Type::Rock;
         CHECK(battle::calc::estimateDamage(greninja, teraRock, *surfMove, dex, sand).maxDamage <
               battle::calc::estimateDamage(greninja, teraRock, *surfMove, dex, calm).maxDamage);
         Combatant exRock = makeMon(dex, "Tyranitar", 80);
-        exRock.teraType = "Water";
+        exRock.teraType = data::Type::Water;
         CHECK(battle::calc::estimateDamage(greninja, exRock, *surfMove, dex, sand).maxDamage ==
               battle::calc::estimateDamage(greninja, exRock, *surfMove, dex, calm).maxDamage);
     }
@@ -702,8 +702,10 @@ int main(int argc, char** argv) {
         // Damaging moves are NOT blocked...
         CHECK(battle::calc::estimateDamage(gren, tran, *shadowball, dex).maxDamage > 0);
         // ...foe-targeted status moves are; side-targeted hazards are not.
-        CHECK(battle::calc::defenderImmuneToMove(tran, *dex.move("thunderwave"), "Electric"));
-        CHECK(!battle::calc::defenderImmuneToMove(tran, *dex.move("stealthrock"), "Rock"));
+        CHECK(battle::calc::defenderImmuneToMove(tran, *dex.move("thunderwave"),
+                                                 data::Type::Electric));
+        CHECK(
+            !battle::calc::defenderImmuneToMove(tran, *dex.move("stealthrock"), data::Type::Rock));
     }
 
     // --- Audit 2026-08-26: mechanics the calc used to price wrong. Each block
@@ -729,14 +731,14 @@ int main(int argc, char** argv) {
         // Judgment takes the plate (forme) type: Arceus-Water into Water Absorb
         // is zero, base Arceus (Normal) is not.
         const auto* judgment = dex.move("Judgment");
-        CHECK(judgment && judgment->type == "Normal");
+        CHECK(judgment && judgment->type == data::Type::Normal);
         Combatant arcWater = makeMon(dex, "Arceus-Water", 80);
         arcWater.species = "Arceus-Water";
         Combatant arceus = makeMon(dex, "Arceus", 80);
         arceus.species = "Arceus";
         Combatant waterAbsorber = vaporeon;
         waterAbsorber.ability = "waterabsorb";
-        CHECK(arcWater.types == std::vector<std::string>{"Water"});
+        CHECK(arcWater.types == data::TypeList{"Water"});
         CHECK(dmg(arcWater, waterAbsorber, *judgment) == 0);
         CHECK(dmg(arceus, waterAbsorber, *judgment) > 0);
 
@@ -744,10 +746,10 @@ int main(int argc, char** argv) {
         // terastallized): Oricorio-Sensu (Ghost) can't touch Blissey.
         const auto* revdance = dex.move("Revelation Dance");
         Combatant sensu = makeMon(dex, "Oricorio-Sensu", 80);
-        CHECK(revdance && !sensu.types.empty() && sensu.types[0] == "Ghost");
+        CHECK(revdance && !sensu.types.empty() && sensu.types[0] == data::Type::Ghost);
         CHECK(dmg(sensu, blissey, *revdance) == 0);
         Combatant sensuTera = sensu;
-        sensuTera.teraType = "Fire";
+        sensuTera.teraType = data::Type::Fire;
         CHECK(dmg(sensuTera, blissey, *revdance) > 0);
 
         // Weather Ball: type change AND 50 -> 100 power in weather.
@@ -757,14 +759,14 @@ int main(int argc, char** argv) {
         sunCtx.weather = "SunnyDay";
         data::MoveData fire100 = *wball;
         fire100.name = "Weather Ball Ref";
-        fire100.type = "Fire";
+        fire100.type = data::Type::Fire;
         fire100.basePower = 100;
         CHECK(dmg(blissey, garchomp, *wball, sunCtx) == dmg(blissey, garchomp, fire100, sunCtx));
 
         // Tera Stellar keeps the original defensive typing.
         const auto* shadowball = dex.move("Shadow Ball");
         Combatant stellar = blissey;
-        stellar.teraType = "Stellar";
+        stellar.teraType = data::Type::Stellar;
         CHECK(dmg(greninja, stellar, *shadowball) == 0);
         CHECK(dmg(greninja, stellar, *dex.move("Close Combat")) ==
               dmg(greninja, blissey, *dex.move("Close Combat")));
@@ -775,7 +777,7 @@ int main(int argc, char** argv) {
         sylveon.ability = "pixilate";
         data::MoveData fairy108 = *hypervoice;
         fairy108.name = "Hyper Voice Ref";
-        fairy108.type = "Fairy";
+        fairy108.type = data::Type::Fairy;
         fairy108.basePower = 108;
         Combatant plainSylveon = sylveon;
         plainSylveon.ability.clear();
@@ -804,7 +806,7 @@ int main(int argc, char** argv) {
         const auto* popbomb = dex.move("Population Bomb");
         CHECK(popbomb && popbomb->multiaccuracy && popbomb->expectedHits == 10);
         Combatant teraNormChomp = garchomp;
-        teraNormChomp.teraType = "Normal";
+        teraNormChomp.teraType = data::Type::Normal;
         CHECK(dmg(teraNormChomp, blissey, *popbomb) <= 2 * dmg(garchomp, blissey, *popbomb));
         CHECK(dmg(teraNormChomp, blissey, *popbomb) > dmg(garchomp, blissey, *popbomb));
         // Per-hit accuracy: given the first hit lands, 10 x 90% hits average
@@ -889,10 +891,10 @@ int main(int argc, char** argv) {
         // 80 BP reference.
         const auto* tblast = dex.move("Tera Blast");
         Combatant teraGroundChomp = garchomp;
-        teraGroundChomp.teraType = "Ground";
+        teraGroundChomp.teraType = data::Type::Ground;
         data::MoveData physGround = *tblast;
         physGround.name = "Tera Blast Ref";
-        physGround.type = "Ground";
+        physGround.type = data::Type::Ground;
         physGround.category = data::MoveCategory::Physical;
         CHECK(dmg(teraGroundChomp, blissey, *tblast) == dmg(teraGroundChomp, blissey, physGround));
         data::MoveData specGround = physGround;
@@ -931,9 +933,9 @@ int main(int argc, char** argv) {
         plainDaunt.ability.clear();
         CHECK(dmg(crawdaunt, blissey, *knockoff) > dmg(plainDaunt, blissey, *knockoff));
         Combatant teraDaunt = crawdaunt;
-        teraDaunt.teraType = "Ghost";
+        teraDaunt.teraType = data::Type::Ghost;
         Combatant teraPlainDaunt = plainDaunt;
-        teraPlainDaunt.teraType = "Ghost";
+        teraPlainDaunt.teraType = data::Type::Ghost;
         CHECK(dmg(teraDaunt, blissey, *knockoff) == dmg(teraPlainDaunt, blissey, *knockoff));
 
         // Struggle is typeless: hits Ghosts, no STAB for Normal users.
@@ -1214,7 +1216,7 @@ int main(int argc, char** argv) {
         usedGren.proteanUsed = true;
         CHECK(range(usedGren, chomp, *uturn, 41, 49));
         Combatant teraGren = mon("Greninja", "libero");
-        teraGren.teraType = "Water";
+        teraGren.teraType = data::Type::Water;
         CHECK(range(teraGren, chomp, *uturn, 41, 49));
         // Same mon, same typing, ONLY proteanUsed differs from the fresh query
         // above: the memo key must carry the flag (else this reads 61-73).
@@ -1249,30 +1251,30 @@ int main(int argc, char** argv) {
         const auto* confusion = dex.move("Confusion");
         const auto* psychic = dex.move("Psychic");
         Combatant mimeTech = mon("Mr. Mime", "technician");
-        mimeTech.teraType = "Psychic";
+        mimeTech.teraType = data::Type::Psychic;
         Combatant mimeFilter = mon("Mr. Mime", "filter");
-        mimeFilter.teraType = "Psychic";
+        mimeFilter.teraType = data::Type::Psychic;
         CHECK(range(mimeTech, chomp, *confusion, 100, 118));
         CHECK(range(mimeFilter, chomp, *confusion, 80, 96));
         CHECK(range(mimeFilter, chomp, *psychic, 120, 142));
         Combatant luchaFlying = mon("Hawlucha", "unburden", "leftovers");
-        luchaFlying.teraType = "Flying";
+        luchaFlying.teraType = data::Type::Flying;
         Combatant luchaFighting = mon("Hawlucha", "unburden", "leftovers");
-        luchaFighting.teraType = "Fighting";
+        luchaFighting.teraType = data::Type::Fighting;
         CHECK(range(luchaFlying, chomp, *acrobatics, 68, 82));
         CHECK(range(luchaFighting, chomp, *acrobatics, 48, 57));
         const auto* mudshot = dex.move("Mud Shot");
         const auto* bulldoze = dex.move("Bulldoze");
         const auto* lowkick = dex.move("Low Kick");
         Combatant groundChomp = chomp;
-        groundChomp.teraType = "Ground";
+        groundChomp.teraType = data::Type::Ground;
         CHECK(range(groundChomp, pex, *mudshot, 92, 112));
         CHECK(range(groundChomp, pex, *bulldoze, 124, 148));
         Combatant fightChomp = chomp;
-        fightChomp.teraType = "Fighting";
+        fightChomp.teraType = data::Type::Fighting;
         CHECK(range(fightChomp, pex, *lowkick, 15, 18));  // bp-0 callback: exempt
         Combatant espeonTera = mon("Espeon", "magicbounce");
-        espeonTera.teraType = "Psychic";
+        espeonTera.teraType = data::Type::Psychic;
         CHECK(range(espeonTera, chomp, *storedpower, 98, 116));
         CHECK(range(mon("Espeon", "magicbounce"), chomp, *storedpower, 25, 30));
 

@@ -489,8 +489,8 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // retype happens BEFORE the move resolves, so a Protect that then blocks
     // the move (the solver's blocked arm below) still leaves it retyped.
     if ((attacker.c.ability == "protean" || attacker.c.ability == "libero") &&
-        !attacker.c.proteanUsed && attacker.c.teraType.empty() && !move->type.empty() &&
-        moveId != "struggle") {
+        !attacker.c.proteanUsed && attacker.c.teraType == data::Type::None &&
+        move->type != data::Type::None && moveId != "struggle") {
         attacker.baseTypes = attacker.c.types;  // applySwitch puts it back
         attacker.c.types = {move->type};
         attacker.c.proteanUsed = true;  // the calc's STAB now reads the typing
@@ -620,13 +620,12 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             }
             // Roost strips Flying for the rest of the turn (restored at end
             // of turn): a Ground hit landing after it connects.
-            if (moveId == "roost" && attacker.roostTypes.empty() && attacker.c.teraType.empty() &&
-                hasType(attacker.c.types, "Flying")) {
+            if (moveId == "roost" && attacker.roostTypes.empty() &&
+                attacker.c.teraType == data::Type::None &&
+                hasType(attacker.c.types, data::Type::Flying)) {
                 attacker.roostTypes = attacker.c.types;
-                attacker.c.types.erase(
-                    std::remove(attacker.c.types.begin(), attacker.c.types.end(), "Flying"),
-                    attacker.c.types.end());
-                if (attacker.c.types.empty()) attacker.c.types = {"Normal"};
+                attacker.c.types.erase(data::Type::Flying);
+                if (attacker.c.types.empty()) attacker.c.types = {data::Type::Normal};
             }
         }
         // Status infliction. EV mode: apply if likely (>=70% accuracy, no
@@ -661,7 +660,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             attacker.subHpLeft = 25;  // its body: 25% of max HP (S2)
             attacker.c.hpPercent -= 25;
         } else if (id == "leechseed" && !defender.substitute && inflictionLands &&
-                   !hasType(effectiveTypes(defender.c), "Grass")) {
+                   !hasType(effectiveTypes(defender.c), data::Type::Grass)) {
             // inflictionLands carries the 90% accuracy (rolled in sampled
             // mode) and the Protect gate; Grass immunity reads the CURRENT
             // typing — tera-Grass is immune, tera'd off Grass is not.
@@ -832,25 +831,25 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // - the immunity is checked before accuracy on the server.
     if (est.maxDamage <= 0 && !defender.fainted()) {
         const std::string& da = defender.c.ability;
-        const std::string& mt = move->type;
+        const data::Type mt = move->type;
         const bool executes = dice.sampled() ? !(protectChance > 0 && dice.chance(protectChance))
                                              : (dice.forceAct || actChance >= 0.5) &&
                                                    protectChance < 0.5 && !dice.forcedBlocked;
         if (executes) {
-            if ((da == "waterabsorb" || da == "dryskin") && mt == "Water") {
+            if ((da == "waterabsorb" || da == "dryskin") && mt == data::Type::Water) {
                 healPercent(defender, 25);
-            } else if (da == "voltabsorb" && mt == "Electric") {
+            } else if (da == "voltabsorb" && mt == data::Type::Electric) {
                 healPercent(defender, 25);
-            } else if (da == "eartheater" && mt == "Ground") {
+            } else if (da == "eartheater" && mt == data::Type::Ground) {
                 healPercent(defender, 25);
-            } else if (da == "sapsipper" && mt == "Grass") {
+            } else if (da == "sapsipper" && mt == data::Type::Grass) {
                 applySelfBoosts(defender, 1, 0, 0, 0, 0, 1);
-            } else if ((da == "lightningrod" && mt == "Electric") ||
-                       (da == "stormdrain" && mt == "Water")) {
+            } else if ((da == "lightningrod" && mt == data::Type::Electric) ||
+                       (da == "stormdrain" && mt == data::Type::Water)) {
                 applySelfBoosts(defender, 0, 0, 1, 0, 0, 1);
-            } else if (da == "motordrive" && mt == "Electric") {
+            } else if (da == "motordrive" && mt == data::Type::Electric) {
                 applySelfBoosts(defender, 0, 0, 0, 0, 1, 1);
-            } else if (da == "wellbakedbody" && mt == "Fire") {
+            } else if (da == "wellbakedbody" && mt == data::Type::Fire) {
                 applySelfBoosts(defender, 0, 2, 0, 0, 0, 1);
             } else if (da == "windrider" && move->isWind) {
                 applySelfBoosts(defender, 1, 0, 0, 0, 0, 1);
@@ -1053,19 +1052,20 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // crosses 50%. (dmg is 0 when a Substitute took the hit.)
     if (dmg > 0 && connected && !defender.fainted()) {
         const std::string& da = defender.c.ability;
-        const std::string& mt = move->type;
+        const data::Type mt = move->type;
         const bool physicalHit = move->category == data::MoveCategory::Physical;
-        if (da == "justified" && mt == "Dark") {
+        if (da == "justified" && mt == data::Type::Dark) {
             applySelfBoosts(defender, 1, 0, 0, 0, 0, 1);
         } else if (da == "stamina") {
             applySelfBoosts(defender, 0, 1, 0, 0, 0, 1);
         } else if (da == "weakarmor" && physicalHit) {
             applySelfBoosts(defender, 0, -1, 0, 0, 2, 1);
-        } else if (da == "thermalexchange" && mt == "Fire") {
+        } else if (da == "thermalexchange" && mt == data::Type::Fire) {
             applySelfBoosts(defender, 1, 0, 0, 0, 0, 1);
-        } else if (da == "watercompaction" && mt == "Water") {
+        } else if (da == "watercompaction" && mt == data::Type::Water) {
             applySelfBoosts(defender, 0, 2, 0, 0, 0, 1);
-        } else if (da == "rattled" && (mt == "Bug" || mt == "Dark" || mt == "Ghost")) {
+        } else if (da == "rattled" &&
+                   (mt == data::Type::Bug || mt == data::Type::Dark || mt == data::Type::Ghost)) {
             applySelfBoosts(defender, 0, 0, 0, 0, 1, 1);
         } else if ((da == "berserk" || da == "angershell") && preHp > 50 &&
                    defender.c.hpPercent <= 50) {
@@ -1118,7 +1118,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // A Fire-type hit (or a Scald-class thawsTarget move) thaws a frozen
     // target; a Substitute taking the hit doesn't.
     if (defender.c.status == "frz" && connected && est.maxDamage > 0 && (!hadSub || bypassesSub) &&
-        (move->thawsTarget || move->type == "Fire")) {
+        (move->thawsTarget || move->type == data::Type::Fire)) {
         defender.c.status.clear();
     }
 
@@ -1382,10 +1382,10 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
     // Toxic Spikes: a grounded Poison-type absorbs the layers; other grounded
     // non-Steel mons without Boots are poisoned (badly at 2 layers).
     if (side.cond.toxicSpikes > 0 && isGrounded(m)) {
-        const std::vector<std::string> types = effectiveTypes(m.c);
-        if (hasType(types, "Poison")) {
+        const data::TypeList types = effectiveTypes(m.c);
+        if (hasType(types, data::Type::Poison)) {
             side.cond.toxicSpikes = 0;
-        } else if (!hasType(types, "Steel") && m.c.heldItem() != "heavydutyboots" &&
+        } else if (!hasType(types, data::Type::Steel) && m.c.heldItem() != "heavydutyboots" &&
                    m.c.status.empty()) {
             m.c.status = side.cond.toxicSpikes >= 2 ? "tox" : "psn";
         }
@@ -1598,13 +1598,13 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     // block below re-checks; the server skips residuals once fainted.
     if (m.fainted()) return;
     const bool magicGuard = m.c.ability == "magicguard";
-    const std::vector<std::string> types = effectiveTypes(m.c);
+    const data::TypeList types = effectiveTypes(m.c);
     // Sand chips 1/16 off everything that is not Rock / Ground / Steel or
     // otherwise sand-proof.
-    if (st.weather == "Sandstorm" && !magicGuard && !hasType(types, "Rock") &&
-        !hasType(types, "Ground") && !hasType(types, "Steel") && m.c.ability != "overcoat" &&
-        m.c.ability != "sandrush" && m.c.ability != "sandforce" && m.c.ability != "sandveil" &&
-        m.c.heldItem() != "safetygoggles") {
+    if (st.weather == "Sandstorm" && !magicGuard && !hasType(types, data::Type::Rock) &&
+        !hasType(types, data::Type::Ground) && !hasType(types, data::Type::Steel) &&
+        m.c.ability != "overcoat" && m.c.ability != "sandrush" && m.c.ability != "sandforce" &&
+        m.c.ability != "sandveil" && m.c.heldItem() != "safetygoggles") {
         m.c.hpPercent = std::max(0, m.c.hpPercent - 6);
         if (m.fainted()) return;
     }
@@ -1617,7 +1617,7 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     if (m.c.heldItem() == "leftovers") {
         healPercent(m, 6);
     } else if (m.c.heldItem() == "blacksludge") {
-        if (hasType(types, "Poison")) {
+        if (hasType(types, data::Type::Poison)) {
             healPercent(m, 6);
         } else if (!magicGuard) {
             m.c.hpPercent = std::max(0, m.c.hpPercent - 12);
@@ -1674,7 +1674,7 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     }
     if (m.fainted()) return;
     if (m.saltCure && !magicGuard) {
-        const bool doubled = hasType(types, "Water") || hasType(types, "Steel");
+        const bool doubled = hasType(types, data::Type::Water) || hasType(types, data::Type::Steel);
         m.c.hpPercent = std::max(0, m.c.hpPercent - (doubled ? 25 : 12));
         if (m.fainted()) return;
     }
@@ -2033,7 +2033,7 @@ SimState applyTurnPrelude(const SimState& s, const Action& ours, const Action& t
     const auto applyTera = [](SimSide& side, const Action& a) {
         if (a.kind == Action::Move && a.tera && side.teraAvailable && !side.teraUsed) {
             SimMon& m = side.mons[side.active];
-            if (!m.pendingTeraType.empty()) {
+            if (m.pendingTeraType != data::Type::None) {
                 m.c.teraType = m.pendingTeraType;
                 side.teraUsed = true;
                 side.teraAvailable = false;

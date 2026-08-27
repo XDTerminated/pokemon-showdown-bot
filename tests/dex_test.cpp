@@ -20,14 +20,14 @@ int main(int argc, char** argv) {
 
     // Species lookups, by display name and id, including tricky names.
     const auto* pika = dex.species("Pikachu");
-    CHECK(pika && pika->types.size() == 1 && pika->types[0] == "Electric");
+    CHECK(pika && pika->types.size() == 1 && pika->types[0] == data::Type::Electric);
     CHECK(pika && pika->baseStats.spe == 90);
     const auto* tusk = dex.species("Great Tusk");
-    CHECK(tusk && tusk->types.size() == 2 && tusk->types[0] == "Ground");
+    CHECK(tusk && tusk->types.size() == 2 && tusk->types[0] == data::Type::Ground);
 
     // Move lookups.
     const auto* tbolt = dex.move("Thunderbolt");
-    CHECK(tbolt && tbolt->basePower == 90 && tbolt->type == "Electric");
+    CHECK(tbolt && tbolt->basePower == 90 && tbolt->type == data::Type::Electric);
     CHECK(tbolt && tbolt->category == data::MoveCategory::Special);
     const auto* aerial = dex.move("aerialace");
     CHECK(aerial && aerial->accuracy == -1);  // "accuracy": true -> can't miss
@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
     CHECK(dex.speciesAliasCount() > 0);
     const auto* gastroEast = dex.species("gastrodoneast");
     CHECK(gastroEast != nullptr && gastroEast == dex.species("Gastrodon"));
-    CHECK(gastroEast && gastroEast->types.size() == 2 && gastroEast->types[0] == "Water");
+    CHECK(gastroEast && gastroEast->types.size() == 2 && gastroEast->types[0] == data::Type::Water);
     const auto* miniorGreen = dex.species("Minior-Green");
     CHECK(miniorGreen != nullptr && miniorGreen == dex.species("minior"));
     CHECK(miniorGreen && !miniorGreen->types.empty());
@@ -71,25 +71,25 @@ int main(int argc, char** argv) {
     CHECK(dex.species("zzzz") == nullptr);
 
     // Type chart spot checks across every kind of interaction.
-    CHECK(dex.effectiveness("Electric", {"Water", "Flying"}) == 4.0);
-    CHECK(dex.effectiveness("Electric", {"Ground"}) == 0.0);
-    CHECK(dex.effectiveness("Fighting", {"Ghost"}) == 0.0);
-    CHECK(dex.effectiveness("Ice", {"Dragon", "Flying"}) == 4.0);
-    CHECK(dex.effectiveness("Fire", {"Water", "Rock"}) == 0.25);
-    CHECK(dex.effectiveness("Dragon", {"Fairy"}) == 0.0);
-    CHECK(dex.effectiveness("Poison", {"Steel"}) == 0.0);
-    CHECK(dex.effectiveness("Ghost", {"Normal"}) == 0.0);
-    CHECK(dex.effectiveness("Ground", {"Flying"}) == 0.0);
-    CHECK(dex.effectiveness("Psychic", {"Dark"}) == 0.0);
-    CHECK(dex.effectiveness("Bug", {"Fire", "Flying"}) == 0.25);
-    CHECK(dex.effectiveness("Steel", {"Fairy"}) == 2.0);
-    CHECK(dex.effectiveness("Fairy", {"Dragon", "Dark"}) == 4.0);
-    CHECK(dex.effectiveness("Water", {"Grass", "Dragon"}) == 0.25);
-    CHECK(dex.effectiveness("Normal", {"Ghost"}) == 0.0);
-    CHECK(dex.effectiveness("Rock", {"Fire", "Flying"}) == 4.0);
-    CHECK(dex.effectiveness("Grass", {"Water", "Ground"}) == 4.0);
-    CHECK(dex.effectiveness("Dark", {"Psychic"}) == 2.0);
-    CHECK(dex.effectiveness("Normal", {"Normal"}) == 1.0);
+    CHECK(dex.effectiveness(data::Type::Electric, {"Water", "Flying"}) == 4.0);
+    CHECK(dex.effectiveness(data::Type::Electric, {"Ground"}) == 0.0);
+    CHECK(dex.effectiveness(data::Type::Fighting, {"Ghost"}) == 0.0);
+    CHECK(dex.effectiveness(data::Type::Ice, {"Dragon", "Flying"}) == 4.0);
+    CHECK(dex.effectiveness(data::Type::Fire, {"Water", "Rock"}) == 0.25);
+    CHECK(dex.effectiveness(data::Type::Dragon, {"Fairy"}) == 0.0);
+    CHECK(dex.effectiveness(data::Type::Poison, {"Steel"}) == 0.0);
+    CHECK(dex.effectiveness(data::Type::Ghost, {"Normal"}) == 0.0);
+    CHECK(dex.effectiveness(data::Type::Ground, {"Flying"}) == 0.0);
+    CHECK(dex.effectiveness(data::Type::Psychic, {"Dark"}) == 0.0);
+    CHECK(dex.effectiveness(data::Type::Bug, {"Fire", "Flying"}) == 0.25);
+    CHECK(dex.effectiveness(data::Type::Steel, {"Fairy"}) == 2.0);
+    CHECK(dex.effectiveness(data::Type::Fairy, {"Dragon", "Dark"}) == 4.0);
+    CHECK(dex.effectiveness(data::Type::Water, {"Grass", "Dragon"}) == 0.25);
+    CHECK(dex.effectiveness(data::Type::Normal, {"Ghost"}) == 0.0);
+    CHECK(dex.effectiveness(data::Type::Rock, {"Fire", "Flying"}) == 4.0);
+    CHECK(dex.effectiveness(data::Type::Grass, {"Water", "Ground"}) == 4.0);
+    CHECK(dex.effectiveness(data::Type::Dark, {"Psychic"}) == 2.0);
+    CHECK(dex.effectiveness(data::Type::Normal, {"Normal"}) == 1.0);
 
     // --- Step 3 loader fields: the flags the sim reads instead of id-lists,
     // the self-boost shapes the data encodes three ways, chance-gated self

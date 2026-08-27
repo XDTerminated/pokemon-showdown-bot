@@ -91,8 +91,8 @@ const PriorTables& bakedPriorTables() {
 // Pokedex types by species, im2_build.py's species_types (Normal fallback).
 // Empty ids (test fixtures without a species name) skip the dex entirely —
 // Dex::species("")'s prefix-fallback loop underflows on an empty string.
-const std::vector<std::string>& speciesTypes(const std::string& species, const data::Dex& dex) {
-    static const std::vector<std::string> kNormalOnly = {"Normal"};
+const data::TypeList& speciesTypes(const std::string& species, const data::Dex& dex) {
+    static const data::TypeList kNormalOnly = {data::Type::Normal};
     const data::Species* sp = species.empty() ? nullptr : dex.species(species);
     return (sp != nullptr && !sp->types.empty()) ? sp->types : kNormalOnly;
 }
@@ -101,8 +101,8 @@ const ThreatTable& threatTable(const std::string& speciesId, const data::Dex& de
     static thread_local std::unordered_map<std::string, ThreatTable> cache;
     auto it = cache.find(speciesId);
     if (it != cache.end()) return it->second;
-    const std::vector<std::string>& stypes = speciesTypes(speciesId, dex);
-    std::unordered_map<std::string, double> best;
+    const data::TypeList& stypes = speciesTypes(speciesId, dex);
+    std::unordered_map<data::Type, double> best;
     const data::RandbatsSet* rb = speciesId.empty() ? nullptr : dex.randbats(speciesId);
     if (rb != nullptr) {
         for (const std::string& mid : rb->allMoves()) {
@@ -119,8 +119,7 @@ const ThreatTable& threatTable(const std::string& speciesId, const data::Dex& de
     return cache.emplace(speciesId, std::move(tt)).first->second;
 }
 
-double bestEffDamage(const ThreatTable& tt, const std::vector<std::string>& defTypes,
-                     const data::Dex& dex) {
+double bestEffDamage(const ThreatTable& tt, const data::TypeList& defTypes, const data::Dex& dex) {
     double best = 0.0;
     for (const auto& [type, v] : tt) {
         best = std::max(best, v * dex.effectiveness(type, defTypes));
@@ -212,10 +211,10 @@ void candidateFeatures(const DecisionContext& ctx, const CandidateView& a, const
         f[kPrMvPop] = std::log1p(tables.mvPop(a.moveId));
     } else {
         const std::string tgtSid = util::toId(a.tgtSpecies);
-        const std::vector<std::string>& tgtTypes = speciesTypes(tgtSid, dex);
+        const data::TypeList& tgtTypes = speciesTypes(tgtSid, dex);
         f[kIsSwitch] = 1.0;
         double bestStab = 0.0;
-        for (const std::string& t : tgtTypes) {
+        for (const data::Type t : tgtTypes) {
             bestStab = std::max(bestStab, dex.effectiveness(t, *ctx.oppTypes));
         }
         f[kSwBestStabEff] = tgtTypes.empty() ? 1.0 : bestStab;
@@ -253,7 +252,7 @@ bool speciesThreatens(const std::string& attacker, const std::string& defender,
     if (atkSid.empty() || defSid.empty()) return false;
     // threatTable's keys are exactly the types of the pool's damaging moves;
     // the >= 2.0 bar is the same one the S27 baseline was measured under.
-    const std::vector<std::string>& defTypes = speciesTypes(defSid, dex);
+    const data::TypeList& defTypes = speciesTypes(defSid, dex);
     for (const auto& [type, v] : threatTable(atkSid, dex)) {
         if (dex.effectiveness(type, defTypes) >= 2.0) return true;
     }

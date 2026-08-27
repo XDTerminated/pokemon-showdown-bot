@@ -18,8 +18,8 @@
 
 namespace bot::search {
 
-inline bool hasType(const std::vector<std::string>& types, const std::string& t) {
-    return std::find(types.begin(), types.end(), t) != types.end();
+inline bool hasType(const data::TypeList& types, data::Type t) {
+    return types.has(t);
 }
 
 inline bool contains(const std::vector<std::string>& list, const std::string& v) {
@@ -33,9 +33,9 @@ inline int clampStage(int v) {
 // The target's CURRENT defensive typing: a (non-Stellar) tera replaces the
 // originals entirely, and it persists across switches — every hazard,
 // grounding and immunity check reads this, never `c.types`.
-inline std::vector<std::string> effectiveTypes(const battle::calc::Combatant& c) {
-    if (c.teraType.empty() || c.teraType == "Stellar") return c.types;
-    return std::vector<std::string>{c.teraType};
+inline data::TypeList effectiveTypes(const battle::calc::Combatant& c) {
+    if (c.teraType == data::Type::None || c.teraType == data::Type::Stellar) return c.types;
+    return data::TypeList{c.teraType};
 }
 
 // Grounded for Spikes / Toxic Spikes / Sticky Web / terrain: not Flying by
@@ -48,7 +48,7 @@ inline bool isGrounded(const SimMon& m) {
 // switch costs agree with the evaluator. Boots / Magic Guard take none.
 inline double stealthRockDamage(const SimMon& m, const data::Dex& dex) {
     if (m.c.heldItem() == "heavydutyboots" || m.c.ability == "magicguard") return 0;
-    return 12.5 * dex.effectiveness("Rock", effectiveTypes(m.c));
+    return 12.5 * dex.effectiveness(data::Type::Rock, effectiveTypes(m.c));
 }
 
 // Spikes entry damage (% of max HP) by layer count: 1/8, 1/6, 1/4.
@@ -71,17 +71,17 @@ inline int spikesDamage(int layers) {
 inline bool statusImmune(const SimMon& target, const data::MoveData& move, const std::string& st,
                          const data::Dex& dex, const std::string& userAbility = "",
                          const std::string& terrain = "", const std::string& weather = "") {
-    const std::vector<std::string> types = effectiveTypes(target.c);
+    const data::TypeList types = effectiveTypes(target.c);
     if (move.respectsTypeImmunity && dex.effectiveness(move.type, types) == 0.0) {
         return true;
     }
     if ((st == "psn" || st == "tox") && userAbility != "corrosion" &&
-        (hasType(types, "Poison") || hasType(types, "Steel"))) {
+        (hasType(types, data::Type::Poison) || hasType(types, data::Type::Steel))) {
         return true;
     }
-    if (st == "brn" && hasType(types, "Fire")) return true;
-    if (st == "par" && hasType(types, "Electric")) return true;
-    if (st == "frz" && hasType(types, "Ice")) return true;
+    if (st == "brn" && hasType(types, data::Type::Fire)) return true;
+    if (st == "par" && hasType(types, data::Type::Electric)) return true;
+    if (st == "frz" && hasType(types, data::Type::Ice)) return true;
     const std::string& a = target.c.ability;
     if (a == "purifyingsalt" || a == "comatose") return true;
     if (a == "leafguard" && weather == "SunnyDay") return true;
@@ -109,7 +109,8 @@ inline double movePriorityOf(const SimMon& user, const data::MoveData& m, const 
     double p = m.priority;
     if (user.c.ability == "prankster" && m.category == data::MoveCategory::Status) {
         p += 1;
-    } else if (user.c.ability == "galewings" && m.type == "Flying" && user.c.hpPercent >= 100) {
+    } else if (user.c.ability == "galewings" && m.type == data::Type::Flying &&
+               user.c.hpPercent >= 100) {
         p += 1;
     } else if (user.c.ability == "triage" && m.heals) {
         p += 3;
@@ -140,8 +141,8 @@ inline bool hitReactionChance(const SimMon& user, const SimMon& target,
     const std::string& ua = user.c.ability;
     if (move.makesContact) {
         if (ta == "flamebody" || ta == "static" || ta == "poisonpoint") return true;
-        if (ta == "effectspore" && !hasType(effectiveTypes(user.c), "Grass") && ua != "overcoat" &&
-            user.c.heldItem() != "safetygoggles") {
+        if (ta == "effectspore" && !hasType(effectiveTypes(user.c), data::Type::Grass) &&
+            ua != "overcoat" && user.c.heldItem() != "safetygoggles") {
             return true;
         }
     }
@@ -159,13 +160,13 @@ inline bool hitReactionChance(const SimMon& user, const SimMon& target,
 // `trapped` flag; this is the in-tree rule for every simulated turn.
 inline bool isTrappedBy(const SimMon& active, const SimMon* trapper) {
     if (!trapper || trapper->fainted() || active.fainted()) return false;
-    const std::vector<std::string> types = effectiveTypes(active.c);
-    if (hasType(types, "Ghost")) return false;
+    const data::TypeList types = effectiveTypes(active.c);
+    if (hasType(types, data::Type::Ghost)) return false;
     if (active.c.heldItem() == "shedshell") return false;
     const std::string& ab = trapper->c.ability;
     if (ab == "shadowtag") return active.c.ability != "shadowtag";
     if (ab == "arenatrap") return isGrounded(active);
-    if (ab == "magnetpull") return hasType(types, "Steel");
+    if (ab == "magnetpull") return hasType(types, data::Type::Steel);
     return false;
 }
 
@@ -272,7 +273,7 @@ inline bool statusMoveFails(const SimState& s, bool ours, const std::string& mov
     const SimMon& target = defSide.mons[defSide.active];
     if (move.targetsFoe) {
         if (battle::calc::defenderImmuneToMove(target.c, move, move.type)) return true;
-        if (user.c.ability == "prankster" && hasType(effectiveTypes(target.c), "Dark")) {
+        if (user.c.ability == "prankster" && hasType(effectiveTypes(target.c), data::Type::Dark)) {
             return true;
         }
     }

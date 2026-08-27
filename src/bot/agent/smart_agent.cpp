@@ -75,7 +75,7 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::B
         c.nfe = s->nfe;
         c.weightKg = s->weightkg;
     }
-    if (slot.terastallized) c.teraType = slot.teraType;
+    if (slot.terastallized) c.teraType = data::typeFromName(slot.teraType);
     if (active) c.boosts = state.ourBoosts();
     c.status = slot.statusToken();
     // Ceil with a floor of 1 while alive: integer truncation turned 2/262 HP
@@ -112,7 +112,7 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::B
     // once-per-stay Protean fire is burned — the calc must not STAB the next
     // move as if it were fresh.
     if (active && !state.ourTypesOverride().empty()) {
-        c.types = state.ourTypesOverride();
+        c.types = data::TypeList(state.ourTypesOverride());
         c.proteanUsed = true;
     }
     return c;
@@ -134,7 +134,7 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
         c.nfe = s->nfe;
         c.weightKg = s->weightkg;
     }
-    c.teraType = mon.teraType;
+    c.teraType = data::typeFromName(mon.teraType);
     if (mon.active) c.boosts = state.opponentBoosts();
     c.status = mon.status;
     c.hpPercent = mon.hpPercent();
@@ -182,7 +182,7 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     // Live typechange (Protean/Libero burn, Soak, ...) overrides everything
     // above — including a Transform copy, since the typechange message
     // arrived after the copy took its types.
-    if (!mon.typesOverride.empty()) c.types = mon.typesOverride;
+    if (!mon.typesOverride.empty()) c.types = data::TypeList(mon.typesOverride);
     // A live typechange means the once-per-stay Protean / Libero change is
     // already burned: the calc STABs only the typing it sees.
     c.proteanUsed = !mon.typesOverride.empty();
@@ -335,7 +335,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         const auto& slot = req.team[i];
         search::SimMon m;
         m.c = ourCombatant(slot, state, slot.active);
-        m.pendingTeraType = slot.teraType;
+        m.pendingTeraType = data::typeFromName(slot.teraType);
         m.swordShieldFired = state.ourSwordShieldFired(slot.ident);
         if (slot.active) {
             activeIdx = i;
@@ -963,7 +963,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                                        const Combatant& user) {
         double p = md.priority;
         if (id == "grassyglide" && state.terrain() == "grassyterrain") p += 1;
-        if (user.ability == "galewings" && md.type == "Flying" && user.hpPercent >= 100) p += 1;
+        if (user.ability == "galewings" && md.type == data::Type::Flying && user.hpPercent >= 100)
+            p += 1;
         return p;
     };
     // A possible priority move that KOs us moves first regardless of speed, so
@@ -1022,7 +1023,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // last (Analytic / Payback / Avalanche boosted).
         inCtx.movesLast = !outspeedMaybe;
         Combatant teraUs = us;
-        teraUs.teraType = req.teraType;
+        teraUs.teraType = data::typeFromName(req.teraType);
         double incNow = 0, incTera = 0;
         for (const auto& mid : predicted.possibleMoves) {
             const data::MoveData* md = dex_.move(mid);
@@ -1061,7 +1062,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // is non-empty only when tera actually came up).
         readout_.teraProposed = true;
         Combatant teraUs = us;
-        teraUs.teraType = req.teraType;
+        teraUs.teraType = data::typeFromName(req.teraType);
         const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
         if (teraDiscipline(*e.data, e.damage, teraDmg, oppHp, teraFlipsDefense, teraBreaks2HKO,
                            sweepDenial, /*gateBlocked=*/false)) {
@@ -1201,10 +1202,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 teraCtx.defenderSide = &oppCond;
                 teraCtx.attackerFallen = fallenCount(req.team);
                 for (const auto& t : predicted.possibleTeraTypes) {
-                    const double eff = dex_.effectiveness(e.data->type, {t});
+                    const data::Type tt = data::typeFromName(t);
+                    const double eff = dex_.effectiveness(e.data->type, data::TypeList{tt});
                     if (eff < 1.0) cand.teraSafe = false;
                     Combatant teraDef = them;
-                    teraDef.teraType = t;
+                    teraDef.teraType = tt;
                     if (!battle::calc::estimateDamage(us, teraDef, *e.data, dex_, teraCtx)
                              .guaranteedKO(oppHp)) {
                         cand.teraBlanked = true;
@@ -1879,7 +1881,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     const bool gateBlocked = teraGateBlocks(contextPWin(req, state, best.value),
                                                             state.opponentTeam().size(), lastMon);
                     Combatant teraUs = us;
-                    teraUs.teraType = req.teraType;
+                    teraUs.teraType = data::typeFromName(req.teraType);
                     const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
                     tera = teraDiscipline(*e.data, e.damage, teraDmg, oppHp, teraFlipsDefense,
                                           teraBreaks2HKO, sweepDenial, gateBlocked);

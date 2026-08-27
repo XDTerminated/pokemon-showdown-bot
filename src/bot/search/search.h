@@ -116,8 +116,8 @@ inline bool isDrainSustainedRecovery(const data::MoveData* md, int offensiveStag
 struct SimMon {
     battle::calc::Combatant c;       // stats/types/tera/status/hp/boosts/ability/item
     std::vector<std::string> moves;  // usable move ids (ours: real; theirs: predicted)
-    std::string pendingTeraType;     // what this mon would tera into
-    bool substitute = false;         // active-mon volatiles (poke-engine: +40/-30/-20)
+    data::Type pendingTeraType = data::Type::None;  // what this mon would tera into
+    bool substitute = false;  // active-mon volatiles (poke-engine: +40/-30/-20)
     bool leechSeed = false;
     bool confused = false;
     int toxCounter = 0;    // badly-poisoned turns served: next tick is
@@ -136,7 +136,7 @@ struct SimMon {
     // lookup is needed). applySwitch restores it: the retype ENDS when its
     // user leaves the field, and bench typing is live inside a search.
     // Empty whenever no retype is in force.
-    std::vector<std::string> baseTypes;
+    data::TypeList baseTypes;
     // Root-only: c.item is the root builder's damage-pessimism GUESS (Band /
     // Specs / Life Orb), not an observation. sampleWorld re-draws it from the
     // sampled role, so the guess never fixes every world's item (S1).
@@ -159,7 +159,7 @@ struct SimMon {
     bool flinched = false;      // this turn's click is cancelled (set by a faster hit)
     // Roost strips Flying for the rest of the turn; the pre-Roost typing
     // comes back at end of turn.
-    std::vector<std::string> roostTypes;
+    data::TypeList roostTypes;
     // Accumulated damage-roll slack from EV-smeared hits (half the roll span
     // per hit): the chance-free solver may only call a KO / survive exact
     // when the bounds clear the HP by this much.
@@ -221,7 +221,7 @@ struct SimMon {
     // copied ability then blocked every later transform). ---
     bool transformed = false;
     battle::calc::Stats preTransformStats;
-    std::vector<std::string> preTransformTypes;
+    data::TypeList preTransformTypes;
     std::vector<std::string> preTransformMoves;
     std::string preTransformAbility;
     // Battle Bond fired (once per battle): +1 Atk / SpA / Spe on a KO.

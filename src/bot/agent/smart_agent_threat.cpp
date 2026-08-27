@@ -267,7 +267,7 @@ double SmartAgent::sweepPenalty(const battle::ObservedPokemon& opp,
 }
 
 bool SmartAgent::teraFlipsDefenseFor(const battle::ObservedPokemon& opp,
-                                     const std::vector<std::string>& ourTypes,
+                                     const data::TypeList& ourTypes,
                                      const std::string& teraType) const {
     if (teraType.empty()) return false;
     const battle::PredictedSet predicted = predictFor(opp);
@@ -275,7 +275,7 @@ bool SmartAgent::teraFlipsDefenseFor(const battle::ObservedPokemon& opp,
         const data::MoveData* md = dex_.move(mid);
         if (!md || md->category == data::MoveCategory::Status) continue;
         if (dex_.effectiveness(md->type, ourTypes) > 1.0 &&
-            dex_.effectiveness(md->type, {teraType}) <= 1.0) {
+            dex_.effectiveness(md->type, data::TypeList{data::typeFromName(teraType)}) <= 1.0) {
             return true;
         }
     }
@@ -356,7 +356,7 @@ double SmartAgent::hazardEntryCost(const battle::TeamSlot& slot,
     search::SimMon m;
     m.c = ourCombatant(slot, state, slot.active);
     if (m.c.types.empty()) return 0;
-    const std::vector<std::string> types = search::effectiveTypes(m.c);
+    const data::TypeList types = search::effectiveTypes(m.c);
     const bool magicGuard = slot.ability == "magicguard";
     double cost = 0;
     if (sc.stealthRock && !magicGuard) cost += search::stealthRockDamage(m, dex_);
@@ -364,8 +364,8 @@ double SmartAgent::hazardEntryCost(const battle::TeamSlot& slot,
     if (grounded && sc.spikes > 0 && !magicGuard) cost += search::spikesDamage(sc.spikes);
     // Toxic Spikes: poison on entry (Boots already returned 0 above; a grounded
     // Poison-type absorbs them instead; an already-statused mon is immune).
-    if (grounded && sc.toxicSpikes > 0 && !hasType(types, "Poison") && !hasType(types, "Steel") &&
-        slot.statusToken().empty()) {
+    if (grounded && sc.toxicSpikes > 0 && !hasType(types, data::Type::Poison) &&
+        !hasType(types, data::Type::Steel) && slot.statusToken().empty()) {
         cost += sc.toxicSpikes == 1 ? 20.0 : 45.0;
     }
     // Sticky Web: the -1 Spe on entry isn't HP, but losing the speed tier is

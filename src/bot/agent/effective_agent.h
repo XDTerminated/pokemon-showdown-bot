@@ -25,8 +25,8 @@ public:
 private:
     // Best effectiveness multiplier any of `moveIds` achieves vs the defender.
     double bestEffectiveness(const std::vector<std::string>& moveIds,
-                             const std::vector<std::string>& defenderTypes) const;
-    std::vector<std::string> opponentTypes(const battle::BattleState& state) const;
+                             const data::TypeList& defenderTypes) const;
+    data::TypeList opponentTypes(const battle::BattleState& state) const;
 
     const data::Dex& dex_;
     std::mt19937 rng_;

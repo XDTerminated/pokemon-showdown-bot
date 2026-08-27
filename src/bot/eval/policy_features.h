@@ -29,16 +29,15 @@ inline constexpr int kFeatureCount = 47;
 // with a 1.5x STAB factor, maximized over the species' randbats role-union
 // pool — training's threat_table. Cached per species (thread_local): MCTS
 // calls this per initNode.
-using ThreatTable = std::vector<std::pair<std::string, double>>;
+using ThreatTable = std::vector<std::pair<data::Type, double>>;
 const ThreatTable& threatTable(const std::string& speciesId, const data::Dex& dex);
 
 // Pokedex types by species id or display name, im2_build.py's species_types
 // (Normal fallback; empty ids skip the dex entirely).
-const std::vector<std::string>& speciesTypes(const std::string& species, const data::Dex& dex);
+const data::TypeList& speciesTypes(const std::string& species, const data::Dex& dex);
 
 // max over the table of value x type effectiveness into defTypes.
-double bestEffDamage(const ThreatTable& tt, const std::vector<std::string>& defTypes,
-                     const data::Dex& dex);
+double bestEffDamage(const ThreatTable& tt, const data::TypeList& defTypes, const data::Dex& dex);
 
 // Prior-count tables backing the pr_* features. Live inference binds the
 // baked policy_net.h arrays (bakedPriorTables); the offline featurizer binds
@@ -97,8 +96,8 @@ struct CandidateView {
 // the decision; a context must not outlive its Dex.
 struct DecisionContext {
     std::string actSid, oppSid;
-    const std::vector<std::string>* actTypes = nullptr;
-    const std::vector<std::string>* oppTypes = nullptr;
+    const data::TypeList* actTypes = nullptr;
+    const data::TypeList* oppTypes = nullptr;
     const ThreatTable* oppTt = nullptr;
     double stOurBestDmg = 0.0, stOppThreatUs = 0.0;
     double ourHp = 0.0, oppHp = 0.0;

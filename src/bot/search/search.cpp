@@ -66,14 +66,14 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
         // charge nothing to Poison / Steel types and already-statused mons.
         if (m.c.heldItem() != "heavydutyboots") {
             const bool magicGuard = m.c.ability == "magicguard";
-            const std::vector<std::string> types = effectiveTypes(m.c);
+            const data::TypeList types = effectiveTypes(m.c);
             if (side.cond.stealthRock && !magicGuard) {
-                monScore -= kSR * std::min(4.0, dex.effectiveness("Rock", types) * 2);
+                monScore -= kSR * std::min(4.0, dex.effectiveness(data::Type::Rock, types) * 2);
             }
             if (isGrounded(m)) {
                 if (!magicGuard) monScore -= kSpikesLayer * side.cond.spikes;
-                if (side.cond.toxicSpikes > 0 && m.c.status.empty() && !hasType(types, "Poison") &&
-                    !hasType(types, "Steel")) {
+                if (side.cond.toxicSpikes > 0 && m.c.status.empty() &&
+                    !hasType(types, data::Type::Poison) && !hasType(types, data::Type::Steel)) {
                     monScore -= kTSpikes * side.cond.toxicSpikes;
                 }
                 if (side.cond.stickyWeb) monScore -= kWeb;
@@ -135,7 +135,8 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
             // Terastallizing is a search action for EVERY move: defensive tera
             // alongside a status/utility click is a real line (the old
             // basePower>0 gate hid it from the search entirely).
-            if (side.teraAvailable && !side.teraUsed && !active.pendingTeraType.empty()) {
+            if (side.teraAvailable && !side.teraUsed &&
+                active.pendingTeraType != data::Type::None) {
                 actions.push_back({Action::Move, mId, 0, true});
             }
         };
@@ -180,7 +181,7 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
     const bool cannotSwitch =
         !active.fainted() &&
         (active.lockedMoveTurns > 0 || !active.chargingMove.empty() ||
-         (active.partialTrapTurns > 0 && !hasType(effectiveTypes(active.c), "Ghost") &&
+         (active.partialTrapTurns > 0 && !hasType(effectiveTypes(active.c), data::Type::Ghost) &&
           active.c.heldItem() != "shedshell") ||
          isTrappedBy(active, trapper));
     if (allowSwitch && !cannotSwitch) {
@@ -283,8 +284,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     // Powder moves: Grass-types, Overcoat, and Safety Goggles are immune
     // (audit: Spored a Grass-type twice in one loss).
     if (m->isPowder) {
-        const std::vector<std::string> tTypes = effectiveTypes(target.c);
-        if (hasType(tTypes, "Grass") || target.c.ability == "overcoat" ||
+        const data::TypeList tTypes = effectiveTypes(target.c);
+        if (hasType(tTypes, data::Type::Grass) || target.c.ability == "overcoat" ||
             target.c.heldItem() == "safetygoggles") {
             return true;
         }
@@ -388,7 +389,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     if (moveId == "substitute") return user.substitute || user.c.hpPercent <= 25;
     if (moveId == "leechseed") {
         // Current typing decides the Grass immunity (tera included).
-        return target.leechSeed || target.substitute || hasType(effectiveTypes(target.c), "Grass");
+        return target.leechSeed || target.substitute ||
+               hasType(effectiveTypes(target.c), data::Type::Grass);
     }
     if (moveId == "reflect") return atkSide.cond.reflect;
     if (moveId == "lightscreen") return atkSide.cond.lightScreen;

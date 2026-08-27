@@ -78,7 +78,8 @@ inline void applyStickyWebOnEntry(Combatant& c, const battle::SideConditions& ou
 inline void applyProteanType(Combatant& attacker, const battle::ObservedPokemon& mon,
                              const data::MoveData& move) {
     if (attacker.ability != "protean" && attacker.ability != "libero") return;
-    if (!mon.typesOverride.empty() || !attacker.teraType.empty() || move.type.empty()) {
+    if (!mon.typesOverride.empty() || attacker.teraType != data::Type::None ||
+        move.type == data::Type::None) {
         return;
     }
     attacker.types = {move.type};

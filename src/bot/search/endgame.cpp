@@ -23,7 +23,7 @@ struct Hasher {
     uint64_t h = 1469598103934665603ull;
     void word(uint64_t w) { h ^= w + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); }
     void num(int64_t v) { word(static_cast<uint64_t>(v)); }
-    void str(const std::string& s) {
+    void str(std::string_view s) {
         uint64_t w = 0;
         size_t n = 0;
         for (const char c : s) {
@@ -54,8 +54,8 @@ struct Hasher {
 // SideConditions must be added here too. The sizes are this toolchain's
 // (msys2 ucrt64 g++, libstdc++, x64); update them WITH the hash.
 #if defined(__GLIBCXX__) && defined(_WIN64)
-static_assert(sizeof(battle::calc::Combatant) == 280, "Combatant changed: update hashSide");
-static_assert(sizeof(SimMon) == 832, "SimMon changed: update hashSide");
+static_assert(sizeof(battle::calc::Combatant) == 224, "Combatant changed: update hashSide");
+static_assert(sizeof(SimMon) == 672, "SimMon changed: update hashSide");
 static_assert(sizeof(SimSide) == 112, "SimSide changed: update hashSide");
 static_assert(sizeof(battle::SideConditions) == 44, "SideConditions changed: update hashSide");
 #endif
@@ -122,12 +122,12 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(static_cast<int64_t>(m.usedOnceMoves.size()));
         for (const auto& id : m.usedOnceMoves) k.str(id);
         k.num(static_cast<int64_t>(m.c.types.size()));
-        for (const auto& t : m.c.types) k.str(t);
+        for (const data::Type t : m.c.types) k.str(data::typeName(t));
         k.num(static_cast<int64_t>(m.baseTypes.size()));
-        for (const auto& t : m.baseTypes) k.str(t);
+        for (const data::Type t : m.baseTypes) k.str(data::typeName(t));
         k.num(static_cast<int64_t>(m.roostTypes.size()));
-        for (const auto& t : m.roostTypes) k.str(t);
-        k.str(m.c.teraType);
+        for (const data::Type t : m.roostTypes) k.str(data::typeName(t));
+        k.str(data::typeName(m.c.teraType));
         k.str(m.c.ability);
         k.str(m.c.item);
         // Impostor rewrites stats and moves on switch-in.

@@ -490,7 +490,7 @@ int main(int argc, char** argv) {
             CHECK(team.size() == 5);
             std::map<std::string, int> typeCount;
             const data::Species* leadSp = dex.species("Garchomp");
-            for (const auto& t : leadSp->types) ++typeCount[t];
+            for (const data::Type t : leadSp->types) ++typeCount[std::string(data::typeName(t))];
             std::vector<std::string> names{"Garchomp"};
             int teraBlastUsers = 0, webSetters = 0;
             for (const auto& hm : team) {
@@ -498,7 +498,7 @@ int main(int argc, char** argv) {
                 names.push_back(hm.species);
                 const data::Species* sp = dex.species(hm.species);
                 CHECK(sp != nullptr);
-                for (const auto& t : sp->types) ++typeCount[t];
+                for (const data::Type t : sp->types) ++typeCount[std::string(data::typeName(t))];
                 CHECK(!contains(hm.moves, "stealthrock"));  // one SR setter/team
                 if (contains(hm.moves, "stickyweb")) ++webSetters;
                 if (contains(hm.moves, "terablast")) ++teraBlastUsers;
@@ -520,13 +520,14 @@ int main(int argc, char** argv) {
                     const data::MoveData* md = dex.move(m);
                     if (!md || md->category == data::MoveCategory::Status) continue;
                     ++poolAttacks;
-                    if (md->type == hm.teraType) poolHasTeraAttack = true;
+                    if (md->type == data::typeFromName(hm.teraType)) poolHasTeraAttack = true;
                 }
                 for (const auto& m : hm.moves) {
                     const data::MoveData* md = dex.move(m);
                     if (!md || md->category == data::MoveCategory::Status) continue;
                     ++attacks;
-                    if (md->type == hm.teraType || m == "terablast") teraAttack = true;
+                    if (md->type == data::typeFromName(hm.teraType) || m == "terablast")
+                        teraAttack = true;
                 }
                 if (hm.role != "Bulky Support") {
                     CHECK(attacks >= std::min(2, poolAttacks));
@@ -1424,7 +1425,7 @@ int main(int argc, char** argv) {
         const bot::search::SimState root = agent.buildRootSim(req, state);
         const auto& them = root.them.mons;
         CHECK(them.size() == 1);
-        const std::vector<std::string> ice{"Ice"};
+        const data::TypeList ice{"Ice"};
         CHECK(them[0].c.types == ice);                               // the live typing
         CHECK(them[0].c.proteanUsed);                                // the change is burned
         CHECK(them[0].baseTypes == dex.species("Greninja")->types);  // ...and revertible
@@ -1587,7 +1588,7 @@ int main(int argc, char** argv) {
         CHECK(!agent.teraSweepDenial(*boosted.opponentActive(), solo, boosted));
 
         battle::Request noTera = req;  // no tera available -> never
-        noTera.teraType.clear();
+        noTera.teraType = "";
         CHECK(!agent.teraSweepDenial(*boosted.opponentActive(), noTera, boosted));
     }
 
@@ -2463,7 +2464,7 @@ int main(int argc, char** argv) {
         agent.choose(req, state);
         const bot::search::SimState root = agent.buildRootSim(req, state);
         const auto& us = root.us.mons.at(0);
-        CHECK(us.c.types == std::vector<std::string>{"Ice"});
+        CHECK(us.c.types == data::TypeList{"Ice"});
         CHECK(us.c.proteanUsed);
         CHECK(us.baseTypes == dex.species("Greninja")->types);
     }
@@ -3019,7 +3020,8 @@ int main(int argc, char** argv) {
         int fire4 = 0;
         for (int i = 0; i < 200; ++i) {
             for (const auto& hm : battle::sampleHiddenTeam(revealedOf("Scizor"), 5, dex, rng)) {
-                if (dex.effectiveness("Fire", dex.species(hm.species)->types) > 2.0) ++fire4;
+                if (dex.effectiveness(data::Type::Fire, dex.species(hm.species)->types) > 2.0)
+                    ++fire4;
             }
         }
         CHECK(fire4 == 0);

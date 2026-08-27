@@ -5,6 +5,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "data/ids.h"
+
 namespace data {
 
 struct BaseStats {
@@ -13,7 +15,7 @@ struct BaseStats {
 
 struct Species {
     std::string name;  // display name, e.g. "Great Tusk"
-    std::vector<std::string> types;
+    TypeList types;
     BaseStats baseStats;
     double weightkg = 0;  // Grass Knot / Low Kick / Heavy Slam / Heat Crash power
     bool nfe = false;     // not fully evolved (Eviolite works)
@@ -23,7 +25,8 @@ enum class MoveCategory { Physical, Special, Status };
 
 struct MoveData {
     std::string name;  // display name, e.g. "Thunderbolt"
-    std::string type;
+    MoveId id;         // Showdown id ("thunderbolt"): what the sim dispatches on
+    Type type = Type::None;
     MoveCategory category = MoveCategory::Status;
     int basePower = 0;
     int accuracy = -1;  // -1 = always hits ("accuracy": true)
@@ -185,8 +188,20 @@ public:
 
     // Combined multiplier of attackType into a defender's type list
     // (0, 0.25, 0.5, 1, 2, or 4). Unknown types count as neutral.
+    double effectiveness(Type attackType, const TypeList& defenderTypes) const {
+        double mult = 1.0;
+        for (const Type t : defenderTypes) {
+            mult *= typeChart_[static_cast<int>(attackType)][static_cast<int>(t)];
+        }
+        return mult;
+    }
     double effectiveness(const std::string& attackType,
-                         const std::vector<std::string>& defenderTypes) const;
+                         const std::vector<std::string>& defenderTypes) const {
+        return effectiveness(typeFromName(attackType), TypeList(defenderTypes));
+    }
+    double effectiveness(const std::string& attackType, const TypeList& defenderTypes) const {
+        return effectiveness(typeFromName(attackType), defenderTypes);
+    }
 
     size_t speciesCount() const { return species_.size(); }
     size_t moveCount() const { return moves_.size(); }
@@ -220,7 +235,9 @@ private:
     std::unordered_map<std::string, RandbatsSet> randbats_;
     std::unordered_map<std::string, ItemData> items_;
     std::unordered_map<std::string, AbilityData> abilities_;
-    std::unordered_map<std::string, std::unordered_map<std::string, double>> typeChart_;
+    // [attacker][defender]; every cell starts neutral, so the sentinel types
+    // (None / Stellar / Unknown) are neutral both ways.
+    double typeChart_[kTypeCount][kTypeCount];
 };
 
 }  // namespace data

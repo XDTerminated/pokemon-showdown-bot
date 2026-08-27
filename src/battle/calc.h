@@ -30,10 +30,10 @@ double boostMultiplier(int stage);
 // One side of a damage calculation.
 struct Combatant {
     int level = 100;
-    std::string species;             // display name; form-dependent move types (Ivy Cudgel)
-    Stats stats;                     // exact (ours) or estimated (theirs)
-    std::vector<std::string> types;  // original typing
-    std::string teraType;            // non-empty once terastallized
+    std::string species;                     // display name; form-dependent move types (Ivy Cudgel)
+    Stats stats;                             // exact (ours) or estimated (theirs)
+    data::TypeList types;                    // original typing
+    data::Type teraType = data::Type::None;  // set once terastallized
     Boosts boosts;
     std::string status;   // "brn" halves physical attack damage
     int hpPercent = 100;  // current HP as % of max
@@ -178,6 +178,6 @@ double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& we
 // estimateDamage consults it for damaging moves; the sim's status-move path
 // must call it directly (estimateDamage returns early on Status category).
 bool defenderImmuneToMove(const Combatant& defender, const data::MoveData& move,
-                          const std::string& moveType);
+                          data::Type moveType);
 
 }  // namespace battle::calc

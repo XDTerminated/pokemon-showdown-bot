@@ -821,7 +821,7 @@ int main(int argc, char** argv) {
         SimState s;
         s.us.mons.push_back(makeMon(dex, "Toxapex", 80, {"leechseed"}));
         SimMon teraGrass = makeMon(dex, "Garchomp", 80, {"earthquake"});
-        teraGrass.c.teraType = "Grass";
+        teraGrass.c.teraType = data::Type::Grass;
         s.them.mons.push_back(teraGrass);
         const SimState immune =
             simulateTurn(s, {Action::Move, "leechseed", 0, false}, Action::noop(), dex);
@@ -830,7 +830,7 @@ int main(int argc, char** argv) {
         SimState s2;
         s2.us.mons.push_back(makeMon(dex, "Toxapex", 80, {"leechseed"}));
         SimMon exGrass = makeMon(dex, "Rillaboom", 80, {"woodhammer"});
-        exGrass.c.teraType = "Water";
+        exGrass.c.teraType = data::Type::Water;
         s2.them.mons.push_back(exGrass);
         const SimState seeded =
             simulateTurn(s2, {Action::Move, "leechseed", 0, false}, Action::noop(), dex);
@@ -932,7 +932,7 @@ int main(int argc, char** argv) {
     {
         SimSide side;
         SimMon mon = makeMon(dex, "Garchomp", 80, {"earthquake", "swordsdance"});
-        mon.pendingTeraType = "Steel";
+        mon.pendingTeraType = data::Type::Steel;
         side.mons.push_back(mon);
         side.teraAvailable = true;
         const std::vector<Action> actions = legalActionsFor(side, false, dex);
@@ -1168,7 +1168,7 @@ int main(int argc, char** argv) {
         SimState s;
         s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"thunderwave", "seismictoss"}));
         SimMon foe = makeMon(dex, "Azumarill", 82, {"playrough"});
-        foe.c.teraType = "Ground";
+        foe.c.teraType = data::Type::Ground;
         s.them.mons.push_back(foe);
         const Action twave{Action::Move, "thunderwave", 0, false};
         const Action noop = Action::noop();
@@ -1181,7 +1181,7 @@ int main(int argc, char** argv) {
         for (const auto& a : acts) hasTWave = hasTWave || a.moveId == "thunderwave";
         CHECK(!hasTWave);
 
-        s.them.mons[0].c.teraType.clear();  // mutation control: no tera -> lands
+        s.them.mons[0].c.teraType = data::Type::None;  // mutation control: no tera -> lands
         after = simulateTurn(s, twave, noop, dex);
         CHECK(after.them.mons[0].c.status == "par");
         acts = legalActionsFor(s.us, false, dex);
@@ -1519,12 +1519,12 @@ int main(int argc, char** argv) {
         CHECK(dealtPlain > 0);
         CHECK(dealtProtean > 1.35 * dealtPlain);  // STAB happened...
         CHECK(dealtProtean < 1.65 * dealtPlain);  // ...and ONLY STAB
-        CHECK(t1.us.mons[0].c.types.size() == 1 && t1.us.mons[0].c.types[0] == "Ice");
+        CHECK(t1.us.mons[0].c.types.size() == 1 && t1.us.mons[0].c.types[0] == data::Type::Ice);
         CHECK(t1.us.mons[0].c.proteanUsed);
 
         // Once per switch-in: the Low Kick click must NOT re-change the typing.
         const SimState t2 = simulateTurn(t1, kick, none, dex);
-        CHECK(t2.us.mons[0].c.types.size() == 1 && t2.us.mons[0].c.types[0] == "Ice");
+        CHECK(t2.us.mons[0].c.types.size() == 1 && t2.us.mons[0].c.types[0] == data::Type::Ice);
 
         // Switching out re-arms the change for the next stay AND ends the
         // retype: the BASE typing comes back. Bench typing is live inside a
@@ -1720,7 +1720,7 @@ int main(int argc, char** argv) {
         SimState t = s;
         t.them.mons[0].c.hpPercent = straddleHp;
         t.them.teraAvailable = true;
-        t.them.mons[0].pendingTeraType = "Flying";
+        t.them.mons[0].pendingTeraType = data::Type::Flying;
         const Action teraRoost{Action::Move, "roost", 0, true};
         CHECK(endgameTurnChanceFree(t, eq, teraRoost, dex));
         t.them.teraAvailable = false;  // the same click without the tera straddles
@@ -1898,7 +1898,7 @@ int main(int argc, char** argv) {
         CHECK(differs([](SimState& t) { t.us.mons[1].moves = {"earthquake"}; }));
         CHECK(differs([](SimState& t) { t.us.mons[1].c.ability = "levitate"; }));
         CHECK(differs([](SimState& t) { t.us.mons[1].c.item = "choicescarf"; }));
-        CHECK(differs([](SimState& t) { t.us.mons[1].c.teraType = "Ghost"; }));
+        CHECK(differs([](SimState& t) { t.us.mons[1].c.teraType = data::Type::Ghost; }));
         CHECK(differs([](SimState& t) { t.them.mons[1].c.types = {"Ghost"}; }));
         CHECK(differs([](SimState& t) { t.them.mons[1].c.stats.atk += 30; }));
         // Adjacent variable-length lists each mix their SIZE first. Every
@@ -2447,10 +2447,10 @@ int main(int argc, char** argv) {
         SimState s;
         s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
         SimMon chomp = makeMon(dex, "Garchomp", 80, {"earthquake"});
-        chomp.c.teraType = "Flying";
+        chomp.c.teraType = data::Type::Flying;
         s.us.mons.push_back(chomp);
         SimMon corv = makeMon(dex, "Corviknight", 80, {"bravebird"});
-        corv.c.teraType = "Steel";
+        corv.c.teraType = data::Type::Steel;
         s.us.mons.push_back(corv);
         s.us.cond.spikes = 3;
         s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
@@ -2760,7 +2760,8 @@ int main(int argc, char** argv) {
         const SimState after = simulateTurnForced(
             s, {Action::Move, "earthquake", 0}, {Action::Move, "protect", 0}, blocked, plain, dex);
         CHECK(after.them.mons[0].c.hpPercent == 100);
-        CHECK(after.us.mons[0].c.types.size() == 1 && after.us.mons[0].c.types[0] == "Ground");
+        CHECK(after.us.mons[0].c.types.size() == 1 &&
+              after.us.mons[0].c.types[0] == data::Type::Ground);
     }
 
     // --- A paralyzed Protect user is act-rolled ONCE in sampled mode: the
@@ -3250,7 +3251,7 @@ int main(int argc, char** argv) {
         const SimState out1 = simulateTurn(in1, {Action::Switch, "", 0}, kNoopMove, dex);
         CHECK(!out1.us.mons[1].transformed && out1.us.mons[1].c.ability == "imposter" &&
               out1.us.mons[1].moves == std::vector<std::string>{"transform"} &&
-              out1.us.mons[1].c.types == std::vector<std::string>{"Normal"} &&
+              out1.us.mons[1].c.types == data::TypeList{"Normal"} &&
               out1.us.mons[1].c.stats.atk == s.us.mons[1].c.stats.atk);
         // They bring Blissey; Ditto re-enters and copies Blissey this time.
         const SimState swapped = simulateTurn(out1, kNoopMove, {Action::Switch, "", 1}, dex);
@@ -3462,12 +3463,12 @@ int main(int argc, char** argv) {
         // Embody Aspect: Ogerpon-Wellspring +1 SpD on tera.
         SimState s;
         SimMon oger = makeMon(dex, "Ogerpon-Wellspring", 80, {"ivycudgel"});
-        oger.pendingTeraType = "Water";
+        oger.pendingTeraType = data::Type::Water;
         s.us.mons.push_back(oger);
         s.us.teraAvailable = true;
         s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
         const SimState t = simulateTurn(s, {Action::Move, "ivycudgel", 0, true}, kNoopMove, dex);
-        CHECK(t.us.mons[0].c.teraType == "Water" && t.us.mons[0].c.boosts.spd == 1);
+        CHECK(t.us.mons[0].c.teraType == data::Type::Water && t.us.mons[0].c.boosts.spd == 1);
     }
     {
         // Trapping abilities in legalActionsFor: Magnet Pull holds our Steel,

@@ -81,7 +81,7 @@ battle::calc::Combatant toCombatant(const battle::ObservedPokemon& p, const batt
     c.species = p.species;
     c.hpPercent = p.hpPercent();
     c.status = p.status;
-    c.teraType = p.teraType;
+    c.teraType = data::typeFromName(p.teraType);
     c.ability = p.ability;
     c.item = p.item;
     c.boosts = boosts;
@@ -91,7 +91,7 @@ battle::calc::Combatant toCombatant(const battle::ObservedPokemon& p, const batt
         c.weightKg = sp->weightkg;
         c.nfe = sp->nfe;
     }
-    if (!p.typesOverride.empty()) c.types = p.typesOverride;
+    if (!p.typesOverride.empty()) c.types = data::TypeList(p.typesOverride);
     // The same reveal-derived flags SmartAgent::opponentCombatant sets: a
     // consumed / knocked-off item is KNOWN gone (Acrobatics 110, Knock Off
     // plain), a popped Booster Energy keeps its Paradox boost while the mon

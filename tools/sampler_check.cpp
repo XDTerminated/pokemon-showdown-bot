@@ -85,8 +85,9 @@ std::string namedViolation(const Set& s, const std::string& role, const data::Sp
         for (const auto& m : s) {
             const data::MoveData* md = dex.move(m);
             if (!md || md->category == data::MoveCategory::Status) continue;
-            const std::string t = m == "terablast" ? teraType : md->type;
-            for (const auto& st : sp->types) stab = stab || st == t;
+            const std::string t =
+                m == "terablast" ? teraType : std::string(data::typeName(md->type));
+            for (const data::Type st : sp->types) stab = stab || data::typeName(st) == t;
         }
         if (!stab) return "no STAB attack";
     }
