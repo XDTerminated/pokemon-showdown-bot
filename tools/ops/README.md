@@ -26,7 +26,27 @@ Layout both scripts assume: `<HomeDir>\<side>\` holds that side's
   `-DeadlineHours` (16). Creates `stop.grind` in a side's home at
   WR < StopWR after MinGames decided games. Exits when both `pid` files
   exist and neither process is alive (before both exist, zero alive is
-  ignored — the launcher may still be bringing a side up).
+  ignored — the launcher may still be bringing a side up). `-Sprt`
+  (+ `-SprtMinGames 150 -SprtP0 0.5 -SprtP1 0.55 -SprtAlpha/-SprtBeta
+  0.05`) adds an early stop: each side's own W/L is run through
+  `tools/audit/sprt.py` every poll, and BOTH sides get `stop.grind` only
+  when the two verdicts are opposite (A accepts H1 while B accepts H0 or
+  vice versa) — a same-direction crossing is the environment term.
+- `paired-run.ps1` (Step 8) — the whole run in one command:
+  `powershell -File tools\ops\paired-run.ps1 -HomeDir <dir> -ExeA <a.exe>
+  -ExeB <b.exe> -OutName outNN -Games 400 [-AccountA .. -AccountB ..]
+  [-Sprt] [-Label "fix32 vs fix30"] [-WhatIf]`. Writes both `grind.json`
+  configs (CLAUDE.md "Grind config" values; guest accounts, empty
+  passwords, absolute `data_dir`, `seed` 0), runs paired-launch.ps1 then
+  paired-watcher.ps1, then `tools/audit/paired.py` (replay fetch +
+  implied strengths + paired difference + bootstrap CI + endgame
+  conditionals) and `tools/audit/conditionals.py paired`, and appends one
+  markdown row (record, implied strengths, diff, p, CI, hours,
+  conditionals) to `docs/paired-runs.md` (created with a header on first
+  use; `-Ledger` overrides). `-WhatIf` writes the configs and prints the
+  commands only. A fragmented run (sleep / outage) is resumed by rerunning
+  with a new `-OutName` and the same `-HomeDir`; each fragment gets its
+  own ledger row, pooling stays a manual paired.py call over the logs.
 
 Conditional analyses (endgame / lead buckets for pool and paired runs) now
 live in `tools/audit/conditionals.py` (`pool <runDir>...` and

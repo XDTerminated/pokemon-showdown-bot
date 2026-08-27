@@ -531,3 +531,13 @@ As of 2026-08-11:
    exist (`git worktree list`); resume by finishing each branch's LEFT
    list, merging (state -> sim -> evidence), then the fix32 gauntlet +
    paired run #1 vs fix30 per the master plan.
+   **Step 8 (measurement infrastructure) DONE 2026-08-27** on branch
+   step8/measurement: `selfplay` (full-game driver, `selfplay-smoke`
+   ctest), `turn-fidelity` (turn-model measurement: 91.6% of corpus turns
+   reconstructible, 76.9% exact), `think-calibration` (2 s vs 6 s
+   decision agreement), `tools/audit/sprt.py` + bootstrap CI in paired.py
+   (`run-ab.ps1 -Sprt`, `paired-watcher.ps1 -Sprt`),
+   `tools/ops/paired-run.ps1` (configs -> launch -> watch -> audit ->
+   docs/paired-runs.md row), `tools/ml/candidate_table.py` +
+   docs/learning-lanes.md (plumbing + pre-registered rules, no training).
+   Numbers and verdicts: docs/measurement-2026-08-27.md.
