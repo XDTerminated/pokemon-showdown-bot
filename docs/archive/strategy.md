@@ -1,8 +1,13 @@
 # Bot strategy notes (gen 9 random battles)
 
-> **Historical (dated August 2026, pre-MCTS).** The current pipeline and status
-> live in CLAUDE.md. Paths below refer to the pre-split layout: the agent is
-> now `src/bot/agent/smart_agent*.cpp` and the search is `src/bot/search/`.
+> **ARCHIVED 2026-08-27 (master plan Step 5). Historical: dated August
+> 2026, pre-MCTS.** The current pipeline is `docs/pipeline.md`; what the
+> model still does not do is `docs/known-gaps.md`; the lineage and
+> measurements are `docs/history.md`. Paths below refer to the pre-split
+> layout: the agent is now `src/bot/agent/smart_agent*.cpp` and the search
+> `src/bot/search/`. The "Not yet implemented" list at the end is
+> annotated: almost all of it shipped. The research sources and the
+> high-ladder corpus takeaways are the part that still has value.
 
 Distilled from primary sources, August 2026. This is the basis of `src/bot/agent/smart_agent.cpp`.
 
@@ -130,7 +135,9 @@ hard gates — the simulator plays them out and the evaluator prices them.
   from the randbats data. 74% of teras change typing (defensive); bulky roles tera
   defensively, offensive roles for STAB.
 - Levels ARE the tier list (winrate-balanced monthly): L64-75 = the format's Ubers.
-  Max one L100 per team; max 2 of any type; max 3 weak to any type; max 1 double-weak.
+  Max one L100 per team; max 2 of any type; max 3 weak to any type; max 1 double-weak
+  **per attacking type** (not one per team — corrected by
+  `randbats-generation-rules.md`; `sampleHiddenTeam` implements the per-type rule).
 - Only one SR setter and one Web setter per team — removing that mon ends the hazard.
 
 ## High-ladder corpus (Reddit research, top-50/#1 ladder players) — key takeaways
@@ -162,13 +169,19 @@ hard gates — the simulator plays them out and the evaluator prices them.
   beats a certain loss 4 turns later"); never forfeit — early forfeits are free wins for
   opponents.
 
-## Not yet implemented (see ROADMAP.md for the prioritized build plan)
+## Not yet implemented (as written in August 2026 — status annotated 2026-08-27)
 
-- MCTS/DUCT or mixed-Nash root solve (the full fix for maximin's conservatism).
-- Sampled opponent-set worlds with policy aggregation; count-weighted set predictions
-  (pkmn publishes per-option probabilities at data.pkmn.cc/randbats/stats).
-- Reverse damage-calc set filtering; speed-range inference → Scarf detection; Zoroark
-  detection; the 0.8/0.2 revealed/unrevealed post-faint switch prior.
-- Item-priority-chain deduction (Rock-weak without Boots ⇒ provably holds a
-  higher-priority item); modeling opponent tera actions in the search.
-- Substitute/Leech Seed/confusion volatiles in state + eval (+40/−30/−20).
+- MCTS/DUCT or mixed-Nash root solve — DONE (MCTS-DUCT + RM+ root mix, fix28).
+- Sampled opponent-set worlds with policy aggregation — DONE (K=8 worlds,
+  weighted since Step 3B); count-weighted set predictions — PARTLY (per-role
+  empirical ability table `data/gen9_role_abilities.json`; item/tera draws
+  still uniform, docs/known-gaps.md).
+- Reverse damage-calc set filtering; speed-range inference — OPEN (architecture
+  Phase 2a); Scarf detection — DONE (turn-order read); Zoroark detection —
+  by design via the Illusion world (docs/known-gaps.md); the 0.8/0.2 post-faint
+  switch prior — superseded by the imitation prior + stay-streak (fix15).
+- Item-priority-chain deduction — CLOSED (`role.items` is complete; the port
+  was a measurement artifact, docs/history.md); opponent tera in the search —
+  DONE for world 0 only (docs/known-gaps.md).
+- Substitute/Leech Seed/confusion volatiles — DONE (Substitute with its own HP
+  pool since Step 3C, Leech Seed, confusion timers; priced by the evaluator).
