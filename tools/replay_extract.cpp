@@ -35,6 +35,7 @@
 #include "battle/battle_state.h"
 #include "bot/eval/win_prob.h"  // hazardScore: 2*SR + spikes + tspikes + web
 #include "protocol/message.h"
+#include "replay_common.h"
 #include "util/ids.h"
 
 namespace fs = std::filesystem;
@@ -332,21 +333,7 @@ int main(int argc, char** argv) {
     }
 
     // Expand directories to their *.json files (sorted for reproducibility).
-    std::vector<fs::path> files;
-    for (const fs::path& p : inputs) {
-        if (fs::is_directory(p)) {
-            std::vector<fs::path> dirFiles;
-            for (const auto& e : fs::directory_iterator(p)) {
-                if (e.is_regular_file() && e.path().extension() == ".json") {
-                    dirFiles.push_back(e.path());
-                }
-            }
-            std::sort(dirFiles.begin(), dirFiles.end());
-            files.insert(files.end(), dirFiles.begin(), dirFiles.end());
-        } else {
-            files.push_back(p);
-        }
-    }
+    const std::vector<fs::path> files = replay::collectFiles(inputs);
 
     std::ofstream outFile;
     if (!outPath.empty()) {

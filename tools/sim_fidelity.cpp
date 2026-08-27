@@ -36,6 +36,7 @@
 #include "battle/opponent_model.h"
 #include "data/dex.h"
 #include "protocol/message.h"
+#include "replay_common.h"
 #include "util/ids.h"
 
 namespace fs = std::filesystem;
@@ -514,28 +515,18 @@ int main(int argc, char** argv) {
     }
     const data::Dex dex = data::Dex::load(dataDir);
 
-    std::vector<fs::path> files;
-    for (const auto& in : inputs) {
-        if (fs::is_directory(in)) {
-            for (const auto& e : fs::directory_iterator(in)) {
-                if (e.path().extension() == ".json") files.push_back(e.path());
-            }
-        } else {
-            files.push_back(in);
-        }
-    }
+    const std::vector<fs::path> files = replay::collectFiles(inputs);  // sorted
 
     std::vector<Sample> samples;
     long moveCount = 0, skipped = 0, crits = 0, kos = 0, parsed = 0, failed = 0;
     for (const auto& f : files) {
         try {
-            std::ifstream in(f);
-            json j;
-            in >> j;
+            const json j = replay::load(f);
             processReplay(j, dex, samples, moveCount, skipped, crits, kos);
             ++parsed;
-        } catch (const std::exception&) {
+        } catch (const std::exception& e) {
             ++failed;
+            std::fprintf(stderr, "skip %s: %s\n", f.string().c_str(), e.what());
         }
     }
 

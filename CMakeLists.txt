@@ -115,6 +115,15 @@ add_executable(send-queue-test tests/send_queue_test.cpp src/net/send_queue.cpp)
 target_include_directories(send-queue-test PRIVATE src)
 add_test(NAME send-queue-test COMMAND send-queue-test)
 
+# battle_manager lives outside bot_core (it needs the network layer): its
+# suite links the manager and the net sources directly, on a client that
+# is never connected.
+add_executable(battle-manager-test tests/battle_manager_test.cpp
+    src/battle/battle_manager.cpp src/net/login.cpp src/net/send_queue.cpp
+    src/net/showdown_client.cpp)
+target_link_libraries(battle-manager-test PRIVATE bot_core ixwebsocket::ixwebsocket)
+add_test(NAME battle-manager-test COMMAND battle-manager-test ${CMAKE_SOURCE_DIR}/data)
+
 add_executable(replay-extract tools/replay_extract.cpp)
 target_link_libraries(replay-extract PRIVATE bot_core)
 
