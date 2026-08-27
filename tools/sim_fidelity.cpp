@@ -66,6 +66,10 @@ struct Sample {
     bool attackerItemKnown = false, attackerAbilityKnown = false;
     bool defenderItemKnown = false, defenderAbilityKnown = false;
     bool contained = false, containedOracle = false;
+    // ORACLE-COMPLETE: after the oracle back-fill BOTH sides' item and
+    // ability are known, so the oracle re-pricing has no hidden input left —
+    // its containment is the calc's own error rate, the headline number.
+    bool oracleComplete = false;
     std::string move, attacker, defender;
 };
 
@@ -87,6 +91,17 @@ battle::calc::Combatant toCombatant(const battle::ObservedPokemon& p, const batt
         c.nfe = sp->nfe;
     }
     if (!p.typesOverride.empty()) c.types = p.typesOverride;
+    // The same reveal-derived flags SmartAgent::opponentCombatant sets: a
+    // consumed / knocked-off item is KNOWN gone (Acrobatics 110, Knock Off
+    // plain), a popped Booster Energy keeps its Paradox boost while the mon
+    // stays in, HP loss means Disguise / Ice Face is busted, and a standing
+    // typechange means Protean is burned. Without these the tool scored every
+    // post-Booster Acrobatics and Mimikyu-Busted hit as a calc bug (Acrobatics
+    // miss rate 95.7% -> 62.1% with the first line alone).
+    c.itemGone = p.item.empty() && !p.lastItem.empty();
+    if (p.active && p.lastItem == "boosterenergy") c.boosterActivated = true;
+    if (c.hpPercent < 100) c.disguiseBusted = true;
+    c.proteanUsed = !p.typesOverride.empty();
     return c;
 }
 
@@ -232,8 +247,23 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
         out.push_back(pending.s);
     };
 
+    // Per side, this turn: has it already acted (move or switch), and did its
+    // action bring in a fresh mon? Feeds DamageContext::movesLast /
+    // defenderSwitchedIn exactly as the sim would know them.
+    bool actedThisTurn[2] = {false, false};
+    bool switchedThisTurn[2] = {false, false};
+
     for (const protocol::Message& msg : protocol::parseFrame(log)) {
         const auto& args = msg.args;
+
+        if (msg.type == "turn") {
+            actedThisTurn[0] = actedThisTurn[1] = false;
+            switchedThisTurn[0] = switchedThisTurn[1] = false;
+        }
+        if ((msg.type == "switch" || msg.type == "drag") && !args.empty()) {
+            const int side = sideOf(args[0]);
+            if (side >= 0) actedThisTurn[side] = switchedThisTurn[side] = true;
+        }
 
         if (msg.type == "player" && args.size() > 1 && (args[0] == "p1" || args[0] == "p2")) {
             const int side = args[0] == "p1" ? 0 : 1;
@@ -299,6 +329,16 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                         ctx.weather = state[0].weather();
                         ctx.terrain = state[0].terrain();
                         ctx.defenderSide = &dView.opponentConditions();
+                        // Turn order is in the log: the defender already
+                        // moved or switched this turn -> this is the last
+                        // action (Analytic / Payback / Avalanche).
+                        ctx.movesLast = actedThisTurn[dSide];
+                        ctx.defenderSwitchedIn = switchedThisTurn[dSide];
+                        int fallen = 0;
+                        for (const auto& mon : aView.opponentTeam()) {
+                            if (mon.fainted) ++fallen;
+                        }
+                        ctx.attackerFallen = fallen;  // Supreme Overlord
                         const battle::calc::DamageEstimate est =
                             battle::calc::estimateDamage(A, D, *md, dex, ctx);
                         battle::calc::Combatant Ao = A, Do = D;
@@ -306,6 +346,8 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                         applyOracle(Do, dP);
                         const battle::calc::DamageEstimate ora =
                             battle::calc::estimateDamage(Ao, Do, *md, dex, ctx);
+                        const bool oracleComplete = !Ao.item.empty() && !Ao.ability.empty() &&
+                                                    !Do.item.empty() && !Do.ability.empty();
 
                         // Envelope over the bot's own uncertainty set. Options
                         // are capped so a wide pool cannot blow up the product;
@@ -358,6 +400,7 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                             pending.sawDamage = false;
                             pending.crit = false;
                             pending.s = Sample{};
+                            pending.s.oracleComplete = oracleComplete;
                             pending.s.predMin = est.minPercent;
                             pending.s.predMax = est.maxPercent;
                             pending.s.predExp = est.expected();
@@ -416,6 +459,10 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                     }
                 }
             }
+        }
+        if (msg.type == "move" && !args.empty()) {
+            const int side = sideOf(args[0]);
+            if (side >= 0) actedThisTurn[side] = true;  // after pricing THIS move
         }
 
         state[0].observe(msg, userIds[0]);
@@ -500,6 +547,26 @@ int main(int argc, char** argv) {
 
     std::printf("CONTAINMENT = actual damage fell inside the predicted min..max roll\n");
     std::printf("(a correct calc with correct inputs should be ~1.000)\n\n");
+
+    // HEADLINE: the oracle-complete slice. Every item and ability on both
+    // sides is known by the end of the replay, so the oracle re-pricing has
+    // no hidden input — its miss rate is the calc's own mechanics error.
+    {
+        long n = 0, hit = 0;
+        std::vector<double> absErr;
+        for (const auto& x : samples) {
+            if (!x.oracleComplete) continue;
+            ++n;
+            if (x.containedOracle) ++hit;
+            absErr.push_back(std::fabs(x.oraExp - x.actual));
+        }
+        if (n > 0) {
+            std::printf(
+                "  ORACLE-COMPLETE (all 4 item+ability known by replay end, oracle inputs):\n"
+                "  %-30s n=%-6ld contain=%.3f |err|med=%.1f p90=%.1f\n\n",
+                "HEADLINE", n, double(hit) / n, pct(absErr, 0.5), pct(absErr, 0.9));
+        }
+    }
     report("ALL", samples);
 
     std::vector<Sample> bothKnown, neitherKnown, atkItemUnknown, defAbilUnknown;
