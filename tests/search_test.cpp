@@ -3836,5 +3836,106 @@ int main(int argc, char** argv) {
         CHECK(forced == 0x62d1840609a9c969ULL);
     }
 
+    // --- Step 7 (gate_tree_replacement): the solvers enumerate a faint's
+    // replacement — theirs a MIN over their bench, ours a MAX over ours —
+    // instead of taking the sim's greedy pick. Garchomp (EQ only, Arena
+    // Trap so the 1-HP Heatran cannot just switch out) KOs Heatran turn 1.
+    // The greedy metric (damage into Garchomp) brings Excadrill in (2x weak
+    // to EQ); the RIGHT reply is Corviknight, immune to EQ. Over a full
+    // horizon Corviknight wins either way (it comes in eventually and
+    // Garchomp cannot touch it), so the sheets are read at short horizons,
+    // where the two arrivals' values differ. ---
+    {
+        SimState s;
+        SimMon chomp = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        chomp.c.ability = "arenatrap";
+        s.us.mons.push_back(chomp);
+        SimMon dying = makeMon(dex, "Heatran", 80, {"magmastorm"});
+        dying.c.hpPercent = 1;
+        s.them.mons.push_back(dying);
+        s.them.mons.push_back(makeMon(dex, "Corviknight", 80, {"bravebird"}));
+        s.them.mons.push_back(makeMon(dex, "Excadrill", 80, {"earthquake"}));
+        // Premise: the greedy pick is Excadrill (slot 2).
+        SimState dead = s;
+        dead.them.mons[0].c.hpPercent = 0;
+        CHECK(replacementPending(dead.them));
+        CHECK(greedyReplacement(dead.them, dead.us, dead, dex) == 2);
+        CHECK(!replacementPending(s.them));
+        // applyReplacement brings the chosen mon in (and only for a faint).
+        SimState applied = dead;
+        applyReplacement(applied, false, 1, dex);
+        CHECK(applied.them.active == 1 && !replacementPending(applied.them));
+        SimState notDead = s;
+        applyReplacement(notDead, false, 1, dex);
+        CHECK(notDead.them.active == 0);
+
+        RootContext on;
+        on.treeReplacement = true;
+        // Depth 2 ends on the KO turn (a depth-capped pending replacement is
+        // priced greedily, like the shipped tree): identical sheets. From
+        // depth 3 the replacement is a decision and their min lowers ours.
+        {
+            const EndgameResult greedy = endgameSolve1v1(s, dex, 2, 0);
+            const EndgameResult chosen = endgameSolve1v1(s, dex, 2, 0, on);
+            CHECK(greedy.solved && chosen.solved);
+            CHECK(std::abs(greedy.bestValue - chosen.bestValue) < 1e-9);
+        }
+        for (const int depth : {3, 4}) {
+            const EndgameResult greedy = endgameSolve1v1(s, dex, depth, 0);
+            const EndgameResult chosen = endgameSolve1v1(s, dex, depth, 0, on);
+            CHECK(greedy.solved && chosen.solved);
+            CHECK(chosen.bestValue <= greedy.bestValue + 1e-9);
+            CHECK(chosen.bestValue < greedy.bestValue - 0.05);
+            const EndgameResult greedyCf = endgameSolve(s, dex, depth, 0);
+            const EndgameResult chosenCf = endgameSolve(s, dex, depth, 0, on);
+            CHECK(greedyCf.solved && chosenCf.solved);
+            CHECK(chosenCf.bestValue < greedyCf.bestValue - 0.05);
+        }
+        // OUR replacement is a MAX: mirror the position. Their Garchomp
+        // (Arena Trap) EQs our 1-HP Heatran; our bench is Corviknight
+        // (immune) or Excadrill; the tree brings Corviknight in and the
+        // sheet rises above the greedy Excadrill arrival's.
+        SimState m;
+        SimMon ourDying = makeMon(dex, "Heatran", 80, {"magmastorm"});
+        ourDying.c.hpPercent = 1;
+        m.us.mons.push_back(ourDying);
+        m.us.mons.push_back(makeMon(dex, "Corviknight", 80, {"bravebird"}));
+        m.us.mons.push_back(makeMon(dex, "Excadrill", 80, {"earthquake"}));
+        SimMon trapper = makeMon(dex, "Garchomp", 80, {"earthquake"});
+        trapper.c.ability = "arenatrap";
+        m.them.mons.push_back(trapper);
+        for (const int depth : {3, 4}) {
+            const EndgameResult ourGreedy = endgameSolve1v1(m, dex, depth, 0);
+            const EndgameResult ourChosen = endgameSolve1v1(m, dex, depth, 0, on);
+            CHECK(ourGreedy.solved && ourChosen.solved);
+            CHECK(ourChosen.bestValue >= ourGreedy.bestValue - 1e-9);
+            CHECK(ourChosen.bestValue > ourGreedy.bestValue + 0.05);
+        }
+    }
+
+    // --- Step 7: deferReplacement leaves a fainted active in place;
+    // simulateTurn on a still-pending state resolves it greedily first. ---
+    {
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        SimMon dying = makeMon(dex, "Heatran", 80, {"magmastorm"});
+        dying.c.hpPercent = 1;
+        s.them.mons.push_back(dying);
+        s.them.mons.push_back(makeMon(dex, "Corviknight", 80, {"bravebird"}));
+        s.deferReplacement = true;
+        const SimState after =
+            simulateTurn(s, Action::move("earthquake"), Action::move("magmastorm"), dex, nullptr);
+        CHECK(after.them.active == 0 && after.them.mons[0].fainted());
+        CHECK(replacementPending(after.them));
+        const SimState next =
+            simulateTurn(after, Action::move("earthquake"), Action::noop(), dex, nullptr);
+        CHECK(next.them.active == 1);  // resolved before the turn ran
+        SimState shipped = s;
+        shipped.deferReplacement = false;
+        const SimState greedy = simulateTurn(shipped, Action::move("earthquake"),
+                                             Action::move("magmastorm"), dex, nullptr);
+        CHECK(greedy.them.active == 1);
+    }
+
     return finishSuite("search");
 }

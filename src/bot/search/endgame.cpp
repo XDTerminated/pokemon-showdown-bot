@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 
 #include "battle/calc.h"
@@ -343,7 +344,17 @@ struct SolverBase {
 
     // Depth-cap / inexact-terminal fallback: the same relative sigmoid the
     // MCTS leaves use.
-    double leaf(const SimState& s) const { return leafValue(s, dex, ctx, rootEval); }
+    double leaf(const SimState& s) const {
+        // Step 7: a depth-capped PENDING replacement is priced as the greedy
+        // physics would have resolved it, so leaves sit on the same scale
+        // as the shipped tree's.
+        if (s.deferReplacement && (replacementPending(s.us) || replacementPending(s.them))) {
+            const auto r = std::make_unique<SimState>(s);  // heap: deep recursion below
+            resolvePendingReplacements(*r, dex);
+            return leafValue(*r, dex, ctx, rootEval);
+        }
+        return leafValue(s, dex, ctx, rootEval);
+    }
 
     void setDeadline(int budgetMs) {
         if (budgetMs <= 0) return;
@@ -351,6 +362,59 @@ struct SolverBase {
         deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
     }
 };
+
+// Step 7 (RootContext::treeReplacement): a pending replacement is an
+// explicit decision, ours a MAX over our living bench, theirs a MIN over
+// theirs (both pending: the max-min), at NO depth cost. `childValue(next)`
+// values the resolved state. Only reached with deferReplacement on.
+template <class ValueFn>
+double enumerateReplacements(const SimState& s, const data::Dex& dex, ValueFn&& childValue) {
+    const bool usPending = replacementPending(s.us);
+    const bool themPending = replacementPending(s.them);
+    const auto bench = [](const SimSide& side, bool pending) {
+        std::vector<size_t> out;
+        if (!pending) {
+            out.push_back(side.active);  // "no decision" placeholder
+            return out;
+        }
+        for (size_t i = 0; i < side.mons.size(); ++i) {
+            if (i != side.active && !side.mons[i].fainted()) out.push_back(i);
+        }
+        return out;
+    };
+    const std::vector<size_t> ours = bench(s.us, usPending);
+    const std::vector<size_t> theirs = bench(s.them, themPending);
+    double best = -1.0;
+    // The child state lives on the heap: this runs inside the solvers'
+    // 14-24-deep recursion, whose frames already carry several SimStates.
+    const auto next = std::make_unique<SimState>();
+    for (const size_t o : ours) {
+        double worst = 2.0;
+        for (const size_t t : theirs) {
+            *next = s;
+            if (usPending) applyReplacement(*next, true, o, dex);
+            if (themPending) applyReplacement(*next, false, t, dex);
+            worst = std::min(worst, childValue(*next));
+            if (worst < best) break;
+        }
+        best = std::max(best, worst);
+    }
+    return best;
+}
+
+// Both sides' legal + useful actions at a solver node; with treeReplacement
+// each pivot row is one row per target (Step 7).
+void solverActions(const SimState& s, const data::Dex& dex, const RootContext& ctx,
+                   std::vector<Action>& ours, std::vector<Action>& theirs) {
+    ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+    theirs = legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
+    filterUselessMoves(ours, s, true, dex, ctx);
+    filterUselessMoves(theirs, s, false, dex, ctx);
+    if (ctx.treeReplacement) {
+        ours = expandPivotTargets(ours, s.us);
+        theirs = expandPivotTargets(theirs, s.them);
+    }
+}
 
 // The chance-free solver: exact 0/1 only along provably diceless lines.
 struct Solver : SolverBase {
@@ -374,13 +438,16 @@ struct Solver : SolverBase {
         const uint64_t key = positionKey(s, depthLeft, chanceFree);
         const auto it = memo.find(key);
         if (it != memo.end()) return it->second;
+        // Step 7: a pending replacement is decided here, at no depth cost.
+        if (s.deferReplacement && (replacementPending(s.us) || replacementPending(s.them))) {
+            const double v = enumerateReplacements(
+                s, dex, [&](const SimState& next) { return value(next, depthLeft, chanceFree); });
+            memo.emplace(key, v);
+            return v;
+        }
 
-        std::vector<Action> ours =
-            legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
-        std::vector<Action> theirs =
-            legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
-        filterUselessMoves(ours, s, true, dex, ctx);
-        filterUselessMoves(theirs, s, false, dex, ctx);
+        std::vector<Action> ours, theirs;
+        solverActions(s, dex, ctx, ours, theirs);
         // A side with no usable action still takes the turn (the maximin
         // convention in search.cpp): residuals/heals tick, the game moves on.
         if (ours.empty()) ours.push_back(Action::noop());
@@ -645,15 +712,19 @@ struct Solver1v1 : SolverBase {
             cycleKey ^ (static_cast<uint64_t>(depthLeft + 1) * 0x9E3779B97F4A7C15ull);
         const auto it = memo.find(key);
         if (it != memo.end()) return it->second;
+        // Step 7: a pending replacement is decided here, at no depth cost
+        // (and outside the cycle guard: it is a transition, not a turn).
+        if (s.deferReplacement && (replacementPending(s.us) || replacementPending(s.them))) {
+            const double v = enumerateReplacements(
+                s, dex, [&](const SimState& next) { return value(next, depthLeft); });
+            memo.emplace(key, v);
+            return v;
+        }
         if (onPath[cycleKey] > 0) return 0.5;
         ++onPath[cycleKey];
 
-        std::vector<Action> ours =
-            legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
-        std::vector<Action> theirs =
-            legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
-        filterUselessMoves(ours, s, true, dex, ctx);
-        filterUselessMoves(theirs, s, false, dex, ctx);
+        std::vector<Action> ours, theirs;
+        solverActions(s, dex, ctx, ours, theirs);
         if (ours.empty()) ours.push_back(Action::noop());
         if (theirs.empty()) theirs.push_back(Action::noop());
 
@@ -685,18 +756,34 @@ EndgameResult rootRows(const SimState& s, const data::Dex& dex, int budgetMs,
     battle::calc::clearDamageMemo();  // per-solve hygiene, same as runSearch
     solver.setDeadline(budgetMs);
 
-    std::vector<Action> ours =
-        legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
-    std::vector<Action> theirs =
-        legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
-    filterUselessMoves(ours, s, true, dex, ctx);
-    filterUselessMoves(theirs, s, false, dex, ctx);
+    std::vector<Action> ours, theirs;
+    solverActions(s, dex, ctx, ours, theirs);
     if (ours.empty()) return out;
     if (theirs.empty()) theirs.push_back(Action::noop());
 
     for (const auto& a : ours) {
         double worst = 2.0;
         for (const auto& b : theirs) worst = std::min(worst, jointValue(a, b));
+        // Step 7: our pivot's targets are OUR choice — the root row of the
+        // pivot move is its best target's value (one entry per move, as the
+        // agent's action keys expect); `best` keeps the target.
+        if (a.pivotTo >= 0) {
+            EndgameEntry* row = nullptr;
+            for (auto& e : out.entries) {
+                if (e.action.kind == Action::Move && e.action.moveId == a.moveId &&
+                    e.action.tera == a.tera) {
+                    row = &e;
+                }
+            }
+            if (row) {
+                if (worst > row->value) *row = {a, worst};
+                if (worst > out.bestValue) {
+                    out.best = a;
+                    out.bestValue = worst;
+                }
+                continue;
+            }
+        }
         out.entries.push_back({a, worst});
         if (out.entries.size() == 1 || worst > out.bestValue) {
             out.best = a;
@@ -709,8 +796,10 @@ EndgameResult rootRows(const SimState& s, const data::Dex& dex, int budgetMs,
 
 }  // namespace
 
-EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDepth, int budgetMs,
-                              const RootContext& ctx) {
+EndgameResult endgameSolve1v1(const SimState& root, const data::Dex& dex, int maxDepth,
+                              int budgetMs, const RootContext& ctx) {
+    SimState s = root;
+    s.deferReplacement = ctx.treeReplacement;  // Step 7: replacements are decisions
     Solver1v1 solver(dex, evaluate(s, dex, ctx), ctx);
     return rootRows(s, dex, budgetMs, ctx, solver, [&](const Action& a, const Action& b) {
         return solver.jointValue(s, a, b, maxDepth - 1);
@@ -726,8 +815,10 @@ bool endgameTurnChanceFree(const SimState& s, const Action& ours, const Action& 
     return turnChanceFree(s, ours, theirs, dex);
 }
 
-EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth, int budgetMs,
+EndgameResult endgameSolve(const SimState& root, const data::Dex& dex, int maxDepth, int budgetMs,
                            const RootContext& ctx) {
+    SimState s = root;
+    s.deferReplacement = ctx.treeReplacement;  // Step 7: replacements are decisions
     Solver solver(dex, evaluate(s, dex, ctx), ctx);
     return rootRows(s, dex, budgetMs, ctx, solver, [&](const Action& a, const Action& b) {
         solver.spend();

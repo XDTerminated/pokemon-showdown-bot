@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <random>
 
 #include "bot/search/search.h"
@@ -30,6 +31,7 @@ struct MoveOpts {
     double actChanceOverride = -1;     // Sleep Talk: the still-asleep share
     bool movesFirst = false;           // a flinch can only cancel a slower target
     bool bounced = false;              // Magic Bounce reflection: cannot bounce again
+    int pivotTarget = -1;              // Step 7: the tree's pivot target (-1 = greedy)
 };
 
 void applySwitch(SimState& st, bool ours, size_t to, const data::Dex& dex);
@@ -240,12 +242,19 @@ void phazeOut(SimState& st, bool ours, const data::Dex& dex) {
     }
 }
 
-// U-turn class: the user leaves for the greedy replacement. Baton Pass hands
-// over boosts and the Substitute; Shed Tail a fresh Substitute.
-void pivotOut(SimState& st, bool ours, bool passBoosts, bool passSub, const data::Dex& dex) {
+// U-turn class: the user leaves for the greedy replacement — or for the
+// tree's chosen `target` (Action::pivotTo, Step 7) when that is a living
+// bench mon. Baton Pass hands over boosts and the Substitute; Shed Tail a
+// fresh Substitute.
+void pivotOut(SimState& st, bool ours, bool passBoosts, bool passSub, const data::Dex& dex,
+              int target = -1) {
     SimSide& side = st.side(ours);
     const SimSide& other = st.other(ours);
-    const size_t to = bestReplacement(side, other, st, dex);
+    const bool targetOk = target >= 0 && static_cast<size_t>(target) < side.mons.size() &&
+                          static_cast<size_t>(target) != side.active &&
+                          !side.mons[static_cast<size_t>(target)].fainted();
+    const size_t to =
+        targetOk ? static_cast<size_t>(target) : bestReplacement(side, other, st, dex);
     if (to == side.active) return;  // nobody to pivot to
     const SimMon& outgoing = side.mons[side.active];
     const battle::Boosts boosts = outgoing.c.boosts;
@@ -523,6 +532,7 @@ bool applyMove(SimState& st, bool ours, data::MoveId moveId, const data::Dex& de
             const data::MoveList4 keepOnce = defender.usedOnceMoves;
             MoveOpts o2 = o;
             o2.bounced = true;
+            o2.pivotTarget = -1;  // the tree's target indexes OUR bench, not the bouncer's
             o2.defenderProtectChance = 0;
             o2.forcedBlocked = false;
             o2.forceAct = true;
@@ -788,7 +798,8 @@ bool applyMove(SimState& st, bool ours, data::MoveId moveId, const data::Dex& de
                 if (attacker.c.hpPercent <= 50) return false;
                 attacker.c.hpPercent -= 50;
             }
-            pivotOut(st, ours, id == "batonpass", id == "batonpass" || id == "shedtail", dex);
+            pivotOut(st, ours, id == "batonpass", id == "batonpass" || id == "shedtail", dex,
+                     o.pivotTarget);
         }
         return false;
     }
@@ -1350,7 +1361,7 @@ bool applyMove(SimState& st, bool ours, data::MoveId moveId, const data::Dex& de
     // Damaging pivots leave after a connected hit (a Volt Switch into a
     // Ground type stays in).
     if (isPivotMove(moveId) && connected && est.maxDamage > 0 && !attacker.fainted()) {
-        pivotOut(st, ours, false, false, dex);
+        pivotOut(st, ours, false, false, dex, o.pivotTarget);
     }
     return ko;
 }
@@ -1560,6 +1571,22 @@ void applySwitchAction(SimState& st, bool ours, const Action& a, const data::Dex
     applySwitch(st, ours, a.switchTo, dex);
 }
 
+// Bring `to` in for a fainted active (the shared body of the greedy
+// replaceFainted below and the tree's applyReplacement).
+void bringInReplacement(SimState& st, bool ours, size_t to, const data::Dex& dex) {
+    SimSide& side = st.side(ours);
+    if (to >= side.mons.size() || to == side.active || side.mons[to].fainted()) return;
+    // Death ends the stay too — Revival Blessing can put this mon back in,
+    // and it must not return with its death-stay substitute, seed, tox ramp,
+    // once-per-stay history or phantom Protean typing.
+    leaveField(side.mons[side.active]);
+    side.active = to;
+    side.mons[side.active].c.boosts.reset();
+    // The replacement pays entry like any switch-in: hazards, then
+    // Imposter/Intimidate — a post-KO switch-in does NOT arrive clean.
+    entryEffects(st, ours, dex);
+}
+
 // Greedy replacement after a faint: best expected damage into their active.
 void replaceFainted(SimState& st, bool ours, const data::Dex& dex) {
     SimSide& side = st.side(ours);
@@ -1567,15 +1594,7 @@ void replaceFainted(SimState& st, bool ours, const data::Dex& dex) {
     if (!side.mons[side.active].fainted()) return;
     const size_t bestIdx = bestReplacement(side, other, st, dex);
     if (bestIdx == side.active) return;
-    // Death ends the stay too — Revival Blessing can put this mon back in,
-    // and it must not return with its death-stay substitute, seed, tox ramp,
-    // once-per-stay history or phantom Protean typing.
-    leaveField(side.mons[side.active]);
-    side.active = bestIdx;
-    side.mons[side.active].c.boosts.reset();
-    // The replacement pays entry like any switch-in: hazards, then
-    // Imposter/Intimidate — a post-KO switch-in does NOT arrive clean.
-    entryEffects(st, ours, dex);
+    bringInReplacement(st, ours, bestIdx, dex);
 }
 
 // --- end of turn ------------------------------------------------------------------
@@ -1791,7 +1810,18 @@ double protectChanceOf(const SimMon& mon, const Action& a) {
 SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, const data::Dex& dex,
                  std::mt19937* rng, const ForcedClick* oursF, const ForcedClick* theirsF,
                  bool themFirstOnTie) {
-    SimState next = applyTurnPrelude(s, ours, theirs, dex);
+    // Step 7: a caller that deferred the replacements and then ran another
+    // turn without deciding them gets the greedy physics (never a turn with
+    // a fainted active). The tree handles pending states before it gets here.
+    // (Heap copy: runTurn sits under 24-deep solver recursions whose frames
+    // already hold several SimStates — another 6 KB per level overflows.)
+    std::unique_ptr<SimState> resolvedStart;
+    if (s.deferReplacement && (replacementPending(s.us) || replacementPending(s.them))) {
+        resolvedStart = std::make_unique<SimState>(s);
+        resolvePendingReplacements(*resolvedStart, dex);
+    }
+    const SimState& start = resolvedStart ? *resolvedStart : s;
+    SimState next = applyTurnPrelude(start, ours, theirs, dex);
     next.turn = s.turn + 1;  // policy prior's turn feature tracks sim depth
     const bool forced = oursF != nullptr;
     const auto chance = [&](double p) {
@@ -1954,6 +1984,7 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
             o.forcedBlocked = turn.click->blocked;
         }
         if (sleepTalkForced || protectorRolled[turn.us ? 0 : 1]) o.forceAct = true;
+        o.pivotTarget = turn.action->pivotTo;  // Step 7: the tree's pivot target (-1 = greedy)
         applyMove(next, turn.us, clicks[turn.us ? 0 : 1], dex, o);
         // Stomping Tantrum / Temper Flare: an attempted click that left no
         // lastMove behind failed (server moveLastTurnResult === false).
@@ -1996,8 +2027,13 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
     endOfTurn(next, true, rng, dex);
     endOfTurn(next, false, rng, dex);
     tickField(next);
-    replaceFainted(next, true, dex);
-    replaceFainted(next, false, dex);
+    // Step 7 (deferReplacement): the replacements are the tree's decisions
+    // — a fainted active stays in place (replacementPending) and
+    // applyReplacement brings the chosen mon in.
+    if (!next.deferReplacement) {
+        replaceFainted(next, true, dex);
+        replaceFainted(next, false, dex);
+    }
     // Their stay streak, settled AFTER replaceFainted so a post-faint
     // replacement counts as a fresh mon: any change of their active — chosen
     // switch, drag, or replacement — restarts the count at 0.
@@ -2071,6 +2107,55 @@ SimState applyTurnPrelude(const SimState& s, const Action& ours, const Action& t
     applyTera(next.us, ours);
     applyTera(next.them, theirs);
     return next;
+}
+
+// --- Step 7: replacement / pivot target as tree decisions (search.h) ---
+
+bool replacementPending(const SimSide& side) {
+    if (!side.mons[side.active].fainted()) return false;
+    for (size_t i = 0; i < side.mons.size(); ++i) {
+        if (i != side.active && !side.mons[i].fainted()) return true;
+    }
+    return false;
+}
+
+size_t greedyReplacement(const SimSide& side, const SimSide& other, const SimState& s,
+                         const data::Dex& dex) {
+    return bestReplacement(side, other, s, dex);
+}
+
+void applyReplacement(SimState& s, bool ours, size_t to, const data::Dex& dex) {
+    SimSide& side = s.side(ours);
+    if (!side.mons[side.active].fainted()) return;
+    bringInReplacement(s, ours, to, dex);
+    if (!ours) s.themStayStreak = 0;
+}
+
+void resolvePendingReplacements(SimState& s, const data::Dex& dex) {
+    const size_t themBefore = s.them.active;
+    replaceFainted(s, true, dex);
+    replaceFainted(s, false, dex);
+    if (s.them.active != themBefore) s.themStayStreak = 0;
+}
+
+std::vector<Action> expandPivotTargets(const std::vector<Action>& actions, const SimSide& side) {
+    std::vector<Action> out;
+    out.reserve(actions.size() + 4);
+    for (const Action& a : actions) {
+        if (a.kind != Action::Move || a.pivotTo >= 0 || !isPivotMove(a.moveId)) {
+            out.push_back(a);
+            continue;
+        }
+        const size_t before = out.size();
+        for (size_t i = 0; i < side.mons.size(); ++i) {
+            if (i == side.active || side.mons[i].fainted()) continue;
+            Action v = a;
+            v.pivotTo = static_cast<int>(i);
+            out.push_back(v);
+        }
+        if (out.size() == before) out.push_back(a);  // nobody to pivot to: one greedy row
+    }
+    return out;
 }
 
 SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
