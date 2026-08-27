@@ -154,6 +154,10 @@ struct SimMon {
     // Root-only hard veto set by the agent: this bench mon dies on arrival to
     // the opponent's possible-move union, so never generate the switch.
     bool rootSwitchVeto = false;
+    // Root-only: c.item is the root builder's damage-pessimism GUESS (Band /
+    // Specs / Life Orb), not an observation. sampleWorld re-draws it from the
+    // sampled role, so the guess never fixes every world's item (S1).
+    bool itemPessimistic = false;
     // --- Turn-counted state (audit 2026-08-26). 0 = none / unknown. ---
     // Failing sleep attempts left: Rest sets 2, an inflicted sleep 1-3
     // (sampled) or 2 (EV/solver); the mon wakes when it reaches 0. A

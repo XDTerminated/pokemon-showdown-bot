@@ -2253,5 +2253,85 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- S1: the root's damage-pessimism item is a GUESS, and a guessed
+    // Choice Band must not lock the mon into its first click. Chien-Pao has
+    // a Choice Band Wallbreaker role and a Boots Setup role; after Icicle
+    // Crash the root used to give it choiceband (pessimism) AND choiceLock =
+    // iciclecrash, and sampleWorld kept both in every world — one legal move
+    // row even in worlds that sampled the Setup role. Now: no root lock
+    // without a revealed item, each world draws its own item, and only the
+    // worlds that drew the Band are locked. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-s1\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Chien-Pao, L72|100/100\n"
+            "|turn|1\n"
+            "|move|p2a: Foe|Icicle Crash|p1a: Us\n"
+            "|-damage|p1a: Us|40/100\n"
+            "|turn|2\n");
+        battle::Request req;
+        req.moves.push_back({"earthquake", "Earthquake", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 40, true));
+        req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird"}, 100, false));
+
+        bot::SmartAgent agent(dex, 2);
+        agent.seed(7);
+        agent.choose(req, state);
+        const bot::search::SimState& root = agent.lastRootSim();
+        const auto& rootFoe = root.them.mons[root.them.active];
+        CHECK(rootFoe.c.species == "Chien-Pao");
+        CHECK(rootFoe.c.item == "choiceband");  // pessimism still prices the Band...
+        CHECK(rootFoe.itemPessimistic);         // ...but flagged as a guess
+        CHECK(rootFoe.choiceLock.empty());      // no lock from a guess
+        CHECK(rootFoe.lastMove == "iciclecrash");
+
+        int lockedWorlds = 0, freeWorlds = 0;
+        for (int w = 2; w < 40; ++w) {
+            const bot::search::SimState world = agent.sampleWorld(root, state, w);
+            const auto& foe = world.them.mons[world.them.active];
+            CHECK(!foe.itemPessimistic);  // every world drew a real item
+            const auto rows = bot::search::legalActionsFor(world.them, false, dex);
+            size_t moveRows = 0;
+            for (const auto& a : rows) {
+                if (a.kind == bot::search::Action::Move) ++moveRows;
+            }
+            if (foe.c.item == "choiceband") {
+                CHECK(foe.choiceLock == "iciclecrash");  // world-local lock
+                CHECK(moveRows == 1);
+                ++lockedWorlds;
+            } else {
+                CHECK(foe.c.item == "heavydutyboots");
+                CHECK(foe.choiceLock.empty());
+                CHECK(moveRows > 1);  // Swords Dance and coverage are back
+                ++freeWorlds;
+            }
+        }
+        std::printf("S1 worlds: %d locked (Band), %d free (Boots)\n", lockedWorlds, freeWorlds);
+        CHECK(lockedWorlds > 0 && freeWorlds > 0);
+
+        // Control: a REVEALED Band locks the root and every world.
+        const battle::BattleState revealed = makeState(
+            ">battle-gen9randombattle-s1b\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Chien-Pao, L72|100/100\n"
+            "|turn|1\n"
+            "|move|p2a: Foe|Icicle Crash|p1a: Us\n"
+            "|-damage|p1a: Us|40/100\n"
+            "|-item|p2a: Foe|Choice Band|[from] move: Frisk|[of] p1a: Us|[identify]\n"
+            "|turn|2\n");
+        agent.choose(req, revealed);
+        const bot::search::SimState& root2 = agent.lastRootSim();
+        CHECK(root2.them.mons[root2.them.active].choiceLock == "iciclecrash");
+        CHECK(!root2.them.mons[root2.them.active].itemPessimistic);
+        for (int w = 2; w < 8; ++w) {
+            const bot::search::SimState world = agent.sampleWorld(root2, revealed, w);
+            const auto& foe = world.them.mons[world.them.active];
+            CHECK(foe.c.item == "choiceband" && foe.choiceLock == "iciclecrash");
+        }
+    }
+
     return finishSuite("agent");
 }
