@@ -53,6 +53,9 @@ live in `tools/audit/conditionals.py` (`pool <runDir>...` and
 `paired --log-a/--decisions-a/--log-b/--decisions-b`); the three
 per-round scripts that used to sit here were folded into it.
 
-Ops runbook bits that live in CLAUDE.md: resume recipes, machine-sleep
-warning (disable sleep for overnight runs; hung bots after wake need
-killing; nametaken ghosts clear in ~5-90 min).
+Ops runbook bits: the grind-config template and the stop-loss / machine-
+sleep rules are in CLAUDE.md "Operations" and "Validation"; resuming a
+fragmented run is the `paired-run.ps1` recipe above (new `-OutName`, same
+`-HomeDir`, pool the fragments with a manual `paired.py` call); the
+fragmentation history of v5/v6 (network outage, machine sleep, nametaken
+ghosts clearing in ~5-90 min) is in `docs/history.md` "Paired runs".

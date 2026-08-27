@@ -7,6 +7,13 @@ Question asked: is the *structure* the thing limiting strength, and what
 structural changes would raise strength or velocity? Findings first, then a
 ranked plan. Nothing here was changed in code.
 
+> Cross-reference (Step 5, 2026-08-27): the compute-saturation verdict
+> (auto-memory `compute-saturation-verdict`, docs/history.md "Closed by
+> measurement") measured more *time* and more *worlds* on the string-keyed
+> state; F1 / Phase 1 below is the node-rate experiment it never ran. Steps
+> 2 and 8 of `master-plan-2026-08-26.md` have since delivered Phase 0 and
+> Phase 4; progress per phase is tracked in `docs/history.md`.
+
 ## The one-paragraph verdict
 
 The bot is a well-audited **determinized-sampling MCTS over a string-keyed,

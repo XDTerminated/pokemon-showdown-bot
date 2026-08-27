@@ -17,7 +17,7 @@ Ranked facts not yet exploited (feeds round-2 opponent modeling):
 13. **Levels recalibrated quarterly** at ≥1500 Elo, 50% target → refresh gen9randombattle.json quarterly; level = strength signal.
 
 Corrections to current assumptions:
-- **4×-weakness cap is per-type** ("no more than 1 sharing a 4× weakness"), not "max 1 double-weak on a team" (strategy.md is wrong).
+- **4×-weakness cap is per-type** ("no more than 1 sharing a 4× weakness"), not "max 1 double-weak on a team" (`docs/archive/strategy.md` said the latter; annotated there).
 - **Zoroark copies displayed LEVEL** (can't detect by level); Zoroark formes never generate in slot 6, and Illusion mimics the LAST party slot → heuristic: displayed species may be the last unrevealed teammate; detect via damage/effectiveness discrepancies only.
 
 Confirmed correct: 85 EV/31 IV/neutral (0-Atk special, 0-Spe TR sets), one level per species, ≤2 per type, ≤3 weak per type, one SR + one Web setter per team, item chains.

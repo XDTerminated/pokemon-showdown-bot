@@ -1,9 +1,15 @@
 # Roadmap — next build rounds
 
-> **Historical (dated August 2026, written before round 1).** The current
-> pipeline and status ledger live in CLAUDE.md; items below are annotated
-> DONE / CLOSED with a pointer where they were resolved, and left as written
-> otherwise. Do not plan from this file.
+> **ARCHIVED 2026-08-27 (master plan Step 5). Historical: dated August
+> 2026, written before round 1.** Do not plan from this file. Where the
+> live content went: the current pipeline is `docs/pipeline.md`, the
+> lineage and every resolved item `docs/history.md`, what is still not
+> modeled `docs/known-gaps.md`, the plan `docs/master-plan-2026-08-26.md`.
+> Items below are annotated DONE / CLOSED / OPEN with a pointer; the
+> compute items (17) are closed by the saturation verdict (auto-memory
+> `compute-saturation-verdict`), whose caveat — it measured more *time*,
+> never more *nodes per unit time* — is `docs/architecture-review-2026-08-26.md`
+> F1 / Phase 1.
 
 Ordered by expected win-rate impact (per the research in strategy.md). The reference
 target is foul-play: 88% GXE / ~2340 Elo with MCTS + set sampling.
@@ -56,8 +62,11 @@ target is foul-play: 88% GXE / ~2340 Elo with MCTS + set sampling.
    4× Rock-weak ⇒ always Boots.
 8. **Speed bounds both directions** — PARTLY DONE: the Choice Scarf inference
    from turn order exists (review 2026-08-11 item 15 hardened its false-pin
-   case); general min/max speed bounds and Zoroark detection remain open
-   (the |replace| Illusion ledger is on the deferred list). Original text:
+   case; it writes through `noteItem` since fix31); general min/max speed
+   bounds remain open (docs/known-gaps.md, opponent model). The |replace|
+   Illusion ledger is DONE (fix30: `handleReplace` migrates the disguise's
+   evidence to the real species; the Zoroark world keeps the disguise on
+   the bench since Step 3B). Original text:
    min and max from every turn-order observation, not just the Scarf
    trigger; Zoroark detection (move outside movepool / level mismatch on
    reveal).
@@ -77,8 +86,10 @@ target is foul-play: 88% GXE / ~2340 Elo with MCTS + set sampling.
 11. **Post-faint switch prior**: 0.8 revealed / 0.2 unrevealed when modeling their
     replacement (high-ladder observation). (Superseded by the imitation policy
     prior + live profile + stay-streak conditioning, fix15.)
-12. **Pivot moves** (U-turn/Volt Switch): model the momentum value (damage + free switch)
-    — currently valued as plain damage.
+12. **Pivot moves** (U-turn/Volt Switch): model the momentum value (damage + free switch).
+    (DONE in the sim: U-turn class / Baton Pass / Shed Tail pivot and bring
+    in the greedy replacement — `search_sim.cpp`; the replacement as a tree
+    decision is architecture Phase 3a, docs/known-gaps.md.)
 13. **Double-down rule** on mutual KOs: send the mon whose weaknesses a teammate covers,
     else an already-revealed mon.
 14. **Opponent tera actions in the search** (their tera candidates are known from the
@@ -87,11 +98,12 @@ target is foul-play: 88% GXE / ~2340 Elo with MCTS + set sampling.
     remain open.)
 15. **Missing calc pieces**: Serene Grace secondary doubling, Intimidate on switch-in,
     contact-punish abilities (Rocky Helmet/Rough Skin/Flame Body), sand/hail chip,
-    Protect usage, terrain effects, Booster Energy stat boosts. (Intimidate on
-    switch-in, Booster Energy, contact-punish chip and Protect are in the sim
-    today — `search_sim.cpp` / `calc.cpp`, review items 9 and fix25; the others
-    are unverified here. Damage model measured healthy: envelope containment
-    0.886, median error 2.3pp.)
+    Protect usage, terrain effects, Booster Energy stat boosts. (ALL DONE:
+    Serene Grace, sand chip, terrain effects, Intimidate on switch-in,
+    Booster Energy, contact-punish chip and Protect are in `search_sim.cpp` /
+    `calc.cpp`; Flame Body / Static class contact status landed in Step 3C.
+    Damage model: envelope containment 0.947 at fix31 — docs/history.md
+    "Measured baselines".)
 
 ## Round 4 — operations
 

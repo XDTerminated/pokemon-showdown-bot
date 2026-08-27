@@ -1,9 +1,13 @@
 # Round 1 build plan: MCTS-DUCT + sampled opponent worlds
 
-> **Historical (dated August 2026; round 1 shipped).** The current pipeline
-> and status live in CLAUDE.md. Paths below are the pre-split layout: the
-> MCTS engine is now `src/bot/search/mcts.{h,cpp}`, the world sampler is
-> `src/bot/agent/smart_agent_worlds.cpp`, the simulator `src/bot/search/search_sim.cpp`.
+> **ARCHIVED 2026-08-27 (master plan Step 5). Historical: dated August
+> 2026; round 1 shipped and every number below has since changed** (K=8
+> worlds, 6000 ms, the 0.75 visit band replaced by the RM+ mix in fix28).
+> The live description is `docs/pipeline.md`; the lineage `docs/history.md`.
+> Paths below are the pre-split layout: the MCTS engine is now
+> `src/bot/search/mcts.{h,cpp}`, the world sampler
+> `src/bot/agent/smart_agent_worlds.cpp`, the simulator
+> `src/bot/search/search_sim.cpp`. Kept only as provenance for the design.
 
 Replaces pure maximin as the decision engine (research: foul-play's architecture, 88% GXE).
 
