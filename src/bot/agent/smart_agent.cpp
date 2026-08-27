@@ -75,9 +75,9 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::B
         c.nfe = s->nfe;
         c.weightKg = s->weightkg;
     }
-    if (slot.terastallized) c.teraType = slot.teraType;
+    if (slot.terastallized) c.teraType = data::typeFromName(slot.teraType);
     if (active) c.boosts = state.ourBoosts();
-    c.status = slot.statusToken();
+    c.status = data::statusFromName(slot.statusToken());
     // Ceil with a floor of 1 while alive: integer truncation turned 2/262 HP
     // into hpPercent 0, which read as "fainted" downstream — the recoil veto
     // then dropped EVERY move and the bot played blind server-picked turns.
@@ -112,7 +112,7 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::B
     // once-per-stay Protean fire is burned — the calc must not STAB the next
     // move as if it were fresh.
     if (active && !state.ourTypesOverride().empty()) {
-        c.types = state.ourTypesOverride();
+        c.types = data::TypeList(state.ourTypesOverride());
         c.proteanUsed = true;
     }
     return c;
@@ -134,9 +134,9 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
         c.nfe = s->nfe;
         c.weightKg = s->weightkg;
     }
-    c.teraType = mon.teraType;
+    c.teraType = data::typeFromName(mon.teraType);
     if (mon.active) c.boosts = state.opponentBoosts();
-    c.status = mon.status;
+    c.status = data::statusFromName(mon.status);
     c.hpPercent = mon.hpPercent();
     // Known for sure, or pinned down to a single possibility.
     c.ability =
@@ -182,7 +182,7 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     // Live typechange (Protean/Libero burn, Soak, ...) overrides everything
     // above — including a Transform copy, since the typechange message
     // arrived after the copy took its types.
-    if (!mon.typesOverride.empty()) c.types = mon.typesOverride;
+    if (!mon.typesOverride.empty()) c.types = data::TypeList(mon.typesOverride);
     // A live typechange means the once-per-stay Protean / Libero change is
     // already burned: the calc STABs only the typing it sees.
     c.proteanUsed = !mon.typesOverride.empty();
@@ -288,7 +288,7 @@ void importTimers(search::SimMon& m, const battle::MonTimers& t) {
     m.yawnTurns = t.yawnTurns;
     m.saltCure = t.saltCure;
     m.mustRecharge = t.mustRecharge;
-    if (m.c.status == "tox") m.toxCounter = t.toxTicks;
+    if (m.c.status == data::Status::Tox) m.toxCounter = t.toxTicks;
     if (m.confused) m.confusedTurns = confusedTurnsLeft(t.confusionAttempts);
     // No move executed last turn: the Protect chain is broken, so lastMove is
     // stale for the sim (an Encore still targets it; a Choice lock is set
@@ -297,9 +297,9 @@ void importTimers(search::SimMon& m, const battle::MonTimers& t) {
 }
 
 void importSleep(search::SimMon& m, const battle::SleepTimer& s) {
-    if (m.c.status != "slp") return;
+    if (m.c.status != data::Status::Slp) return;
     m.sleepTurns = sleepTurnsLeft(s, m.c.ability == "earlybird");
-    if (m.sleepTurns == 0) m.c.status.clear();  // wakes for certain on its next click
+    if (m.sleepTurns == 0) m.c.status = data::Status::None;  // wakes for certain on its next click
 }
 
 }  // namespace
@@ -313,8 +313,8 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
     const bool teraAvailable = !req.teraType.empty();
     search::SimState sim;
     sim.turn = state.turn();
-    sim.weather = state.weather();
-    sim.terrain = state.terrain();
+    sim.weather = data::weatherFromName(state.weather());
+    sim.terrain = data::terrainFromName(state.terrain());
     // Counted field / side durations (S18): remaining turns as the log
     // exposes them; 0 keeps the sim's "unknown, never expires".
     sim.weatherTurns = state.weatherTurns();
@@ -335,7 +335,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         const auto& slot = req.team[i];
         search::SimMon m;
         m.c = ourCombatant(slot, state, slot.active);
-        m.pendingTeraType = slot.teraType;
+        m.pendingTeraType = data::typeFromName(slot.teraType);
         m.swordShieldFired = state.ourSwordShieldFired(slot.ident);
         if (slot.active) {
             activeIdx = i;
@@ -573,7 +573,7 @@ namespace {
 // aggregation key across worlds and the decision log's row id.
 std::string actionKey(const search::Action& a) {
     return a.kind == search::Action::Switch ? "s" + std::to_string(a.switchTo)
-                                            : "m" + a.moveId + (a.tera ? "T" : "");
+                                            : "m" + a.moveId.str() + (a.tera ? "T" : "");
 }
 
 CandidateRow& rowFor(std::vector<CandidateRow>& rows, const std::string& key, size_t worlds) {
@@ -949,9 +949,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // Speed comparison. `them` carries their CURRENT boosts and any revealed
     // tera type, so a +1 Spe or tera'd attacker is priced as such.
     const double ourSpe = battle::calc::effectiveSpeed(us, state.ourConditions().tailwind,
-                                                       state.weather(), state.terrain());
+                                                       data::weatherFromName(state.weather()),
+                                                       data::terrainFromName(state.terrain()));
     const double oppSpe = battle::calc::effectiveSpeed(them, state.opponentConditions().tailwind,
-                                                       state.weather(), state.terrain());
+                                                       data::weatherFromName(state.weather()),
+                                                       data::terrainFromName(state.terrain()));
     // Trick Room inverts the race for both shortcut gates.
     const bool outspeedMaybe = state.trickRoom() ? ourSpe < oppSpe : ourSpe > oppSpe;
     const bool theyCanKOUs = threat.maxPercent >= ourHp;
@@ -963,7 +965,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                                        const Combatant& user) {
         double p = md.priority;
         if (id == "grassyglide" && state.terrain() == "grassyterrain") p += 1;
-        if (user.ability == "galewings" && md.type == "Flying" && user.hpPercent >= 100) p += 1;
+        if (user.ability == "galewings" && md.type == data::Type::Flying && user.hpPercent >= 100)
+            p += 1;
         return p;
     };
     // A possible priority move that KOs us moves first regardless of speed, so
@@ -974,8 +977,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     double theirLethalPriority = -100;
     {
         DamageContext prioCtx;
-        prioCtx.weather = state.weather();
-        prioCtx.terrain = state.terrain();
+        prioCtx.weather = data::weatherFromName(state.weather());
+        prioCtx.terrain = data::terrainFromName(state.terrain());
         const battle::SideConditions& ourSide = state.ourConditions();
         prioCtx.defenderSide = &ourSide;
         prioCtx.attackerFallen = fallenCount(state.opponentTeam());  // Supreme Overlord
@@ -1013,8 +1016,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     bool teraBreaks2HKO = false;
     if (teraAvailable) {
         DamageContext inCtx;
-        inCtx.weather = state.weather();
-        inCtx.terrain = state.terrain();
+        inCtx.weather = data::weatherFromName(state.weather());
+        inCtx.terrain = data::terrainFromName(state.terrain());
         const battle::SideConditions& ourSide = state.ourConditions();
         inCtx.defenderSide = &ourSide;
         inCtx.attackerFallen = fallenCount(state.opponentTeam());
@@ -1022,7 +1025,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // last (Analytic / Payback / Avalanche boosted).
         inCtx.movesLast = !outspeedMaybe;
         Combatant teraUs = us;
-        teraUs.teraType = req.teraType;
+        teraUs.teraType = data::typeFromName(req.teraType);
         double incNow = 0, incTera = 0;
         for (const auto& mid : predicted.possibleMoves) {
             const data::MoveData* md = dex_.move(mid);
@@ -1061,7 +1064,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // is non-empty only when tera actually came up).
         readout_.teraProposed = true;
         Combatant teraUs = us;
-        teraUs.teraType = req.teraType;
+        teraUs.teraType = data::typeFromName(req.teraType);
         const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
         if (teraDiscipline(*e.data, e.damage, teraDmg, oppHp, teraFlipsDefense, teraBreaks2HKO,
                            sweepDenial, /*gateBlocked=*/false)) {
@@ -1074,7 +1077,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // "guaranteed" — route those turns through the search, whose act-chance
     // scaling prices the likely whiff (122 phantom turns audited; a Smeargle
     // reached +4 during our "guaranteed KO" sleep turns).
-    const bool mayNotAct = us.status == "slp" || us.status == "frz";
+    const bool mayNotAct = us.status == data::Status::Slp || us.status == data::Status::Frz;
 
     // A Ditto is a transformed copy of one of OUR mons by the time we can hit
     // it: its predicted stats/moves are the pre-transform blob and every
@@ -1196,15 +1199,16 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 // guarantees it, this is not a free KO turn — fall through to
                 // the search, which prices the tera branch properly.
                 DamageContext teraCtx;
-                teraCtx.weather = state.weather();
-                teraCtx.terrain = state.terrain();
+                teraCtx.weather = data::weatherFromName(state.weather());
+                teraCtx.terrain = data::terrainFromName(state.terrain());
                 teraCtx.defenderSide = &oppCond;
                 teraCtx.attackerFallen = fallenCount(req.team);
                 for (const auto& t : predicted.possibleTeraTypes) {
-                    const double eff = dex_.effectiveness(e.data->type, {t});
+                    const data::Type tt = data::typeFromName(t);
+                    const double eff = dex_.effectiveness(e.data->type, data::TypeList{tt});
                     if (eff < 1.0) cand.teraSafe = false;
                     Combatant teraDef = them;
-                    teraDef.teraType = t;
+                    teraDef.teraType = tt;
                     if (!battle::calc::estimateDamage(us, teraDef, *e.data, dex_, teraCtx)
                              .guaranteedKO(oppHp)) {
                         cand.teraBlanked = true;
@@ -1239,8 +1243,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         bool immuneSwitchIn = false;
         if (bestKO.e) {
             DamageContext benchCtx;
-            benchCtx.weather = state.weather();
-            benchCtx.terrain = state.terrain();
+            benchCtx.weather = data::weatherFromName(state.weather());
+            benchCtx.terrain = data::terrainFromName(state.terrain());
             for (const auto& mon : state.opponentTeam()) {
                 if (mon.fainted || mon.active) continue;
                 const battle::PredictedSet benchPredicted = predictFor(mon);
@@ -1879,7 +1883,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     const bool gateBlocked = teraGateBlocks(contextPWin(req, state, best.value),
                                                             state.opponentTeam().size(), lastMon);
                     Combatant teraUs = us;
-                    teraUs.teraType = req.teraType;
+                    teraUs.teraType = data::typeFromName(req.teraType);
                     const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
                     tera = teraDiscipline(*e.data, e.damage, teraDmg, oppHp, teraFlipsDefense,
                                           teraBreaks2HKO, sweepDenial, gateBlocked);

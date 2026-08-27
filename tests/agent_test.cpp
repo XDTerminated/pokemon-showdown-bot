@@ -490,7 +490,7 @@ int main(int argc, char** argv) {
             CHECK(team.size() == 5);
             std::map<std::string, int> typeCount;
             const data::Species* leadSp = dex.species("Garchomp");
-            for (const auto& t : leadSp->types) ++typeCount[t];
+            for (const data::Type t : leadSp->types) ++typeCount[std::string(data::typeName(t))];
             std::vector<std::string> names{"Garchomp"};
             int teraBlastUsers = 0, webSetters = 0;
             for (const auto& hm : team) {
@@ -498,7 +498,7 @@ int main(int argc, char** argv) {
                 names.push_back(hm.species);
                 const data::Species* sp = dex.species(hm.species);
                 CHECK(sp != nullptr);
-                for (const auto& t : sp->types) ++typeCount[t];
+                for (const data::Type t : sp->types) ++typeCount[std::string(data::typeName(t))];
                 CHECK(!contains(hm.moves, "stealthrock"));  // one SR setter/team
                 if (contains(hm.moves, "stickyweb")) ++webSetters;
                 if (contains(hm.moves, "terablast")) ++teraBlastUsers;
@@ -520,13 +520,14 @@ int main(int argc, char** argv) {
                     const data::MoveData* md = dex.move(m);
                     if (!md || md->category == data::MoveCategory::Status) continue;
                     ++poolAttacks;
-                    if (md->type == hm.teraType) poolHasTeraAttack = true;
+                    if (md->type == data::typeFromName(hm.teraType)) poolHasTeraAttack = true;
                 }
                 for (const auto& m : hm.moves) {
                     const data::MoveData* md = dex.move(m);
                     if (!md || md->category == data::MoveCategory::Status) continue;
                     ++attacks;
-                    if (md->type == hm.teraType || m == "terablast") teraAttack = true;
+                    if (md->type == data::typeFromName(hm.teraType) || m == "terablast")
+                        teraAttack = true;
                 }
                 if (hm.role != "Bulky Support") {
                     CHECK(attacks >= std::min(2, poolAttacks));
@@ -1424,7 +1425,7 @@ int main(int argc, char** argv) {
         const bot::search::SimState root = agent.buildRootSim(req, state);
         const auto& them = root.them.mons;
         CHECK(them.size() == 1);
-        const std::vector<std::string> ice{"Ice"};
+        const data::TypeList ice{"Ice"};
         CHECK(them[0].c.types == ice);                               // the live typing
         CHECK(them[0].c.proteanUsed);                                // the change is burned
         CHECK(them[0].baseTypes == dex.species("Greninja")->types);  // ...and revertible
@@ -1459,7 +1460,7 @@ int main(int argc, char** argv) {
         agent.choose(req, fresh);
         const bot::search::SimState root = agent.buildRootSim(req, fresh);
         const auto& active = root.us.mons[root.us.active];
-        CHECK(contains(active.moves, "suckerpunch"));
+        CHECK(active.moves.contains("suckerpunch"));
     }
 
     // --- Empty fail-target capture: their active fainted mid-turn before our
@@ -1587,7 +1588,7 @@ int main(int argc, char** argv) {
         CHECK(!agent.teraSweepDenial(*boosted.opponentActive(), solo, boosted));
 
         battle::Request noTera = req;  // no tera available -> never
-        noTera.teraType.clear();
+        noTera.teraType = "";
         CHECK(!agent.teraSweepDenial(*boosted.opponentActive(), noTera, boosted));
     }
 
@@ -2211,11 +2212,11 @@ int main(int argc, char** argv) {
                                                  "\n");
         agent.choose(req, fb);
         const bot::search::SimState zw2 = agent.sampleWorld(agent.buildRootSim(req, fb), fb, 1);
-        CHECK(zw2.them.mons[zw2.them.active].c.species.rfind("Zoroark", 0) == 0);
+        CHECK(zw2.them.mons[zw2.them.active].c.species.str().rfind("Zoroark", 0) == 0);
         // ...and the phantom bench never adds a second Zoroark.
         for (size_t i = 0; i < zw2.them.mons.size(); ++i) {
             if (i == zw2.them.active) continue;
-            CHECK(zw2.them.mons[i].c.species.rfind("Zoroark", 0) != 0);
+            CHECK(zw2.them.mons[i].c.species.str().rfind("Zoroark", 0) != 0);
         }
     }
 
@@ -2463,7 +2464,7 @@ int main(int argc, char** argv) {
         agent.choose(req, state);
         const bot::search::SimState root = agent.buildRootSim(req, state);
         const auto& us = root.us.mons.at(0);
-        CHECK(us.c.types == std::vector<std::string>{"Ice"});
+        CHECK(us.c.types == data::TypeList{"Ice"});
         CHECK(us.c.proteanUsed);
         CHECK(us.baseTypes == dex.species("Greninja")->types);
     }
@@ -2586,13 +2587,14 @@ int main(int argc, char** argv) {
         const std::string rest =
             "|move|p2a: Foe|Rest|p2a: Foe\n|-status|p2a: Foe|slp|[from] move: Rest\n|turn|2\n";
         bot::search::SimState root = agent.buildRootSim(req, makeState(base + rest));
-        CHECK(root.them.mons[0].c.status == "slp" && root.them.mons[0].sleepTurns == 2);
+        CHECK(root.them.mons[0].c.status == data::Status::Slp && root.them.mons[0].sleepTurns == 2);
         root = agent.buildRootSim(req, makeState(base + rest + "|cant|p2a: Foe|slp\n|turn|3\n"));
         CHECK(root.them.mons[0].sleepTurns == 1);
         root = agent.buildRootSim(
             req,
             makeState(base + rest + "|cant|p2a: Foe|slp\n|turn|3\n|cant|p2a: Foe|slp\n|turn|4\n"));
-        CHECK(root.them.mons[0].c.status.empty() && root.them.mons[0].sleepTurns == 0);
+        CHECK(root.them.mons[0].c.status == data::Status::None &&
+              root.them.mons[0].sleepTurns == 0);
         // Their counted volatiles, our Taunt on them included.
         root = agent.buildRootSim(
             req, makeState(base + "|move|p1a: Us|Taunt|p2a: Foe\n|-start|p2a: Foe|move: Taunt\n"
@@ -2623,7 +2625,7 @@ int main(int argc, char** argv) {
         CHECK(root.them.reflectTurns == 4 && root.us.tailwindTurns == 3);
         CHECK(root.weatherTurns == 4 && root.trickRoomTurns == 4);
         CHECK(root.us.mons[0].tauntTurns == 3);  // 4 (we had not moved yet) - 1 |turn|
-        CHECK(root.us.mons[0].c.status == "slp" && root.us.mons[0].sleepTurns == 2);
+        CHECK(root.us.mons[0].c.status == data::Status::Slp && root.us.mons[0].sleepTurns == 2);
         // Unknown durations stay 0 (never expire): a reflect the state never
         // saw start keeps the sim's legacy semantics via the flag alone.
         CHECK(agent.buildRootSim(req, makeState(base)).trickRoomTurns == 0);
@@ -2650,7 +2652,7 @@ int main(int argc, char** argv) {
         bot::SmartAgent agent(dex, 2);
         const bot::search::SimState root = agent.buildRootSim(req, state);
         const auto& active = root.us.mons[0];
-        CHECK(!contains(active.moves, "fakeout") && !contains(active.moves, "uturn"));
+        CHECK(!active.moves.contains("fakeout") && !active.moves.contains("uturn"));
         CHECK(active.fullMoves == (std::vector<std::string>{"fakeout", "closecombat", "return"}));
         bot::search::Action out;
         out.kind = bot::search::Action::Switch;
@@ -2662,11 +2664,11 @@ int main(int argc, char** argv) {
         theirs.moveId = "splash";
         const bot::search::SimState benched = bot::search::simulateTurn(root, out, theirs, dex);
         CHECK(benched.us.active == 1);
-        CHECK(benched.us.mons[0].moves == active.fullMoves);  // restored on leaving
+        CHECK(benched.us.mons[0].moves == data::MoveList(active.fullMoves));  // restored on leaving
         const bot::search::SimState returned =
             bot::search::simulateTurn(benched, back, theirs, dex);
-        CHECK(returned.us.active == 0 && contains(returned.us.mons[0].moves, "fakeout"));
-        CHECK(!contains(returned.us.mons[0].moves, "uturn"));
+        CHECK(returned.us.active == 0 && returned.us.mons[0].moves.contains("fakeout"));
+        CHECK(!returned.us.mons[0].moves.contains("uturn"));
         // A benched mon's PP is remembered from the request that last had it
         // active: its 0-PP move stays out of its bench list.
         battle::BattleState remembered = state;
@@ -2697,7 +2699,10 @@ int main(int argc, char** argv) {
         slot.ident = "p1: Blob";
         req.team.push_back(slot);
         bot::SmartAgent agent(dex, 2);
-        const auto& us = agent.buildRootSim(req, state).us.mons[0].c;
+        // (A reference into the temporary SimState dangled here before the
+        // state became plain data — freed heap memory happened to survive.)
+        const bot::search::SimState root = agent.buildRootSim(req, state);
+        const auto& us = root.us.mons[0].c;
         const battle::calc::Stats copied =
             battle::calc::estimateRandbatsStats(dex.species("Slowking")->baseStats, 82);
         CHECK(us.stats.spa == copied.spa && us.stats.def == copied.def);
@@ -2880,7 +2885,7 @@ int main(int argc, char** argv) {
         agent.choose(req, fresh);
         const bot::search::SimState zw =
             agent.sampleWorld(agent.buildRootSim(req, fresh), fresh, 1);
-        CHECK(zw.them.mons[zw.them.active].c.species.rfind("Zoroark", 0) == 0);
+        CHECK(zw.them.mons[zw.them.active].c.species.str().rfind("Zoroark", 0) == 0);
         bool tuskOnBench = false;
         for (size_t i = 0; i < zw.them.mons.size(); ++i) {
             if (i != zw.them.active && zw.them.mons[i].c.species == "Great Tusk")
@@ -3019,7 +3024,8 @@ int main(int argc, char** argv) {
         int fire4 = 0;
         for (int i = 0; i < 200; ++i) {
             for (const auto& hm : battle::sampleHiddenTeam(revealedOf("Scizor"), 5, dex, rng)) {
-                if (dex.effectiveness("Fire", dex.species(hm.species)->types) > 2.0) ++fire4;
+                if (dex.effectiveness(data::Type::Fire, dex.species(hm.species)->types) > 2.0)
+                    ++fire4;
             }
         }
         CHECK(fire4 == 0);

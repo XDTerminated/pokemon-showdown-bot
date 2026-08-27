@@ -58,8 +58,9 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         // speculative defensive tera flipped our move choice twice).
         if (w == 0 && !world.them.teraUsed && i == world.them.active && obs.teraType.empty() &&
             !p.possibleTeraTypes.empty()) {
-            mon.pendingTeraType = p.possibleTeraTypes[std::uniform_int_distribution<size_t>(
-                0, p.possibleTeraTypes.size() - 1)(rng_)];
+            mon.pendingTeraType =
+                data::typeFromName(p.possibleTeraTypes[std::uniform_int_distribution<size_t>(
+                    0, p.possibleTeraTypes.size() - 1)(rng_)]);
             world.them.teraAvailable = true;
         }
     }
@@ -105,10 +106,10 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             // we have never seen) in the hidden slot the Zoroark occupies.
             search::SimMon disguise = active;
             disguise.c.hpPercent = 100;
-            disguise.c.status.clear();
+            disguise.c.status = data::Status::None;
             disguise.c.boosts = {};
             disguise.choiceLock.clear();
-            disguise.pendingTeraType.clear();
+            disguise.pendingTeraType = data::Type::None;
             battle::ObservedPokemon asZoro = activeObs;
             asZoro.species = zs->name;
             if (asZoro.ability == "illusion") asZoro.ability.clear();
@@ -168,7 +169,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             }
             m.c.ability = hm.ability;
             m.c.item = hm.item;
-            m.pendingTeraType = hm.teraType;
+            m.pendingTeraType = data::typeFromName(hm.teraType);
             m.moves = hm.moves;
             if (ctx) {
                 ctx->themFlags.resize(world.them.mons.size());  // one entry per mon

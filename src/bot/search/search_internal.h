@@ -18,11 +18,12 @@
 
 namespace bot::search {
 
-inline bool hasType(const std::vector<std::string>& types, const std::string& t) {
-    return std::find(types.begin(), types.end(), t) != types.end();
+inline bool hasType(const data::TypeList& types, data::Type t) {
+    return types.has(t);
 }
 
-inline bool contains(const std::vector<std::string>& list, const std::string& v) {
+template <class List, class V>
+inline bool contains(const List& list, const V& v) {
     return std::find(list.begin(), list.end(), v) != list.end();
 }
 
@@ -33,9 +34,9 @@ inline int clampStage(int v) {
 // The target's CURRENT defensive typing: a (non-Stellar) tera replaces the
 // originals entirely, and it persists across switches — every hazard,
 // grounding and immunity check reads this, never `c.types`.
-inline std::vector<std::string> effectiveTypes(const battle::calc::Combatant& c) {
-    if (c.teraType.empty() || c.teraType == "Stellar") return c.types;
-    return std::vector<std::string>{c.teraType};
+inline data::TypeList effectiveTypes(const battle::calc::Combatant& c) {
+    if (c.teraType == data::Type::None || c.teraType == data::Type::Stellar) return c.types;
+    return data::TypeList{c.teraType};
 }
 
 // Grounded for Spikes / Toxic Spikes / Sticky Web / terrain: not Flying by
@@ -48,7 +49,7 @@ inline bool isGrounded(const SimMon& m) {
 // switch costs agree with the evaluator. Boots / Magic Guard take none.
 inline double stealthRockDamage(const SimMon& m, const data::Dex& dex) {
     if (m.c.heldItem() == "heavydutyboots" || m.c.ability == "magicguard") return 0;
-    return 12.5 * dex.effectiveness("Rock", effectiveTypes(m.c));
+    return 12.5 * dex.effectiveness(data::Type::Rock, effectiveTypes(m.c));
 }
 
 // Spikes entry damage (% of max HP) by layer count: 1/8, 1/6, 1/4.
@@ -68,33 +69,38 @@ inline int spikesDamage(int layers) {
 // Immunity / Pastel Veil, Leaf Guard in sun, Shields Down at full HP) and
 // terrain (Misty blocks every status, Electric blocks sleep, on grounded
 // targets) all count.
-inline bool statusImmune(const SimMon& target, const data::MoveData& move, const std::string& st,
-                         const data::Dex& dex, const std::string& userAbility = "",
-                         const std::string& terrain = "", const std::string& weather = "") {
-    const std::vector<std::string> types = effectiveTypes(target.c);
+inline bool statusImmune(const SimMon& target, const data::MoveData& move, data::Status st,
+                         const data::Dex& dex, data::AbilityId userAbility = data::AbilityId(),
+                         data::Terrain terrain = data::Terrain::None,
+                         data::Weather weather = data::Weather::None) {
+    const data::TypeList types = effectiveTypes(target.c);
     if (move.respectsTypeImmunity && dex.effectiveness(move.type, types) == 0.0) {
         return true;
     }
-    if ((st == "psn" || st == "tox") && userAbility != "corrosion" &&
-        (hasType(types, "Poison") || hasType(types, "Steel"))) {
+    if ((st == data::Status::Psn || st == data::Status::Tox) && userAbility != "corrosion" &&
+        (hasType(types, data::Type::Poison) || hasType(types, data::Type::Steel))) {
         return true;
     }
-    if (st == "brn" && hasType(types, "Fire")) return true;
-    if (st == "par" && hasType(types, "Electric")) return true;
-    if (st == "frz" && hasType(types, "Ice")) return true;
-    const std::string& a = target.c.ability;
+    if (st == data::Status::Brn && hasType(types, data::Type::Fire)) return true;
+    if (st == data::Status::Par && hasType(types, data::Type::Electric)) return true;
+    if (st == data::Status::Frz && hasType(types, data::Type::Ice)) return true;
+    const data::AbilityId a = target.c.ability;
     if (a == "purifyingsalt" || a == "comatose") return true;
-    if (a == "leafguard" && weather == "SunnyDay") return true;
+    if (a == "leafguard" && weather == data::Weather::SunnyDay) return true;
     if (a == "shieldsdown" && target.c.hpPercent > 50) return true;
-    if (st == "brn" && (a == "thermalexchange" || a == "waterveil" || a == "waterbubble")) {
+    if (st == data::Status::Brn &&
+        (a == "thermalexchange" || a == "waterveil" || a == "waterbubble")) {
         return true;
     }
-    if (st == "par" && a == "limber") return true;
-    if (st == "slp" && (a == "insomnia" || a == "vitalspirit" || a == "sweetveil")) return true;
-    if ((st == "psn" || st == "tox") && (a == "immunity" || a == "pastelveil")) return true;
-    if (!terrain.empty() && isGrounded(target)) {
-        if (terrain == "mistyterrain") return true;
-        if (terrain == "electricterrain" && st == "slp") return true;
+    if (st == data::Status::Par && a == "limber") return true;
+    if (st == data::Status::Slp && (a == "insomnia" || a == "vitalspirit" || a == "sweetveil"))
+        return true;
+    if ((st == data::Status::Psn || st == data::Status::Tox) &&
+        (a == "immunity" || a == "pastelveil"))
+        return true;
+    if (terrain != data::Terrain::None && isGrounded(target)) {
+        if (terrain == data::Terrain::Misty) return true;
+        if (terrain == data::Terrain::Electric && st == data::Status::Slp) return true;
     }
     return false;
 }
@@ -104,23 +110,24 @@ inline bool statusImmune(const SimMon& target, const data::MoveData& move, const
 // included), Grassy Glide (+1 in grassy terrain). Shared by the simulator's
 // turn ordering and the 1v1 solver's race checks so both agree on who moves
 // first — the solver's chance-free speed-race exemption depends on it.
-inline double movePriorityOf(const SimMon& user, const data::MoveData& m, const std::string& moveId,
-                             const std::string& terrain) {
+inline double movePriorityOf(const SimMon& user, const data::MoveData& m, data::MoveId moveId,
+                             data::Terrain terrain) {
     double p = m.priority;
     if (user.c.ability == "prankster" && m.category == data::MoveCategory::Status) {
         p += 1;
-    } else if (user.c.ability == "galewings" && m.type == "Flying" && user.c.hpPercent >= 100) {
+    } else if (user.c.ability == "galewings" && m.type == data::Type::Flying &&
+               user.c.hpPercent >= 100) {
         p += 1;
     } else if (user.c.ability == "triage" && m.heals) {
         p += 3;
     }
-    if (moveId == "grassyglide" && terrain == "grassyterrain") p += 1;
+    if (moveId == "grassyglide" && terrain == data::Terrain::Grassy) p += 1;
     return p;
 }
 
 // Priority of a whole action: switches resolve before every move (100).
 inline double actionPriority(const SimSide& side, const Action& a, const data::Dex& dex,
-                             const std::string& terrain) {
+                             data::Terrain terrain) {
     if (a.kind == Action::Switch) return 100;
     const data::MoveData* m = dex.move(a.moveId);
     if (!m) return 0;
@@ -136,12 +143,12 @@ inline double actionPriority(const SimSide& side, const Action& a, const data::D
 inline bool hitReactionChance(const SimMon& user, const SimMon& target,
                               const data::MoveData& move) {
     if (move.category == data::MoveCategory::Status) return false;
-    const std::string& ta = target.c.ability;
-    const std::string& ua = user.c.ability;
+    const data::AbilityId ta = target.c.ability;
+    const data::AbilityId ua = user.c.ability;
     if (move.makesContact) {
         if (ta == "flamebody" || ta == "static" || ta == "poisonpoint") return true;
-        if (ta == "effectspore" && !hasType(effectiveTypes(user.c), "Grass") && ua != "overcoat" &&
-            user.c.heldItem() != "safetygoggles") {
+        if (ta == "effectspore" && !hasType(effectiveTypes(user.c), data::Type::Grass) &&
+            ua != "overcoat" && user.c.heldItem() != "safetygoggles") {
             return true;
         }
     }
@@ -159,13 +166,13 @@ inline bool hitReactionChance(const SimMon& user, const SimMon& target,
 // `trapped` flag; this is the in-tree rule for every simulated turn.
 inline bool isTrappedBy(const SimMon& active, const SimMon* trapper) {
     if (!trapper || trapper->fainted() || active.fainted()) return false;
-    const std::vector<std::string> types = effectiveTypes(active.c);
-    if (hasType(types, "Ghost")) return false;
+    const data::TypeList types = effectiveTypes(active.c);
+    if (hasType(types, data::Type::Ghost)) return false;
     if (active.c.heldItem() == "shedshell") return false;
-    const std::string& ab = trapper->c.ability;
+    const data::AbilityId ab = trapper->c.ability;
     if (ab == "shadowtag") return active.c.ability != "shadowtag";
     if (ab == "arenatrap") return isGrounded(active);
-    if (ab == "magnetpull") return hasType(types, "Steel");
+    if (ab == "magnetpull") return hasType(types, data::Type::Steel);
     return false;
 }
 
@@ -176,7 +183,7 @@ inline bool isTrappedBy(const SimMon& active, const SimMon* trapper) {
 // frozen-action-list case: a node built under one lock state can be
 // descended with another — the illegal click now resolves legally instead
 // of executing a move the server would refuse).
-inline std::string lockedClick(const SimMon& m) {
+inline data::MoveId lockedClick(const SimMon& m) {
     if (!m.chargingMove.empty() && contains(m.moves, m.chargingMove)) return m.chargingMove;
     if (m.lockedMoveTurns > 0 && !m.lockedMove.empty() && contains(m.moves, m.lockedMove)) {
         return m.lockedMove;
@@ -185,7 +192,7 @@ inline std::string lockedClick(const SimMon& m) {
     if (!m.choiceLock.empty() && isChoiceItem(m.c.heldItem()) && contains(m.moves, m.choiceLock)) {
         return m.choiceLock;
     }
-    return std::string();
+    return data::MoveId();
 }
 
 // The turn simulator's three chance modes, in ONE place (Q15). Every dice
@@ -235,12 +242,12 @@ struct Dice {
 // Before the act roll: a delayed move (Future Sight / Doom Desire / Wish)
 // re-clicked while one is pending, and Sleep Talk clicked awake.
 inline bool moveFailsBeforeAct(const SimSide& atkSide, const SimMon& attacker,
-                               const std::string& moveId) {
+                               data::MoveId moveId) {
     if ((moveId == "futuresight" || moveId == "doomdesire") && atkSide.futureSightPending > 0) {
         return true;
     }
     if (moveId == "wish" && atkSide.wishPending > 0) return true;
-    if (moveId == "sleeptalk" && attacker.c.status != "slp") return true;
+    if (moveId == "sleeptalk" && attacker.c.status != data::Status::Slp) return true;
     return false;
 }
 
@@ -264,7 +271,7 @@ inline bool moveClassDisabled(const SimMon& attacker, const data::MoveData& move
 // cannot be put to sleep. (Revival Blessing with nobody to revive is still
 // the sim's own check: adopting it as a root veto changes the action set in
 // 2/300 golden positions, so it waits for a measured commit.)
-inline bool statusMoveFails(const SimState& s, bool ours, const std::string& moveId,
+inline bool statusMoveFails(const SimState& s, bool ours, data::MoveId moveId,
                             const data::MoveData& move, const data::Dex& dex) {
     const SimSide& atkSide = s.side(ours);
     const SimSide& defSide = s.other(ours);
@@ -272,7 +279,7 @@ inline bool statusMoveFails(const SimState& s, bool ours, const std::string& mov
     const SimMon& target = defSide.mons[defSide.active];
     if (move.targetsFoe) {
         if (battle::calc::defenderImmuneToMove(target.c, move, move.type)) return true;
-        if (user.c.ability == "prankster" && hasType(effectiveTypes(target.c), "Dark")) {
+        if (user.c.ability == "prankster" && hasType(effectiveTypes(target.c), data::Type::Dark)) {
             return true;
         }
     }
@@ -282,7 +289,10 @@ inline bool statusMoveFails(const SimState& s, bool ours, const std::string& mov
     if (moveId == "clangoroussoul" && user.c.hpPercent <= 33) return true;
     if (moveId == "rest") {
         if (user.c.hpPercent >= 100) return true;
-        if (statusImmune(user, move, "slp", dex, "", s.terrain, s.weather)) return true;
+        if (statusImmune(user, move, data::Status::Slp, dex, data::AbilityId(), s.terrain,
+                         s.weather)) {
+            return true;
+        }
     }
     return false;
 }
@@ -305,9 +315,9 @@ inline bool themDefeated(const SimState& s) {
 // freeze 0.20, paralysis 0.75; 1.0 otherwise. The ONE table applyMove, the
 // Protect gate in runTurn and the stochastic solver's click branches read.
 inline double actChanceOf(const SimMon& m) {
-    if (m.c.status == "slp") return m.c.ability == "earlybird" ? 0.65 : 0.45;
-    if (m.c.status == "frz") return 0.20;
-    if (m.c.status == "par") return 0.75;
+    if (m.c.status == data::Status::Slp) return m.c.ability == "earlybird" ? 0.65 : 0.45;
+    if (m.c.status == data::Status::Frz) return 0.20;
+    if (m.c.status == data::Status::Par) return 0.75;
     return 1.0;
 }
 
@@ -328,11 +338,11 @@ inline int fallenCount(const SimSide& side) {
 // tick (Magic Guard / Poison Heal / integer truncation live there).
 inline double residualChipPct(const SimMon& m) {
     double chip = 0;
-    if (m.c.status == "tox") {
+    if (m.c.status == data::Status::Tox) {
         chip += 6.25 * (m.toxCounter + 1);
-    } else if (m.c.status == "psn") {
+    } else if (m.c.status == data::Status::Psn) {
         chip += 12;
-    } else if (m.c.status == "brn") {
+    } else if (m.c.status == data::Status::Brn) {
         chip += 6;
     }
     if (m.leechSeed) chip += 12;
@@ -360,10 +370,10 @@ inline battle::calc::DamageContext attackContext(const SimState& s, const SimSid
 // not md->heals — drain moves are damage, not recovery — plus drain moves
 // once the user is >= 2 offensive stages up), setup. ONE setter for the
 // root import and the sampled worlds.
-inline ThreatFlags threatFlagsOf(const std::vector<std::string>& moves, int liveOffStages,
-                                 const data::Dex& dex) {
+template <class MoveIds>
+inline ThreatFlags threatFlagsOf(const MoveIds& moves, int liveOffStages, const data::Dex& dex) {
     ThreatFlags tf;
-    for (const auto& mid : moves) {
+    for (const data::MoveId mid : moves) {
         if (mid == "bodypress") tf.bodyPress = true;
         if (isPhazeMove(mid)) tf.phaze = true;
         if (mid == "painsplit") tf.painSplit = true;

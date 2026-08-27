@@ -322,7 +322,7 @@ uint64_t legalityKey(const search::SimState& s) {
     };
     for (const search::SimSide* side : {&s.us, &s.them}) {
         const search::SimMon& m = side->mons[side->active];
-        str(search::lockedClick(m));
+        str(search::lockedClick(m).str());
         mix(static_cast<uint64_t>(m.mustRecharge) | (static_cast<uint64_t>(m.tauntTurns > 0) << 1) |
             (static_cast<uint64_t>(m.healBlockTurns > 0) << 2) |
             (static_cast<uint64_t>(m.throatChopTurns > 0) << 3) |
@@ -330,7 +330,7 @@ uint64_t legalityKey(const search::SimState& s) {
             (static_cast<uint64_t>(!m.chargingMove.empty()) << 5) |
             (static_cast<uint64_t>(m.partialTrapTurns > 0) << 6) |
             (static_cast<uint64_t>(m.turnsOnField > 0) << 7));
-        str(m.lastMove);  // cantusetwice
+        str(m.lastMove.str());  // cantusetwice
         mix(0x77);
     }
     return h;

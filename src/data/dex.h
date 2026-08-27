@@ -5,6 +5,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "data/ids.h"
+
 namespace data {
 
 struct BaseStats {
@@ -13,7 +15,7 @@ struct BaseStats {
 
 struct Species {
     std::string name;  // display name, e.g. "Great Tusk"
-    std::vector<std::string> types;
+    TypeList types;
     BaseStats baseStats;
     double weightkg = 0;  // Grass Knot / Low Kick / Heavy Slam / Heat Crash power
     bool nfe = false;     // not fully evolved (Eviolite works)
@@ -23,7 +25,8 @@ enum class MoveCategory { Physical, Special, Status };
 
 struct MoveData {
     std::string name;  // display name, e.g. "Thunderbolt"
-    std::string type;
+    MoveId id;         // Showdown id ("thunderbolt"): what the sim dispatches on
+    Type type = Type::None;
     MoveCategory category = MoveCategory::Status;
     int basePower = 0;
     int accuracy = -1;  // -1 = always hits ("accuracy": true)
@@ -33,13 +36,13 @@ struct MoveData {
     int priority = 0;
     int selfBoostSum = 0;  // net stat stages a self-targeted move grants (+2 for SD)
     int selfBoostAtk = 0, selfBoostSpa = 0, selfBoostDef = 0, selfBoostSpd = 0,
-        selfBoostSpe = 0;         // per-stat breakdown of the above
-    std::string inflictsStatus;   // "brn" (Will-O-Wisp), "par", "tox", "slp", ...
-    bool heals = false;           // Recover/Roost/etc (flags.heal)
-    double secondaryChance = 0;   // 0..1: chance of the (first) secondary effect
-    std::string secondaryStatus;  // status the secondary can inflict ("par" for Tbolt)
-    double flinchChance = 0;      // 0..1 (Iron Head, Air Slash, ...)
-    double targetDropChance = 0;  // 0..1 chance of dropping a target stat (Moonblast)
+        selfBoostSpe = 0;                   // per-stat breakdown of the above
+    Status inflictsStatus = Status::None;   // Brn (Will-O-Wisp), Par, Tox, Slp, ...
+    bool heals = false;                     // Recover/Roost/etc (flags.heal)
+    double secondaryChance = 0;             // 0..1: chance of the (first) secondary effect
+    Status secondaryStatus = Status::None;  // status the secondary can inflict (Par for Tbolt)
+    double flinchChance = 0;                // 0..1 (Iron Head, Air Slash, ...)
+    double targetDropChance = 0;            // 0..1 chance of dropping a target stat (Moonblast)
     // Per-stat target stage changes: secondary ones at targetDropChance
     // (Moonblast -1 SpA at 30%, Icy Wind -1 Spe at 100%) and the guaranteed
     // ones of foe-targeted status moves (Charm -2 Atk, Parting Shot -1/-1,
@@ -110,7 +113,7 @@ struct MoveData {
     // A secondary that inflicts ONE of several statuses at random (Dire Claw
     // psn/par/slp at 0.5, Tri Attack brn/par/frz at 0.2): secondaryStatus
     // stays empty, secondaryChance carries the overall chance.
-    std::vector<std::string> secondaryStatusPool;
+    FixedVec<Status, 3> secondaryStatusPool;
     bool hasSecondaryEffect() const {
         return secondaryChance > 0 || flinchChance > 0 || targetDropChance > 0;
     }
@@ -175,18 +178,58 @@ public:
     static Dex load(const std::string& dataDir);
 
     const Species* species(const std::string& nameOrId) const;
+    const Species* species(const char* nameOrId) const { return species(std::string(nameOrId)); }
+    // By symbol: the display name's and the id's hashes resolve (typeless
+    // formes to their typed base, as species() does); an unknown hash takes
+    // the string path (prefix walk) through the interned spelling.
+    const Species* species(SpeciesId id) const {
+        const auto it = speciesBySym_.find(id.h);
+        return it != speciesBySym_.end() ? it->second : (id.empty() ? nullptr : species(id.str()));
+    }
     const MoveData* move(const std::string& nameOrId) const;
+    const MoveData* move(const char* nameOrId) const { return move(std::string(nameOrId)); }
+    // By interned symbol (the sim's path): the id's hash and the display
+    // name's hash both resolve; anything else falls back to the string path.
+    const MoveData* move(MoveId id) const {
+        const auto it = movesBySym_.find(id.h);
+        return it != movesBySym_.end() ? it->second : (id.empty() ? nullptr : move(id.str()));
+    }
     const RandbatsSet* randbats(const std::string& nameOrId) const;
     // Full randbats table, keyed by species id: the hidden-team world sampler
     // draws uniformly over every species the format can generate.
     const std::unordered_map<std::string, RandbatsSet>& allRandbats() const { return randbats_; }
     const ItemData* item(const std::string& nameOrId) const;
+    const ItemData* item(const char* nameOrId) const { return item(std::string(nameOrId)); }
+    const ItemData* item(ItemId id) const {
+        const auto it = itemsBySym_.find(id.h);
+        return it != itemsBySym_.end() ? it->second : (id.empty() ? nullptr : item(id.str()));
+    }
     const AbilityData* ability(const std::string& nameOrId) const;
+    const AbilityData* ability(const char* nameOrId) const {
+        return ability(std::string(nameOrId));
+    }
+    const AbilityData* ability(AbilityId id) const {
+        const auto it = abilitiesBySym_.find(id.h);
+        return it != abilitiesBySym_.end() ? it->second
+                                           : (id.empty() ? nullptr : ability(id.str()));
+    }
 
     // Combined multiplier of attackType into a defender's type list
     // (0, 0.25, 0.5, 1, 2, or 4). Unknown types count as neutral.
+    double effectiveness(Type attackType, const TypeList& defenderTypes) const {
+        double mult = 1.0;
+        for (const Type t : defenderTypes) {
+            mult *= typeChart_[static_cast<int>(attackType)][static_cast<int>(t)];
+        }
+        return mult;
+    }
     double effectiveness(const std::string& attackType,
-                         const std::vector<std::string>& defenderTypes) const;
+                         const std::vector<std::string>& defenderTypes) const {
+        return effectiveness(typeFromName(attackType), TypeList(defenderTypes));
+    }
+    double effectiveness(const std::string& attackType, const TypeList& defenderTypes) const {
+        return effectiveness(typeFromName(attackType), defenderTypes);
+    }
 
     size_t speciesCount() const { return species_.size(); }
     size_t moveCount() const { return moves_.size(); }
@@ -207,6 +250,7 @@ private:
     void loadAbilities(const std::string& dataDir);
     void loadTypeChart(const std::string& dataDir);
     void indexFormeBases();  // speciesBase_ (F1 memo), after loadPokedex
+    void indexSymbols();     // the *BySym_ hash indexes, after every loader
     // The longest typed base-species prefix of `id` (species_.end() if none).
     std::unordered_map<std::string, Species>::const_iterator walkToTypedBase(
         const std::string& id) const;
@@ -217,10 +261,16 @@ private:
     std::unordered_map<std::string, std::string> speciesBase_;
     std::unordered_map<std::string, Species> species_;
     std::unordered_map<std::string, MoveData> moves_;
+    std::unordered_map<uint32_t, const MoveData*> movesBySym_;  // id + name hashes
+    std::unordered_map<uint32_t, const Species*> speciesBySym_;
+    std::unordered_map<uint32_t, const ItemData*> itemsBySym_;
+    std::unordered_map<uint32_t, const AbilityData*> abilitiesBySym_;
     std::unordered_map<std::string, RandbatsSet> randbats_;
     std::unordered_map<std::string, ItemData> items_;
     std::unordered_map<std::string, AbilityData> abilities_;
-    std::unordered_map<std::string, std::unordered_map<std::string, double>> typeChart_;
+    // [attacker][defender]; every cell starts neutral, so the sentinel types
+    // (None / Stellar / Unknown) are neutral both ways.
+    double typeChart_[kTypeCount][kTypeCount];
 };
 
 }  // namespace data

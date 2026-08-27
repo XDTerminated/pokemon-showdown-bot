@@ -527,10 +527,10 @@ void BattleManager::handleRequest(ActiveBattle& state, const std::string& room,
         battle::calc::Combatant c;
         c.stats.spe = slot.stats.spe;
         c.boosts = state.state.ourBoosts();
-        c.status = slot.statusToken();
+        c.status = data::statusFromName(slot.statusToken());
         c.item = slot.item;
-        state.ourEffSpeed = battle::calc::effectiveSpeed(c, state.state.ourConditions().tailwind,
-                                                         state.state.weather());
+        state.ourEffSpeed = battle::calc::effectiveSpeed(
+            c, state.state.ourConditions().tailwind, data::weatherFromName(state.state.weather()));
     }
 
     // The cheap agents answer inline (microseconds). The search agents run for

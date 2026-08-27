@@ -61,7 +61,7 @@ void Dex::loadPokedex(const std::string& dataDir) {
     for (const auto& [id, entry] : pokedex.items()) {
         Species s;
         s.name = entry.value("name", id);
-        s.types = stringList(entry.value("types", nlohmann::json::array()));
+        s.types = TypeList(stringList(entry.value("types", nlohmann::json::array())));
         s.weightkg = entry.value("weightkg", 0.0);
         s.nfe = entry.contains("evos") && entry["evos"].is_array() && !entry["evos"].empty();
         if (entry.contains("baseStats")) {
@@ -79,7 +79,8 @@ void Dex::loadMoves(const std::string& dataDir) {
     for (const auto& [id, entry] : moves.items()) {
         MoveData m;
         m.name = entry.value("name", id);
-        m.type = entry.value("type", "Normal");
+        m.id = MoveId::intern(id);
+        m.type = typeFromName(entry.value("type", "Normal"));
         m.basePower = entry.value("basePower", 0);
         m.pp = entry.value("pp", 0);
         m.priority = entry.value("priority", 0);
@@ -91,7 +92,7 @@ void Dex::loadMoves(const std::string& dataDir) {
         m.category = cat == "Physical"  ? MoveCategory::Physical
                      : cat == "Special" ? MoveCategory::Special
                                         : MoveCategory::Status;
-        m.inflictsStatus = entry.value("status", "");
+        m.inflictsStatus = statusFromName(entry.value("status", ""));
         m.heals = entry.contains("flags") && entry["flags"].contains("heal");
         if (entry.contains("flags")) {
             const auto& f = entry["flags"];
@@ -202,7 +203,7 @@ void Dex::loadMoves(const std::string& dataDir) {
             if (sec.contains("status") && sec["status"].is_string()) {
                 if (chance > m.secondaryChance) {
                     m.secondaryChance = chance;
-                    m.secondaryStatus = sec["status"].get<std::string>();
+                    m.secondaryStatus = statusFromName(sec["status"].get<std::string>());
                 }
             }
             if (sec.value("volatileStatus", "") == "flinch") m.flinchChance = chance;
@@ -253,10 +254,10 @@ void Dex::loadMoves(const std::string& dataDir) {
         // (their "secondary" is a bare {"chance": N} — no status key — so
         // readSecondary left secondaryChance at 0: set it here.)
         if (id == "direclaw") {
-            m.secondaryStatusPool = {"psn", "par", "slp"};
+            m.secondaryStatusPool = {Status::Psn, Status::Par, Status::Slp};
             m.secondaryChance = 0.5;
         } else if (id == "triattack") {
-            m.secondaryStatusPool = {"brn", "par", "frz"};
+            m.secondaryStatusPool = {Status::Brn, Status::Par, Status::Frz};
             m.secondaryChance = 0.2;
         }
         if (entry.contains("recoil") && entry["recoil"].is_array() && entry["recoil"].size() == 2) {
@@ -389,10 +390,43 @@ void Dex::loadAbilities(const std::string& dataDir) {
 
 void Dex::loadTypeChart(const std::string& dataDir) {
     const auto chart = loadJsonFile(dataDir + "/typechart.json");
+    for (auto& row : typeChart_) {
+        for (double& cell : row) cell = 1.0;
+    }
     for (const auto& [attacker, row] : chart.items()) {
+        const Type a = typeFromName(attacker);
+        if (a == Type::Unknown) continue;
         for (const auto& [defender, mult] : row.items()) {
-            typeChart_[attacker][defender] = mult.get<double>();
+            const Type d = typeFromName(defender);
+            if (d == Type::Unknown) continue;
+            typeChart_[static_cast<int>(a)][static_cast<int>(d)] = mult.get<double>();
         }
+    }
+}
+
+// Symbol indexes: every id AND display name the dex carries is interned
+// (so Sym::str() prints it back) and mapped to its entry by hash. A 32-bit
+// collision inside a namespace is refused by symIntern (throws).
+void Dex::indexSymbols() {
+    for (auto& [id, m] : moves_) {
+        movesBySym_[MoveId::intern(id).h] = &m;
+        movesBySym_.emplace(MoveId::intern(m.name).h, &m);
+    }
+    for (const auto& [id, sp] : species_) {
+        // Same answer species(id) gives: a typed entry is itself, a typeless
+        // forme resolves to its memoized base (or stays itself without one).
+        const Species* resolved = species(id);
+        if (!resolved) continue;
+        speciesBySym_[SpeciesId::intern(id).h] = resolved;
+        speciesBySym_.emplace(SpeciesId::intern(sp.name).h, resolved);
+    }
+    for (auto& [id, it] : items_) {
+        itemsBySym_[ItemId::intern(id).h] = &it;
+        itemsBySym_.emplace(ItemId::intern(it.name).h, &it);
+    }
+    for (auto& [id, ab] : abilities_) {
+        abilitiesBySym_[AbilityId::intern(id).h] = &ab;
+        abilitiesBySym_.emplace(AbilityId::intern(ab.name).h, &ab);
     }
 }
 
@@ -416,6 +450,7 @@ Dex Dex::load(const std::string& dataDir) {
     dex.loadAbilities(dataDir);
     dex.loadTypeChart(dataDir);
     dex.indexFormeBases();
+    dex.indexSymbols();
     return dex;
 }
 
@@ -472,19 +507,6 @@ const ItemData* Dex::item(const std::string& nameOrId) const {
 const AbilityData* Dex::ability(const std::string& nameOrId) const {
     auto it = abilities_.find(util::toId(nameOrId));
     return it == abilities_.end() ? nullptr : &it->second;
-}
-
-double Dex::effectiveness(const std::string& attackType,
-                          const std::vector<std::string>& defenderTypes) const {
-    auto row = typeChart_.find(attackType);
-    if (row == typeChart_.end()) return 1.0;
-
-    double mult = 1.0;
-    for (const auto& defType : defenderTypes) {
-        auto cell = row->second.find(defType);
-        if (cell != row->second.end()) mult *= cell->second;
-    }
-    return mult;
 }
 
 }  // namespace data

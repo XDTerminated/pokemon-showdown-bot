@@ -23,7 +23,7 @@ struct Hasher {
     uint64_t h = 1469598103934665603ull;
     void word(uint64_t w) { h ^= w + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); }
     void num(int64_t v) { word(static_cast<uint64_t>(v)); }
-    void str(const std::string& s) {
+    void str(std::string_view s) {
         uint64_t w = 0;
         size_t n = 0;
         for (const char c : s) {
@@ -54,9 +54,9 @@ struct Hasher {
 // SideConditions must be added here too. The sizes are this toolchain's
 // (msys2 ucrt64 g++, libstdc++, x64); update them WITH the hash.
 #if defined(__GLIBCXX__) && defined(_WIN64)
-static_assert(sizeof(battle::calc::Combatant) == 280, "Combatant changed: update hashSide");
-static_assert(sizeof(SimMon) == 832, "SimMon changed: update hashSide");
-static_assert(sizeof(SimSide) == 112, "SimSide changed: update hashSide");
+static_assert(sizeof(battle::calc::Combatant) == 104, "Combatant changed: update hashSide");
+static_assert(sizeof(SimMon) == 512, "SimMon changed: update hashSide");
+static_assert(sizeof(SimSide) == 3168, "SimSide changed: update hashSide");
 static_assert(sizeof(battle::SideConditions) == 44, "SideConditions changed: update hashSide");
 #endif
 
@@ -76,7 +76,7 @@ void hashSide(Hasher& k, const SimSide& side) {
     k.num(c.toxicSpikes);
     for (const SimMon& m : side.mons) {
         k.num(m.c.hpPercent);
-        k.str(m.c.status);
+        k.str(data::statusName(m.c.status));
         k.num(m.toxCounter);
         k.num(m.c.disguiseBusted);
         const auto& b = m.c.boosts;
@@ -94,14 +94,14 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(m.healBlockTurns);
         k.num(m.throatChopTurns);
         k.num(m.lockedMoveTurns);
-        k.str(m.lockedMove);
+        k.str(m.lockedMove.str());
         k.num(m.partialTrapTurns);
         k.num(m.partialTrapDivisor);
         k.num(m.partialTrapBy);
-        k.str(m.chargingMove);
+        k.str(m.chargingMove.str());
         k.num(m.transformed);  // the snapshot itself is implied by the species
         k.num(m.bondTriggered);
-        k.str(m.consumedBerry);
+        k.str(m.consumedBerry.str());
         k.num(m.lastHitPercent);
         k.num(m.lastHitPhysical);
         k.num(m.c.timesAttacked);
@@ -114,22 +114,22 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(m.confusedTurns);
         k.num(m.yawnTurns);
         k.num(static_cast<int64_t>(m.hpUncertainty * 4));
-        k.str(m.choiceLock);
-        k.str(m.lastMove);
+        k.str(m.choiceLock.str());
+        k.str(m.lastMove.str());
         // Every variable-length list mixes its SIZE first: three of them run
         // back to back here, so without a delimiter {a} + {b,c} and {a,b} + {c}
         // fed the hasher the same word stream.
         k.num(static_cast<int64_t>(m.usedOnceMoves.size()));
-        for (const auto& id : m.usedOnceMoves) k.str(id);
+        for (const data::MoveId id : m.usedOnceMoves) k.str(id.str());
         k.num(static_cast<int64_t>(m.c.types.size()));
-        for (const auto& t : m.c.types) k.str(t);
+        for (const data::Type t : m.c.types) k.str(data::typeName(t));
         k.num(static_cast<int64_t>(m.baseTypes.size()));
-        for (const auto& t : m.baseTypes) k.str(t);
+        for (const data::Type t : m.baseTypes) k.str(data::typeName(t));
         k.num(static_cast<int64_t>(m.roostTypes.size()));
-        for (const auto& t : m.roostTypes) k.str(t);
-        k.str(m.c.teraType);
-        k.str(m.c.ability);
-        k.str(m.c.item);
+        for (const data::Type t : m.roostTypes) k.str(data::typeName(t));
+        k.str(data::typeName(m.c.teraType));
+        k.str(m.c.ability.str());
+        k.str(m.c.item.str());
         // Impostor rewrites stats and moves on switch-in.
         k.num(m.c.stats.atk);
         k.num(m.c.stats.def);
@@ -137,7 +137,7 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(m.c.stats.spd);
         k.num(m.c.stats.spe);
         k.num(static_cast<int64_t>(m.moves.size()));
-        for (const auto& id : m.moves) k.str(id);
+        for (const data::MoveId id : m.moves) k.str(id.str());
     }
 }
 
@@ -150,9 +150,9 @@ uint64_t positionKey(const SimState& s, int depthLeft, bool chanceFree) {
     hashSide(k, s.them);
     // Weather / terrain / Trick Room change within a solve now (setters,
     // entry abilities, expiry), so they are state, not per-world constants.
-    k.str(s.weather);
+    k.str(data::weatherName(s.weather));
     k.num(s.weatherTurns);
-    k.str(s.terrain);
+    k.str(data::terrainName(s.terrain));
     k.num(s.terrainTurns);
     k.num(s.trickRoomTurns);
     return k.h;
@@ -185,12 +185,12 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     const SimMon& user = atk.mons[atk.active];
     // Deterministic non-clicks roll nothing: a counted sleep, a flinch, a
     // recharge turn (runTurn skips them without dice).
-    if ((user.c.status == "slp" && user.sleepTurns > 0 && a.moveId != "sleeptalk") ||
+    if ((user.c.status == data::Status::Slp && user.sleepTurns > 0 && a.moveId != "sleeptalk") ||
         user.flinched || user.mustRecharge) {
         return out;
     }
-    if (user.c.status == "slp" || user.c.status == "frz" || user.c.status == "par" ||
-        user.confused) {
+    if (user.c.status == data::Status::Slp || user.c.status == data::Status::Frz ||
+        user.c.status == data::Status::Par || user.confused) {
         out.chanceFree = false;
         return out;
     }
@@ -212,8 +212,8 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     // `def` is already post-prelude, so def.active IS the mon this click lands
     // on and its HP is already hazard-chipped.
     const SimMon& target = def.mons[def.active];
-    const std::string effWeather =
-        battle::calc::weatherNegated(user.c, target.c) ? std::string() : s.weather;
+    const data::Weather effWeather =
+        battle::calc::weatherNegated(user.c, target.c) ? data::Weather::None : s.weather;
     if (battle::calc::moveAccuracy(*m, effWeather, user.c) < 1.0) {
         out.chanceFree = false;
         return out;
@@ -435,17 +435,17 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk, 
     // Deterministic non-clicks (a counted sleep, a flinch, a recharge turn)
     // are one branch that never acts — runTurn skips them without dice and
     // still ticks the sleep counter. Sleep Talk acts through a counted sleep.
-    if ((user.c.status == "slp" && user.sleepTurns > 0 && a.moveId != "sleeptalk") ||
+    if ((user.c.status == data::Status::Slp && user.sleepTurns > 0 && a.moveId != "sleeptalk") ||
         user.flinched || user.mustRecharge) {
         out.push_back({1.0, {false, -1}});
         return out;
     }
     double actP = actChanceOf(user);
-    if (user.c.status == "slp" && user.sleepTurns > 0) actP = 1.0;  // Sleep Talk
+    if (user.c.status == data::Status::Slp && user.sleepTurns > 0) actP = 1.0;  // Sleep Talk
 
     const SimMon& target = def.mons[def.active];
-    const std::string effWeather =
-        battle::calc::weatherNegated(user.c, target.c) ? std::string() : mid.weather;
+    const data::Weather effWeather =
+        battle::calc::weatherNegated(user.c, target.c) ? data::Weather::None : mid.weather;
     const double acc = battle::calc::moveAccuracy(*m, effWeather, user.c);
     const double pLand = actP * acc;
 

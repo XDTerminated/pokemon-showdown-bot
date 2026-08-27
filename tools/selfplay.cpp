@@ -102,7 +102,7 @@ search::SimMon fromSampled(const battle::SampledOpponent& s, const data::Dex& de
     m.c.item = s.item;
     m.c.itemGone = s.item.empty();
     m.moves = s.moves;
-    m.pendingTeraType = s.teraType;
+    m.pendingTeraType = data::typeFromName(s.teraType);
     return m;
 }
 
@@ -151,7 +151,7 @@ bool announcedOnEntry(const std::string& ability) {
 std::string condition(const search::SimMon& m) {
     if (m.fainted()) return "0 fnt";
     std::string c = std::to_string(std::max(1, m.c.hpPercent)) + "/100";
-    if (!m.c.status.empty()) c += " " + m.c.status;
+    if (m.c.status != data::Status::None) c += " " + std::string(data::statusName(m.c.status));
     return c;
 }
 
@@ -273,9 +273,10 @@ public:
                 const search::SimMon& actor = postS.mons[expected[s]];
                 const search::SimMon& preActor = preS.mons[expected[s]];
                 if (acts[s].kind == search::Action::Move) {
-                    if (acts[s].tera && preActor.c.teraType.empty() && !actor.c.teraType.empty()) {
+                    if (acts[s].tera && preActor.c.teraType == data::Type::None &&
+                        actor.c.teraType != data::Type::None) {
                         lines += "|-terastallize|" + ident(s, expected[s]) + "|" +
-                                 actor.c.teraType + "\n";
+                                 std::string(data::typeName(actor.c.teraType)) + "\n";
                     }
                     const bool acted = actor.lastMove == acts[s].moveId ||
                                        (actor.fainted() && !preActor.fainted());
@@ -283,7 +284,7 @@ public:
                         // The target is whoever the other side had on the
                         // field once its own switch (if any) resolved.
                         lines += "|move|" + ident(s, expected[s]) + "|" +
-                                 moveName(dex_, acts[s].moveId) + "|" +
+                                 moveName(dex_, acts[s].moveId.str()) + "|" +
                                  ident(1 - s, expected[1 - s]) + "\n";
                         // Life Orb announces itself on a damaging hit.
                         const data::MoveData* md = dex_.move(acts[s].moveId);
@@ -375,21 +376,23 @@ private:
         return side == 0 ? s.us : s.them;
     }
     std::string ident(int side, size_t idx) const {
-        return "p" + std::to_string(side + 1) + "a: " + sideOf(truth_, side).mons[idx].c.species;
+        return "p" + std::to_string(side + 1) +
+               "a: " + sideOf(truth_, side).mons[idx].c.species.str();
     }
     std::string sideIdent(int side) const {
         return "p" + std::to_string(side + 1) + ": " + (side == 0 ? "botA" : "botB");
     }
     std::string switchLine(int side, size_t idx, const search::SimMon* asOf = nullptr) const {
         const search::SimMon& m = asOf ? *asOf : sideOf(truth_, side).mons[idx];
-        return "|switch|" + ident(side, idx) + "|" + m.c.species + ", L" +
+        return "|switch|" + ident(side, idx) + "|" + m.c.species.str() + ", L" +
                std::to_string(m.c.level) + "|" + condition(m) + "\n";
     }
     std::string entryLines(int side, size_t idx) const {
         const search::SimMon& m = sideOf(truth_, side).mons[idx];
         std::string out;
-        if (announcedOnEntry(m.c.ability)) {
-            out += "|-ability|" + ident(side, idx) + "|" + abilityName(dex_, m.c.ability) + "\n";
+        if (announcedOnEntry(m.c.ability.str())) {
+            out +=
+                "|-ability|" + ident(side, idx) + "|" + abilityName(dex_, m.c.ability.str()) + "\n";
         }
         if (m.c.item == "airballoon") out += "|-item|" + ident(side, idx) + "|Air Balloon\n";
         return out;
@@ -424,14 +427,15 @@ private:
                    condition(b) + "\n";
             if (b.c.hpPercent > a.c.hpPercent && onField &&
                 (b.c.item == "leftovers" || b.c.item == "blacksludge")) {
-                out += "|-item|" + id + "|" + itemName(dex_, b.c.item) + "\n";
+                out += "|-item|" + id + "|" + itemName(dex_, b.c.item.str()) + "\n";
             }
         }
         if (a.c.status != b.c.status) {
-            if (b.c.status.empty())
-                out += "|-curestatus|" + id + "|" + a.c.status + "\n";
+            if (b.c.status == data::Status::None)
+                out +=
+                    "|-curestatus|" + id + "|" + std::string(data::statusName(a.c.status)) + "\n";
             else
-                out += "|-status|" + id + "|" + b.c.status + "\n";
+                out += "|-status|" + id + "|" + std::string(data::statusName(b.c.status)) + "\n";
         }
         if (onField) {
             out += boostLines(side, idx, arrived ? battle::Boosts{} : a.c.boosts, b.c.boosts);
@@ -447,7 +451,7 @@ private:
             vol(encA, b.encored, "Encore");
         }
         if (!a.c.item.empty() && a.c.item != b.c.item) {
-            out += "|-enditem|" + id + "|" + itemName(dex_, a.c.item) + "\n";
+            out += "|-enditem|" + id + "|" + itemName(dex_, a.c.item.str()) + "\n";
         }
         return out;
     }
@@ -478,11 +482,18 @@ private:
             layers(x.toxicSpikes, y.toxicSpikes, "Toxic Spikes");
         }
         if (a.weather != b.weather) {
-            out += "|-weather|" + (b.weather.empty() ? std::string("none") : b.weather) + "\n";
+            out += "|-weather|" +
+                   (b.weather == data::Weather::None ? std::string("none")
+                                                     : std::string(data::weatherName(b.weather))) +
+                   "\n";
         }
         if (a.terrain != b.terrain) {
-            if (!a.terrain.empty()) out += "|-fieldend|move: " + a.terrain + "\n";
-            if (!b.terrain.empty()) out += "|-fieldstart|move: " + b.terrain + "\n";
+            if (a.terrain != data::Terrain::None) {
+                out += "|-fieldend|move: " + std::string(data::terrainName(a.terrain)) + "\n";
+            }
+            if (b.terrain != data::Terrain::None) {
+                out += "|-fieldstart|move: " + std::string(data::terrainName(b.terrain)) + "\n";
+            }
         }
         if ((a.trickRoomTurns > 0) != (b.trickRoomTurns > 0)) {
             out += std::string(b.trickRoomTurns > 0 ? "|-fieldstart|" : "|-fieldend|") +
@@ -500,7 +511,7 @@ private:
         }
     }
 
-    void spendPp(int side, size_t idx, const std::string& moveId) {
+    void spendPp(int side, size_t idx, data::MoveId moveId) {
         const search::SimSide& s = sideOf(truth_, side);
         for (size_t j = 0; j < s.mons[idx].moves.size() && j < pp_[side][idx].size(); ++j) {
             if (s.mons[idx].moves[j] == moveId && pp_[side][idx][j] > 0) --pp_[side][idx][j];
@@ -514,8 +525,8 @@ private:
         for (size_t i = 0; i < s.mons.size(); ++i) {
             const search::SimMon& m = s.mons[i];
             battle::TeamSlot slot;
-            slot.ident = "p" + std::to_string(side + 1) + ": " + m.c.species;
-            slot.details = m.c.species + ", L" + std::to_string(m.c.level);
+            slot.ident = "p" + std::to_string(side + 1) + ": " + m.c.species.str();
+            slot.details = m.c.species.str() + ", L" + std::to_string(m.c.level);
             const int maxHp = std::max(1, m.c.stats.hp);
             if (m.fainted()) {
                 slot.condition = "0 fnt";
@@ -523,14 +534,17 @@ private:
                 const int cur =
                     std::max(1, static_cast<int>(std::lround(maxHp * m.c.hpPercent / 100.0)));
                 slot.condition = std::to_string(cur) + "/" + std::to_string(maxHp);
-                if (!m.c.status.empty()) slot.condition += " " + m.c.status;
+                if (m.c.status != data::Status::None) {
+                    slot.condition += " " + std::string(data::statusName(m.c.status));
+                }
             }
             slot.active = i == s.active;
-            slot.moves = m.moves;
-            slot.item = m.c.itemGone ? "" : m.c.item;
-            slot.ability = m.c.ability;
-            slot.teraType = m.c.teraType.empty() ? m.pendingTeraType : m.c.teraType;
-            slot.terastallized = !m.c.teraType.empty();
+            slot.moves = data::names(m.moves);
+            slot.item = m.c.itemGone ? std::string() : m.c.item.str();
+            slot.ability = m.c.ability.str();
+            slot.teraType = std::string(data::typeName(
+                m.c.teraType == data::Type::None ? m.pendingTeraType : m.c.teraType));
+            slot.terastallized = m.c.teraType != data::Type::None;
             slot.stats = {m.c.stats.atk, m.c.stats.def, m.c.stats.spa, m.c.stats.spd,
                           m.c.stats.spe};
             r.team.push_back(std::move(slot));
@@ -543,7 +557,7 @@ private:
         }
         bool anyUsable = false;
         for (size_t j = 0; j < active.moves.size(); ++j) {
-            const std::string& id = active.moves[j];
+            const data::MoveId id = active.moves[j];
             const data::MoveData* md = dex_.move(id);
             const int left = j < pp_[side][s.active].size() ? pp_[side][s.active][j] : 1;
             bool disabled = left <= 0;
@@ -555,11 +569,11 @@ private:
                 disabled = true;
             }
             anyUsable = anyUsable || !disabled;
-            r.moves.push_back({id, std::max(0, left), disabled});
+            r.moves.push_back({id.str(), std::max(0, left), disabled});
         }
         if (!anyUsable) r.moves = {{"struggle", 1, false}};
-        if (s.teraAvailable && !s.teraUsed && !active.pendingTeraType.empty()) {
-            r.teraType = active.pendingTeraType;
+        if (s.teraAvailable && !s.teraUsed && active.pendingTeraType != data::Type::None) {
+            r.teraType = std::string(data::typeName(active.pendingTeraType));
         }
         return r;
     }

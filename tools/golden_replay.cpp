@@ -38,7 +38,7 @@ namespace {
 
 std::string key(const search::Action& a) {
     return a.kind == search::Action::Switch ? "s" + std::to_string(a.switchTo)
-                                            : "m" + a.moveId + (a.tera ? "T" : "");
+                                            : "m" + a.moveId.str() + (a.tera ? "T" : "");
 }
 
 using golden::Gen;  // the seeded position builders live in golden_positions.h
@@ -81,9 +81,9 @@ int main(int argc, char** argv) {
         const search::SimState s = g.simState();
         std::fprintf(f, "# position %d\n", k);
         for (const auto& m : s.us.mons)
-            std::fprintf(f, "  us %s hp=%d\n", m.c.species.c_str(), m.c.hpPercent);
+            std::fprintf(f, "  us %s hp=%d\n", m.c.species.str().c_str(), m.c.hpPercent);
         for (const auto& m : s.them.mons)
-            std::fprintf(f, "  them %s hp=%d\n", m.c.species.c_str(), m.c.hpPercent);
+            std::fprintf(f, "  them %s hp=%d\n", m.c.species.str().c_str(), m.c.hpPercent);
         std::fprintf(f, "eval=%.6f census=%.6f\n", search::evaluate(s, dex),
                      search::activeSweepCensus(s, dex));
         std::mt19937 band(7u + k);

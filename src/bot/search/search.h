@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "battle/battle_state.h"
@@ -14,7 +15,7 @@ namespace bot::search {
 // Phaze moves: drag the defender out (Roar/Whirlwind as pure status,
 // Dragon Tail/Circle Throw after their damage). Shared by the sim's
 // applyMove, the useless-move filter, and the agent's utility pricing.
-inline bool isPhazeMove(const std::string& id) {
+inline bool isPhazeMove(data::MoveId id) {
     return id == "roar" || id == "whirlwind" || id == "dragontail" || id == "circlethrow";
 }
 
@@ -22,13 +23,13 @@ inline bool isPhazeMove(const std::string& id) {
 // (audit: No Retreat clicked 4x, 3 -fails, at v=+174). Belly Drum / Fillet
 // Away / Clangorous Soul are NOT in this class: they fail on HP (<= 50% /
 // <= 50% / <= 33%) or maxed stages, which uselessMove checks directly.
-inline bool isOncePerStayMove(const std::string& id) {
+inline bool isOncePerStayMove(data::MoveId id) {
     return id == "noretreat";
 }
 
 // Protect-class moves: one shared stall counter (1, 1/3, 1/9 ... on
 // consecutive successes) and the same block.
-inline bool isProtectMove(const std::string& id) {
+inline bool isProtectMove(data::MoveId id) {
     return id == "protect" || id == "detect" || id == "spikyshield" || id == "banefulbunker" ||
            id == "silktrap" || id == "burningbulwark" || id == "kingsshield" || id == "obstruct";
 }
@@ -36,12 +37,12 @@ inline bool isProtectMove(const std::string& id) {
 // Pivot moves: the user switches out after the move resolves. Baton Pass
 // carries boosts + Substitute, Shed Tail a fresh Substitute; the rest carry
 // nothing. Chilly Reception also sets snow.
-inline bool isPivotMove(const std::string& id) {
+inline bool isPivotMove(data::MoveId id) {
     return id == "uturn" || id == "voltswitch" || id == "flipturn" || id == "partingshot" ||
            id == "teleport" || id == "batonpass" || id == "shedtail" || id == "chillyreception";
 }
 
-inline bool isChoiceItem(const std::string& item) {
+inline bool isChoiceItem(data::ItemId item) {
     return item == "choiceband" || item == "choicespecs" || item == "choicescarf";
 }
 
@@ -52,7 +53,7 @@ inline bool isChoiceItem(const std::string& item) {
 // Rapid Spin (+1 Spe) would otherwise read as setup.
 // Aligned to the generator's SETUP constant verbatim (Step 3: meteorbeam /
 // geomancy / amnesia / filletaway were never in it; meditate is).
-inline bool isSetupMoveId(const std::string& id) {
+inline bool isSetupMoveId(data::MoveId id) {
     return id == "acidarmor" || id == "agility" || id == "autotomize" || id == "bellydrum" ||
            id == "bulkup" || id == "calmmind" || id == "clangoroussoul" || id == "coil" ||
            id == "cosmicpower" || id == "curse" || id == "dragondance" || id == "flamecharge" ||
@@ -65,7 +66,7 @@ inline bool isSetupMoveId(const std::string& id) {
 
 // The generator's RECOVERY list: what a "Bulky" role is guaranteed to carry
 // (Rest, Wish and Pain Split are NOT in it).
-inline bool isGeneratorRecoveryId(const std::string& id) {
+inline bool isGeneratorRecoveryId(data::MoveId id) {
     return id == "healorder" || id == "milkdrink" || id == "moonlight" || id == "morningsun" ||
            id == "recover" || id == "roost" || id == "shoreup" || id == "slackoff" ||
            id == "softboiled" || id == "strengthsap" || id == "synthesis";
@@ -73,7 +74,7 @@ inline bool isGeneratorRecoveryId(const std::string& id) {
 
 // Setup-denial tools: what the evaluator's denial bonus and the agent's
 // utility switch-in pricing both count as an answer to a boosting threat.
-inline bool isDenialMoveId(const std::string& id) {
+inline bool isDenialMoveId(data::MoveId id) {
     return id == "taunt" || id == "encore" || id == "haze" || id == "clearsmog" || id == "spore" ||
            isPhazeMove(id);
 }
@@ -84,7 +85,7 @@ inline bool isDenialMoveId(const std::string& id) {
 // Punch, Giga Drain, ...) and sacrifice heals, which are NOT per-turn
 // recovery — never infer opponent recovery from md->heals. Pain Split is in
 // the list; callers price it at a 25-point proxy and the true heals at 50.
-inline bool isImmediateRecoveryId(const std::string& id) {
+inline bool isImmediateRecoveryId(data::MoveId id) {
     return id == "recover" || id == "roost" || id == "moonlight" || id == "morningsun" ||
            id == "slackoff" || id == "softboiled" || id == "synthesis" || id == "shoreup" ||
            id == "milkdrink" || id == "healorder" || id == "lifedew" || id == "junglehealing" ||
@@ -98,7 +99,7 @@ inline bool isImmediateRecoveryId(const std::string& id) {
 // recovery bars, and the healThreat union flags (11 randbats species carry
 // Wish — Alomomola/Umbreon/Jirachi/Sylveon-class walls priced at Leftovers
 // pace when only the immediate list was consulted).
-inline bool isSustainedRecoveryId(const std::string& id) {
+inline bool isSustainedRecoveryId(data::MoveId id) {
     return id == "wish" || isImmediateRecoveryId(id);
 }
 
@@ -114,20 +115,20 @@ inline bool isDrainSustainedRecovery(const data::MoveData* md, int offensiveStag
 
 // One Pokémon inside the simulated battle.
 struct SimMon {
-    battle::calc::Combatant c;       // stats/types/tera/status/hp/boosts/ability/item
-    std::vector<std::string> moves;  // usable move ids (ours: real; theirs: predicted)
-    std::string pendingTeraType;     // what this mon would tera into
-    bool substitute = false;         // active-mon volatiles (poke-engine: +40/-30/-20)
+    battle::calc::Combatant c;  // stats/types/tera/status/hp/boosts/ability/item
+    data::MoveList moves;       // usable move ids (ours: real; theirs: predicted / root union)
+    data::Type pendingTeraType = data::Type::None;  // what this mon would tera into
+    bool substitute = false;  // active-mon volatiles (poke-engine: +40/-30/-20)
     bool leechSeed = false;
     bool confused = false;
-    int toxCounter = 0;    // badly-poisoned turns served: next tick is
-                           // 6.25% x (counter+1); reset on switch-out
-    bool encored = false;  // locked into lastMove (Encore legality)
-    std::string lastMove;  // last move id used (Encore targeting)
+    int toxCounter = 0;     // badly-poisoned turns served: next tick is
+                            // 6.25% x (counter+1); reset on switch-out
+    bool encored = false;   // locked into lastMove (Encore legality)
+    data::MoveId lastMove;  // last move id used (Encore targeting)
     // Once-per-stay moves already used during the current stay (No Retreat /
     // Belly Drum / Fillet Away / Clangorous Soul fail on a repeat); cleared
     // when the mon switches out.
-    std::vector<std::string> usedOnceMoves;
+    data::MoveList4 usedOnceMoves;
     // Protean/Libero "already fired this stay" lives in c.proteanUsed (the
     // calc reads it for STAB); the sim sets it on the retype and clears it
     // when the mon switches out.
@@ -136,7 +137,7 @@ struct SimMon {
     // lookup is needed). applySwitch restores it: the retype ENDS when its
     // user leaves the field, and bench typing is live inside a search.
     // Empty whenever no retype is in force.
-    std::vector<std::string> baseTypes;
+    data::TypeList baseTypes;
     // Root-only: c.item is the root builder's damage-pessimism GUESS (Band /
     // Specs / Life Orb), not an observation. sampleWorld re-draws it from the
     // sampled role, so the guess never fixes every world's item (S1).
@@ -148,7 +149,7 @@ struct SimMon {
     // and wakes the moment it acts.
     int sleepTurns = 0;
     int protectCount = 0;       // consecutive successful Protects (1/3^n next)
-    std::string choiceLock;     // move a Choice item has locked (cleared on switch)
+    data::MoveId choiceLock;    // move a Choice item has locked (cleared on switch)
     bool mustRecharge = false;  // Hyper Beam class: the next click is lost
     int turnsOnField = 0;       // full turns since entry (Fake Out / Speed Boost)
     int encoreTurns = 0;        // > 0: only lastMove is legal
@@ -159,7 +160,7 @@ struct SimMon {
     bool flinched = false;      // this turn's click is cancelled (set by a faster hit)
     // Roost strips Flying for the rest of the turn; the pre-Roost typing
     // comes back at end of turn.
-    std::vector<std::string> roostTypes;
+    data::TypeList roostTypes;
     // Accumulated damage-roll slack from EV-smeared hits (half the roll span
     // per hit): the chance-free solver may only call a KO / survive exact
     // when the bounds clear the HP by this much.
@@ -179,7 +180,7 @@ struct SimMon {
     // Choice lock, Encore); a switch-out-and-back-in restores this one in
     // leaveField, so the search can value "switch to reset the lock" and a
     // re-entering Fake Out user has its Fake Out. Empty = nothing to restore.
-    std::vector<std::string> fullMoves;
+    data::MoveList4 fullMoves;
     // --- Step 3 (S2/M8): the Substitute's own HP pool, % of max HP. A fresh
     // sub has 25; every hit into it is CAPPED at what is left (the server
     // clips sub damage — nothing overflows to real HP) and breaks it at 0.
@@ -200,7 +201,7 @@ struct SimMon {
     // the only legal click is `lockedMove` and the mon cannot switch; when
     // the lock runs out the user is confused (fatigue) unless asleep.
     int lockedMoveTurns = 0;
-    std::string lockedMove;
+    data::MoveId lockedMove;
     // Partial trapping (Fire Spin / Whirlpool / Infestation / Sand Tomb /
     // Magma Storm): residual 1/8 (Binding Band 1/6) for 5-6 turns and no
     // switching (Ghost-types and Shed Shell exempt) while the trapper
@@ -213,7 +214,7 @@ struct SimMon {
     // fires. Semi-invulnerable turns (Fly / Dig / Dive / Bounce / Phantom
     // Force) are NOT modeled as invulnerability — the user just spends the
     // turn.
-    std::string chargingMove;
+    data::MoveId chargingMove;
     // --- S21: an Imposter transform is a STAY-scoped overwrite of stats /
     // types / moves / ability. entryEffects snapshots the originals here and
     // leaveField puts them back, so a re-entering Ditto copies whatever is
@@ -221,14 +222,14 @@ struct SimMon {
     // copied ability then blocked every later transform). ---
     bool transformed = false;
     battle::calc::Stats preTransformStats;
-    std::vector<std::string> preTransformTypes;
-    std::vector<std::string> preTransformMoves;
-    std::string preTransformAbility;
+    data::TypeList preTransformTypes;
+    data::MoveList preTransformMoves;
+    data::AbilityId preTransformAbility;
     // Battle Bond fired (once per battle): +1 Atk / SpA / Spe on a KO.
     bool bondTriggered = false;
     // The berry this mon consumed (Harvest re-issues it: certain in sun,
     // 50% otherwise). Empty when no berry was eaten.
-    std::string consumedBerry;
+    data::ItemId consumedBerry;
     // Damage (% of THIS mon's max HP) the last move that hit it this turn
     // dealt, and whether that move was physical — Counter / Mirror Coat /
     // Metal Burst read it; cleared at end of turn.
@@ -250,7 +251,7 @@ inline void seedFieldCounters(SimMon& m) {
 }
 
 struct SimSide {
-    std::vector<SimMon> mons;  // [active] is the one on the field
+    data::FixedVec<SimMon, 6> mons;  // [active] is the one on the field
     size_t active = 0;
     battle::SideConditions cond;
     int hiddenCount = 0;         // opponent mons not yet revealed (count into the eval)
@@ -308,8 +309,8 @@ struct SimState {
     const SimSide& other(bool ours) const { return ours ? them : us; }
     SimSide& side(Side w) { return w == Side::Us ? us : them; }
     const SimSide& side(Side w) const { return w == Side::Us ? us : them; }
-    std::string weather;
-    std::string terrain;  // "psychicterrain", "" for none
+    data::Weather weather = data::Weather::None;
+    data::Terrain terrain = data::Terrain::None;
     // Remaining turns (0 = unknown / not expiring within the search).
     int weatherTurns = 0;
     int terrainTurns = 0;
@@ -328,6 +329,10 @@ struct SimState {
     // copied unchanged through sampling/simulation.
     OpponentProfile themProfile;
 };
+// The search state is plain data (Step 6 / architecture review F1): copying
+// a SimState is one memcpy, no allocation. A std::string / std::vector
+// member added anywhere below Combatant trips this.
+static_assert(std::is_trivially_copyable_v<SimState>, "SimState must stay plain data");
 
 // What the agent knows at the root about THEIR mons beyond the concrete set
 // a world sampled: the role-narrowed possible-move UNION. Body Press keeps
@@ -397,7 +402,7 @@ inline double probToEval(double rootEval, double p) {
 
 struct Action {
     enum Kind { Move, Switch } kind = Move;
-    std::string moveId;   // Move
+    data::MoveId moveId;  // Move
     size_t switchTo = 0;  // Switch: index into side.mons
     bool tera = false;    // Move only: terastallize while using it
 
@@ -405,9 +410,7 @@ struct Action {
     // noop() is the empty Move every "no legal click" path uses: the sim
     // treats an empty moveId as doing nothing this turn.
     static Action noop() { return {Move, "", 0, false}; }
-    static Action move(std::string id, bool withTera = false) {
-        return {Move, std::move(id), 0, withTera};
-    }
+    static Action move(data::MoveId id, bool withTera = false) { return {Move, id, 0, withTera}; }
     static Action switchIn(size_t index) { return {Switch, "", index, false}; }
 };
 

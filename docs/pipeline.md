@@ -165,6 +165,22 @@ sheet ≥ 0.5 — its sub-0.5 sheets are usually EV artifacts.
 
 ## The internal game model (`search::SimState` / `simulateTurn`)
 
+- **Plain data (Step 6, architecture Phase 1).** `SimState` is trivially
+  copyable (a `static_assert` in search.h): species / moves / items /
+  abilities are interned 32-bit symbols (`data::SpeciesId` / `MoveId` /
+  `ItemId` / `AbilityId`, `src/data/ids.h`; `sym == "magicguard"` is one
+  integer compare, `sym.str()` a lock-free table probe), types / status /
+  weather / terrain are enums (`TypeList` holds two), the move lists are
+  inline (`MoveList`, 24 slots — the ROOT carries their possible-move
+  union, 20 for Mew, until `sampleWorld` draws a set; `MoveList4` for our
+  real sets), `SimSide::mons` is a 6-slot inline vector, the type chart is
+  a `[21][21]` array. Strings exist only at the protocol boundary
+  (`BattleState`, `Request`, the root builders, `/choose`, the logs and
+  readout). The damage memo keys integer words under a multiply-xorshift
+  mixer and reads `hpPercent` only where the calc does (exact for the five
+  HP-scaled moves, threshold buckets otherwise). Measured on this box:
+  ~3.5x the MCTS iterations per 6 s decision of fix33 (serial, same
+  seed; golden-replay `--bench 1`), every step golden-identical.
 - `simulateTurn(s, ours, theirs, dex, rng)`: `rng == nullptr` = **EV mode**
   (deterministic; chance smeared into expected values or gated at ≥ 0.5 —
   what maximin and the threat helpers use). Non-null = **sampled mode**

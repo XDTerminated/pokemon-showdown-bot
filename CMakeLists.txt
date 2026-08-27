@@ -50,6 +50,7 @@ add_library(bot_core STATIC
     src/bot/search/search.cpp
     src/bot/search/search_sim.cpp
     src/data/dex.cpp
+    src/data/ids.cpp
     src/protocol/message.cpp
     src/util/config.cpp
 )

@@ -19,8 +19,8 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
     const Combatant defender = ourCombatant(target, state, target.active);
 
     DamageContext ctx;
-    ctx.weather = state.weather();
-    ctx.terrain = state.terrain();
+    ctx.weather = data::weatherFromName(state.weather());
+    ctx.terrain = data::terrainFromName(state.terrain());
     const battle::SideConditions& ourSide = state.ourConditions();
     ctx.defenderSide = &ourSide;
     ctx.defenderSwitchedIn = targetSwitchingIn;              // Stakeout hits switch-ins for 2x
@@ -30,21 +30,23 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
     // included) — Analytic / Payback / Avalanche priced boosted.
     {
         const double atkSpe = battle::calc::effectiveSpeed(
-            baseAttacker, state.opponentConditions().tailwind, state.weather(), state.terrain());
+            baseAttacker, state.opponentConditions().tailwind,
+            data::weatherFromName(state.weather()), data::terrainFromName(state.terrain()));
         const double defSpe = battle::calc::effectiveSpeed(defender, ourSide.tailwind,
-                                                           state.weather(), state.terrain());
+                                                           data::weatherFromName(state.weather()),
+                                                           data::terrainFromName(state.terrain()));
         const bool weFaster = state.trickRoom() ? defSpe < atkSpe : defSpe > atkSpe;
         ctx.movesLast = targetSwitchingIn || !weFaster;
     }
 
     // Worst case over the offensive items they might still hold.
-    std::vector<std::string> itemCandidates{baseAttacker.item};
+    std::vector<std::string> itemCandidates{baseAttacker.item.str()};
     if (baseAttacker.item.empty()) {
         for (const char* offensive : {"lifeorb", "choiceband", "choicespecs"}) {
             if (contains(predicted.possibleItems, offensive)) itemCandidates.push_back(offensive);
         }
     }
-    std::vector<std::string> abilityCandidates{baseAttacker.ability};
+    std::vector<std::string> abilityCandidates{baseAttacker.ability.str()};
     if (baseAttacker.ability.empty()) {
         for (const auto& a : predicted.possibleAbilities) abilityCandidates.push_back(a);
     }
@@ -110,20 +112,20 @@ DamageEstimate SmartAgent::ourDamage(const Combatant& attacker, const battle::Ob
     const Combatant baseDefender = opponentCombatant(opp, state, predicted);
 
     DamageContext ctx;
-    ctx.weather = state.weather();
-    ctx.terrain = state.terrain();
+    ctx.weather = data::weatherFromName(state.weather());
+    ctx.terrain = data::terrainFromName(state.terrain());
     const battle::SideConditions& oppSide = state.opponentConditions();
     ctx.defenderSide = &oppSide;
 
     // Pessimistic over their possible defensive abilities/items, so
     // "guaranteed KO" stays guaranteed.
-    std::vector<std::string> abilityCandidates{baseDefender.ability};
+    std::vector<std::string> abilityCandidates{baseDefender.ability.str()};
     if (baseDefender.ability.empty()) {
         for (const auto& a : predicted.possibleAbilities) abilityCandidates.push_back(a);
     }
     // Focus Sash belongs here: a full-HP possible-Sash target is never a
     // provable OHKO (14 randbats sets carry one; the shortcut walked into it).
-    std::vector<std::string> itemCandidates{baseDefender.item};
+    std::vector<std::string> itemCandidates{baseDefender.item.str()};
     if (baseDefender.item.empty()) {
         for (const char* defensive : {"assaultvest", "eviolite", "airballoon", "focussash"}) {
             if (contains(predicted.possibleItems, defensive)) itemCandidates.push_back(defensive);
@@ -267,7 +269,7 @@ double SmartAgent::sweepPenalty(const battle::ObservedPokemon& opp,
 }
 
 bool SmartAgent::teraFlipsDefenseFor(const battle::ObservedPokemon& opp,
-                                     const std::vector<std::string>& ourTypes,
+                                     const data::TypeList& ourTypes,
                                      const std::string& teraType) const {
     if (teraType.empty()) return false;
     const battle::PredictedSet predicted = predictFor(opp);
@@ -275,7 +277,7 @@ bool SmartAgent::teraFlipsDefenseFor(const battle::ObservedPokemon& opp,
         const data::MoveData* md = dex_.move(mid);
         if (!md || md->category == data::MoveCategory::Status) continue;
         if (dex_.effectiveness(md->type, ourTypes) > 1.0 &&
-            dex_.effectiveness(md->type, {teraType}) <= 1.0) {
+            dex_.effectiveness(md->type, data::TypeList{data::typeFromName(teraType)}) <= 1.0) {
             return true;
         }
     }
@@ -356,7 +358,7 @@ double SmartAgent::hazardEntryCost(const battle::TeamSlot& slot,
     search::SimMon m;
     m.c = ourCombatant(slot, state, slot.active);
     if (m.c.types.empty()) return 0;
-    const std::vector<std::string> types = search::effectiveTypes(m.c);
+    const data::TypeList types = search::effectiveTypes(m.c);
     const bool magicGuard = slot.ability == "magicguard";
     double cost = 0;
     if (sc.stealthRock && !magicGuard) cost += search::stealthRockDamage(m, dex_);
@@ -364,8 +366,8 @@ double SmartAgent::hazardEntryCost(const battle::TeamSlot& slot,
     if (grounded && sc.spikes > 0 && !magicGuard) cost += search::spikesDamage(sc.spikes);
     // Toxic Spikes: poison on entry (Boots already returned 0 above; a grounded
     // Poison-type absorbs them instead; an already-statused mon is immune).
-    if (grounded && sc.toxicSpikes > 0 && !hasType(types, "Poison") && !hasType(types, "Steel") &&
-        slot.statusToken().empty()) {
+    if (grounded && sc.toxicSpikes > 0 && !hasType(types, data::Type::Poison) &&
+        !hasType(types, data::Type::Steel) && slot.statusToken().empty()) {
         cost += sc.toxicSpikes == 1 ? 20.0 : 45.0;
     }
     // Sticky Web: the -1 Spe on entry isn't HP, but losing the speed tier is

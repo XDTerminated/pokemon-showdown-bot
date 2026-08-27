@@ -30,10 +30,12 @@ using search::hasType;
 // Sticky Web to a bench arrival before asking.
 inline bool outspeedsAtRoot(const Combatant& ours, const Combatant& theirs,
                             const battle::BattleState& state) {
-    return battle::calc::effectiveSpeed(ours, state.ourConditions().tailwind, state.weather(),
-                                        state.terrain()) >
+    return battle::calc::effectiveSpeed(ours, state.ourConditions().tailwind,
+                                        data::weatherFromName(state.weather()),
+                                        data::terrainFromName(state.terrain())) >
            battle::calc::effectiveSpeed(theirs, state.opponentConditions().tailwind,
-                                        state.weather(), state.terrain());
+                                        data::weatherFromName(state.weather()),
+                                        data::terrainFromName(state.terrain()));
 }
 
 inline int countRemaining(const std::vector<battle::TeamSlot>& team) {
@@ -78,7 +80,8 @@ inline void applyStickyWebOnEntry(Combatant& c, const battle::SideConditions& ou
 inline void applyProteanType(Combatant& attacker, const battle::ObservedPokemon& mon,
                              const data::MoveData& move) {
     if (attacker.ability != "protean" && attacker.ability != "libero") return;
-    if (!mon.typesOverride.empty() || !attacker.teraType.empty() || move.type.empty()) {
+    if (!mon.typesOverride.empty() || attacker.teraType != data::Type::None ||
+        move.type == data::Type::None) {
         return;
     }
     attacker.types = {move.type};

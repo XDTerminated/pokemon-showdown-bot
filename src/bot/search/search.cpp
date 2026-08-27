@@ -26,20 +26,20 @@ double boostValue(int stage, double weight) {
 }
 
 double statusValue(const SimMon& m) {
-    const std::string& st = m.c.status;
-    if (st.empty()) return 0;
-    const std::string& a = m.c.ability;
-    if (st == "frz") return -40;
-    if (st == "tox" || st == "psn") {
+    const data::Status st = m.c.status;
+    if (st == data::Status::None) return 0;
+    const data::AbilityId a = m.c.ability;
+    if (st == data::Status::Frz) return -40;
+    if (st == data::Status::Tox || st == data::Status::Psn) {
         if (a == "poisonheal") return 15;  // status abusers WANT their status
         if (a == "guts" || a == "marvelscale" || a == "quickfeet" || a == "toxicboost" ||
             a == "magicguard") {
             return 10;
         }
-        return st == "tox" ? -30 : -10;
+        return st == data::Status::Tox ? -30 : -10;
     }
-    if (st == "slp" || st == "par") return -25;
-    if (st == "brn") {
+    if (st == data::Status::Slp || st == data::Status::Par) return -25;
+    if (st == data::Status::Brn) {
         if (a == "guts" || a == "marvelscale" || a == "quickfeet") return 50;
         return m.c.stats.atk >= m.c.stats.spa ? -25 : -12;
     }
@@ -66,14 +66,14 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
         // charge nothing to Poison / Steel types and already-statused mons.
         if (m.c.heldItem() != "heavydutyboots") {
             const bool magicGuard = m.c.ability == "magicguard";
-            const std::vector<std::string> types = effectiveTypes(m.c);
+            const data::TypeList types = effectiveTypes(m.c);
             if (side.cond.stealthRock && !magicGuard) {
-                monScore -= kSR * std::min(4.0, dex.effectiveness("Rock", types) * 2);
+                monScore -= kSR * std::min(4.0, dex.effectiveness(data::Type::Rock, types) * 2);
             }
             if (isGrounded(m)) {
                 if (!magicGuard) monScore -= kSpikesLayer * side.cond.spikes;
-                if (side.cond.toxicSpikes > 0 && m.c.status.empty() && !hasType(types, "Poison") &&
-                    !hasType(types, "Steel")) {
+                if (side.cond.toxicSpikes > 0 && m.c.status == data::Status::None &&
+                    !hasType(types, data::Type::Poison) && !hasType(types, data::Type::Steel)) {
                     monScore -= kTSpikes * side.cond.toxicSpikes;
                 }
                 if (side.cond.stickyWeb) monScore -= kWeb;
@@ -130,25 +130,26 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
     std::vector<Action> actions;
     const SimMon& active = side.mons[side.active];
     if (!active.fainted()) {
-        const auto pushMove = [&](const std::string& mId) {
+        const auto pushMove = [&](data::MoveId mId) {
             actions.push_back({Action::Move, mId, 0, false});
             // Terastallizing is a search action for EVERY move: defensive tera
             // alongside a status/utility click is a real line (the old
             // basePower>0 gate hid it from the search entirely).
-            if (side.teraAvailable && !side.teraUsed && !active.pendingTeraType.empty()) {
+            if (side.teraAvailable && !side.teraUsed &&
+                active.pendingTeraType != data::Type::None) {
                 actions.push_back({Action::Move, mId, 0, true});
             }
         };
         if (active.mustRecharge) {
             actions.push_back(Action::noop());  // the turn is lost
         } else {
-            std::vector<std::string> pool = active.moves;
+            data::MoveList pool = active.moves;
             // Hard locks, strongest first (search_internal.h lockedClick —
             // the sim resolves any other click as this move): a two-turn
             // move mid-charge and an Outrage-class rampage allow nothing
             // else at all (not even a switch — see below); Encore and a
             // held Choice item narrow the pool.
-            if (const std::string locked = lockedClick(active); !locked.empty()) {
+            if (const data::MoveId locked = lockedClick(active); !locked.empty()) {
                 pool = {locked};
             }
             const size_t before = actions.size();
@@ -180,7 +181,7 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
     const bool cannotSwitch =
         !active.fainted() &&
         (active.lockedMoveTurns > 0 || !active.chargingMove.empty() ||
-         (active.partialTrapTurns > 0 && !hasType(effectiveTypes(active.c), "Ghost") &&
+         (active.partialTrapTurns > 0 && !hasType(effectiveTypes(active.c), data::Type::Ghost) &&
           active.c.heldItem() != "shedshell") ||
          isTrappedBy(active, trapper));
     if (allowSwitch && !cannotSwitch) {
@@ -241,7 +242,7 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth, const Roo
 // target, hazards already up, healing at full...). These pollute the search:
 // under maximin their worst case often equals a real move's, so they must be
 // filtered out, not out-scored.
-bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const data::Dex& dex,
+bool uselessMove(const SimState& s, bool ours, data::MoveId moveId, const data::Dex& dex,
                  const RootContext& root) {
     const data::MoveData* m = dex.move(moveId);
     if (!m) return false;
@@ -277,14 +278,15 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     if ((moveId == "fakeout" || moveId == "firstimpression") && user.turnsOnField > 0) {
         return true;
     }
-    if (moveId == "yawn" && (!target.c.status.empty() || target.yawnTurns > 0)) return true;
+    if (moveId == "yawn" && (target.c.status != data::Status::None || target.yawnTurns > 0))
+        return true;
     if (moveId == "taunt" && target.tauntTurns > 0) return true;
 
     // Powder moves: Grass-types, Overcoat, and Safety Goggles are immune
     // (audit: Spored a Grass-type twice in one loss).
     if (m->isPowder) {
-        const std::vector<std::string> tTypes = effectiveTypes(target.c);
-        if (hasType(tTypes, "Grass") || target.c.ability == "overcoat" ||
+        const data::TypeList tTypes = effectiveTypes(target.c);
+        if (hasType(tTypes, data::Type::Grass) || target.c.ability == "overcoat" ||
             target.c.heldItem() == "safetygoggles") {
             return true;
         }
@@ -334,13 +336,15 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     }
     // Near-death boosting is still a losing race (Shiftry SD'd into a ~92% hit).
     if (m->selfBoostSum > 0 && incoming >= 0.85 * user.c.hpPercent) return true;
-    if (!m->inflictsStatus.empty()) {
+    if (m->inflictsStatus != data::Status::None) {
         if (target.substitute) return true;  // status moves fail against a Sub
         // A known Lum Berry cures anything the same turn; Chesto wakes sleep.
         if (target.c.heldItem() == "lumberry") return true;
-        if (target.c.heldItem() == "chestoberry" && m->inflictsStatus == "slp") return true;
-        return !target.c.status.empty() || statusImmune(target, *m, m->inflictsStatus, dex,
-                                                        user.c.ability, s.terrain, s.weather);
+        if (target.c.heldItem() == "chestoberry" && m->inflictsStatus == data::Status::Slp)
+            return true;
+        return target.c.status != data::Status::None ||
+               statusImmune(target, *m, m->inflictsStatus, dex, user.c.ability, s.terrain,
+                            s.weather);
     }
     if (m->selfBoostSum > 0) {
         // Boost shelf-life vs a phazer: stacking a SECOND-plus stage into a
@@ -388,7 +392,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     if (moveId == "substitute") return user.substitute || user.c.hpPercent <= 25;
     if (moveId == "leechseed") {
         // Current typing decides the Grass immunity (tera included).
-        return target.leechSeed || target.substitute || hasType(effectiveTypes(target.c), "Grass");
+        return target.leechSeed || target.substitute ||
+               hasType(effectiveTypes(target.c), data::Type::Grass);
     }
     if (moveId == "reflect") return atkSide.cond.reflect;
     if (moveId == "lightscreen") return atkSide.cond.lightScreen;
@@ -400,7 +405,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
         const auto& c = atkSide.cond;
         const auto& d = defSide.cond;
         return !(c.stealthRock || c.spikes > 0 || c.toxicSpikes > 0 || c.stickyWeb || d.reflect ||
-                 d.lightScreen || d.auroraVeil || !s.terrain.empty());
+                 d.lightScreen || d.auroraVeil || s.terrain != data::Terrain::None);
     }
     return false;
 }
@@ -419,11 +424,11 @@ void dropUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours
 // defender. Extracted from evaluate() so the sweep census is computable
 // outside it (root-band tightening, tests).
 double bestMoveDamagePct(const SimState& s, const SimMon& attacker, const SimMon& defender,
-                         const std::vector<std::string>& moves,
-                         const battle::SideConditions* defSide, const data::Dex& dex) {
+                         const data::MoveList& moves, const battle::SideConditions* defSide,
+                         const data::Dex& dex) {
     double best = 0;
-    const std::string effWeather =
-        battle::calc::weatherNegated(attacker.c, defender.c) ? std::string() : s.weather;
+    const data::Weather effWeather =
+        battle::calc::weatherNegated(attacker.c, defender.c) ? data::Weather::None : s.weather;
     for (const auto& mid : moves) {
         const data::MoveData* md = dex.move(mid);
         if (!md || md->category == data::MoveCategory::Status) continue;
@@ -462,8 +467,8 @@ double sweepCensusOf(const SimState& s, const SimMon& threat, const ThreatFlags&
     if (threat.c.boosts.spe > 0) {
         offStages += std::max(1, threat.c.boosts.spe / 2);
     }
-    const std::vector<std::string>* moves = &threat.moves;
-    std::vector<std::string> withBodyPress;
+    const data::MoveList* moves = &threat.moves;
+    data::MoveList withBodyPress;
     if (bodyPress && !contains(threat.moves, "bodypress")) {
         withBodyPress = threat.moves;
         withBodyPress.push_back("bodypress");  // union threat, not in the sampled set
@@ -622,7 +627,7 @@ double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx)
 
     // Best expected damage (accuracy-weighted %) attacker's moves can do.
     const auto bestMoveDamage = [&s, &dex](const SimMon& attacker, const SimMon& defender,
-                                           const std::vector<std::string>& moves,
+                                           const data::MoveList& moves,
                                            const battle::SideConditions* defSide) {
         return bestMoveDamagePct(s, attacker, defender, moves, defSide, dex);
     };
@@ -811,7 +816,8 @@ double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx)
                 break;
             }
             const data::MoveData* md = dex.move(mid);
-            if (md && !md->inflictsStatus.empty() && enemy.c.status.empty() &&
+            if (md && md->inflictsStatus != data::Status::None &&
+                enemy.c.status == data::Status::None &&
                 !statusImmune(enemy, *md, md->inflictsStatus, dex, own.c.ability, s.terrain,
                               s.weather) &&
                 dex.effectiveness(md->type, effectiveTypes(enemy.c)) > 0) {

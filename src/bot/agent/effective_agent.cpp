@@ -14,16 +14,18 @@ bool isAttacking(const data::MoveData* move) {
 
 EffectiveAgent::EffectiveAgent(const data::Dex& dex) : dex_(dex), rng_(std::random_device{}()) {}
 
-std::vector<std::string> EffectiveAgent::opponentTypes(const battle::BattleState& state) const {
+data::TypeList EffectiveAgent::opponentTypes(const battle::BattleState& state) const {
     const battle::ObservedPokemon* opp = state.opponentActive();
     if (!opp) return {};
-    if (!opp->teraType.empty()) return {opp->teraType};  // tera replaces both types
+    if (!opp->teraType.empty()) {
+        return data::TypeList{data::typeFromName(opp->teraType)};  // tera replaces both types
+    }
     const data::Species* species = dex_.species(opp->species);
-    return species ? species->types : std::vector<std::string>{};
+    return species ? species->types : data::TypeList{};
 }
 
 double EffectiveAgent::bestEffectiveness(const std::vector<std::string>& moveIds,
-                                         const std::vector<std::string>& defenderTypes) const {
+                                         const data::TypeList& defenderTypes) const {
     double best = 0.0;
     for (const auto& id : moveIds) {
         const data::MoveData* move = dex_.move(id);
@@ -36,7 +38,7 @@ double EffectiveAgent::bestEffectiveness(const std::vector<std::string>& moveIds
 std::string EffectiveAgent::choose(const battle::Request& req, const battle::BattleState& state) {
     if (req.wait) return "";
 
-    const std::vector<std::string> oppTypes = opponentTypes(state);
+    const data::TypeList oppTypes = opponentTypes(state);
 
     if (req.forceSwitch) {
         // Best matchup on the bench; unknown opponent -> everyone scores 0 -> first pick.
@@ -61,7 +63,7 @@ std::string EffectiveAgent::choose(const battle::Request& req, const battle::Bat
     if (req.moves.empty()) return "default";  // team preview or oddity
 
     // Our active mon's types, for STAB tie-breaks.
-    std::vector<std::string> ourTypes;
+    data::TypeList ourTypes;
     for (const auto& slot : req.team) {
         if (slot.active) {
             if (const data::Species* s = dex_.species(slot.speciesName())) ourTypes = s->types;
@@ -81,7 +83,7 @@ std::string EffectiveAgent::choose(const battle::Request& req, const battle::Bat
 
         double eff = dex_.effectiveness(move->type, oppTypes);
         double power = move->basePower;
-        for (const auto& t : ourTypes) {
+        for (const data::Type t : ourTypes) {
             if (t == move->type) power *= 1.5;  // STAB
         }
         if (eff > bestEff || (eff == bestEff && power > bestPower)) {

@@ -176,7 +176,7 @@ std::string moveType(const std::string& id, const data::MoveData* md, const Spec
         if (sp.name.find("Hearthflame") != std::string::npos) return "Fire";
         if (sp.name.find("Cornerstone") != std::string::npos) return "Rock";
     }
-    const std::string type = md ? md->type : std::string();
+    const std::string type = md ? std::string(data::typeName(md->type)) : std::string();
     if (type == "Normal") {
         if (contains(abilities, "Aerilate")) return "Flying";
         if (contains(abilities, "Galvanize")) return "Electric";
@@ -204,7 +204,9 @@ Counter queryMoves(const Ids& moves, const SpeciesInfo& sp, const std::string& t
         const data::MoveData* md = dex.move(id);
         const std::string mt = moveType(id, md, sp, abilities, teraType);
         const auto noteDamaging = [&]() {
-            if (c.damagingMoves++ == 0) c.firstDamagingRawType = md ? md->type : "";
+            if (c.damagingMoves++ == 0) {
+                c.firstDamagingRawType = md ? std::string(data::typeName(md->type)) : "";
+            }
         };
         if (fixedDamage(md)) {
             c.n["damage"]++;
@@ -726,7 +728,7 @@ gen::SpeciesInfo speciesInfo(const std::string& species, const data::Dex& dex) {
     if (const data::Species* s = dex.species(species)) {
         sp.name = s->name;
         sp.id = util::toId(s->name);
-        sp.types = s->types;
+        sp.types = s->types.names();
         sp.baseAtk = s->baseStats.atk;
     }
     return sp;
@@ -862,7 +864,7 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
                    !containsId(predicted.possibleAbilities, "magicguard")) {
             bool grounded = true;
             if (const data::Species* sp = dex.species(mon.species)) {
-                for (const auto& t : sp->types) grounded = grounded && t != "Flying";
+                for (const data::Type t : sp->types) grounded = grounded && t != data::Type::Flying;
             }
             if (containsId(predicted.possibleAbilities, "levitate")) grounded = false;
             if (contains(predicted.possibleItems, "airballoon")) grounded = false;
@@ -1070,17 +1072,17 @@ std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>
     std::unordered_map<std::string, int> doubleWeak;  // members 4x weak to atk type
     int freezeDryWeak = 0, level100 = 0;
     TeamDetails team;
-    const auto weakToFreezeDry = [&](const std::vector<std::string>& types) {
-        const double ice = dex.effectiveness("Ice", types);
-        return ice > 1.0 || (ice > 0.3 && contains(types, "Water"));
+    const auto weakToFreezeDry = [&](const data::TypeList& types) {
+        const double ice = dex.effectiveness(data::Type::Ice, types);
+        return ice > 1.0 || (ice > 0.3 && types.has(data::Type::Water));
     };
-    const auto fireNeutral = [&](const std::vector<std::string>& types) {
-        const double f = dex.effectiveness("Fire", types);
+    const auto fireNeutral = [&](const data::TypeList& types) {
+        const double f = dex.effectiveness(data::Type::Fire, types);
         return f > 0.9 && f < 1.1;
     };
     const auto addMember = [&](const data::Species& sp, const std::string& abilityId,
                                const std::vector<std::string>& abilityUnion, int level) {
-        for (const auto& t : sp.types) ++typeCount[t];
+        for (const data::Type t : sp.types) ++typeCount[std::string(data::typeName(t))];
         for (const char* atk : kAllTypes) {
             const double e = dex.effectiveness(atk, sp.types);
             if (e > 1.0) ++weakCount[atk];
@@ -1176,8 +1178,8 @@ std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>
                 continue;
             }
             bool ok = true;
-            for (const auto& t : sp->types) {  // <= 2 mons per type
-                if (typeCount[t] >= 2) ok = false;
+            for (const data::Type t : sp->types) {  // <= 2 mons per type
+                if (typeCount[std::string(data::typeName(t))] >= 2) ok = false;
             }
             for (const char* atk : kAllTypes) {  // <= 3 weak, <= 1 double weak
                 const double e = dex.effectiveness(atk, sp->types);

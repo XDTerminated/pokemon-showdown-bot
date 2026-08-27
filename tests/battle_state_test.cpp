@@ -763,7 +763,7 @@ int main() {
         st = feed("|-damage|p2a: Foe|60/100 brn\n");
         CHECK(st.opponentTeam()[0].status == "brn");
         st = feed("|-status|p2a: Foe|brn\n|-heal|p2a: Foe|70/100\n");
-        CHECK(st.opponentTeam()[0].status.empty());  // condition says healthy
+        CHECK(st.opponentTeam()[0].status == "");  // condition says healthy
 
         // Eject Button: the switch it forces is `called`, not a pivot read.
         st = feed(

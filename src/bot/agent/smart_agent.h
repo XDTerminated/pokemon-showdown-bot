@@ -125,8 +125,8 @@ public:
             if (slot.terastallized) return slot.teraType != "Ghost";  // tera typing rules
             const data::Species* s = dex.species(slot.speciesName());
             if (!s) return true;
-            for (const auto& t : s->types) {
-                if (t == "Ghost") return false;
+            for (const data::Type t : s->types) {
+                if (t == data::Type::Ghost) return false;
             }
             return true;
         }
@@ -173,8 +173,7 @@ public:
     // tests): some union move is super-effective into `ourTypes` and
     // neutral-or-resisted into `teraType`. The old revealed-moves-only version
     // was satisfiable on 9% of turns vs 39% for the union.
-    bool teraFlipsDefenseFor(const battle::ObservedPokemon& opp,
-                             const std::vector<std::string>& ourTypes,
+    bool teraFlipsDefenseFor(const battle::ObservedPokemon& opp, const data::TypeList& ourTypes,
                              const std::string& teraType) const;
 
     // Tera sweep-denial (public for tests): the opponent's ACTIVE carries >=2
