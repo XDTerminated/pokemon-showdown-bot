@@ -115,3 +115,7 @@ target_link_libraries(policy-featurize PRIVATE bot_core)
 
 add_executable(sim-fidelity tools/sim_fidelity.cpp)
 target_link_libraries(sim-fidelity PRIVATE bot_core)
+
+# Deterministic decision dump for behaviour-preserving refactors (Step 2).
+add_executable(golden-replay tools/golden_replay.cpp)
+target_link_libraries(golden-replay PRIVATE bot_core)

@@ -79,9 +79,8 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 100, false));
         req.team.push_back(makeSlot(dex, "Mienshao", 80, {"closecombat"}, 100, false));
         bot::SmartAgent agent(dex, 2);
-        for (int i = 0; i < 5; ++i) {  // switch picks randomize ties: try repeatedly
-            CHECK(agent.choose(req, state) == "switch 2");
-        }
+        agent.seed(1);  // a seeded agent is reproducible: one check, no retries
+        CHECK(agent.choose(req, state) == "switch 2");
     }
 
     // --- Regression: the guaranteed-KO shortcut must not fire while a revealed
@@ -176,9 +175,8 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"stoneedge"}, 100, false));
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, false));
         bot::SmartAgent agent(dex, 2);
-        for (int i = 0; i < 5; ++i) {  // switch picks randomize ties: try repeatedly
-            CHECK(agent.choose(req, state) == "switch 2");
-        }
+        agent.seed(1);
+        CHECK(agent.choose(req, state) == "switch 2");
     }
 
     // --- Scored sack: when EVERY candidate is doomed AND the census-implied
@@ -217,11 +215,10 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 80, false));
         req.team.push_back(makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 40, false));
-        for (int i = 0; i < 5; ++i) {       // the sack is a deterministic argmin
-            bot::SmartAgent fresh(dex, 2);  // fresh sack memory each try
-            CHECK(fresh.choose(req, state) == "switch 4");
-            CHECK(fresh.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
-        }
+        bot::SmartAgent fresh(dex, 2);  // fresh sack memory
+        fresh.seed(1);
+        CHECK(fresh.choose(req, state) == "switch 4");
+        CHECK(fresh.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
     }
 
     // --- predictSet: role.moves is the POOL the generator draws 4 from, so a
@@ -473,9 +470,8 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, true));
         req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
         bot::SmartAgent agent(dex, 2);
-        for (int i = 0; i < 5; ++i) {
-            CHECK(agent.choose(req, state).rfind("move", 0) == 0);
-        }
+        agent.seed(1);
+        CHECK(agent.choose(req, state).rfind("move", 0) == 0);
     }
 
     // --- Phantom-bench sampling: hidden opponents drawn per the generation

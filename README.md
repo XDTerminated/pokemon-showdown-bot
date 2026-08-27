@@ -99,6 +99,8 @@ All keys (defaults from `src/util/config.h`):
 | `search_depth` | `2` | Simulated turns the `smart` (maximin) agent looks ahead. |
 | `search_time_ms` | `6000` | MCTS wall-clock budget per decision. |
 | `sample_worlds` | `8` | Opponent-set samples per decision (MCTS). |
+| `search_iterations` | `0` | `> 0`: every MCTS world runs exactly this many iterations and the endgame solvers get no wall clock — decisions become a pure function of position + seed (golden replays). `0` = `search_time_ms`. |
+| `seed` | `0` | `0` = random. Otherwise every per-room agent derives its RNG from it (world sampling, per-world search seeds, root picks): reproducible runs. |
 | `data_dir` | `data` | Where the game-data JSONs live (see `scripts/update-data.ps1`). |
 | `challenge_user` | `""` | If set, (re-)challenge this user instead of laddering. |
 | `accept_from` | `[]` | If non-empty, only accept challenges from these users. |

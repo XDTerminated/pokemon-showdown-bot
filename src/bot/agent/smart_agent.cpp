@@ -18,14 +18,25 @@
 
 namespace bot {
 
+SmartAgent::SmartAgent(const data::Dex& dex, const SmartAgentOptions& opts)
+    : dex_(dex),
+      rng_(opts.seed != 0 ? opts.seed : std::random_device{}()),
+      searchDepth_(opts.searchDepth),
+      useMcts_(opts.useMcts),
+      searchTimeMs_(opts.searchTimeMs),
+      sampleWorlds_(std::max(1, opts.sampleWorlds)),
+      searchIterations_(std::max(0, opts.searchIterations)) {}
+
 SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts, int searchTimeMs,
                        int sampleWorlds)
-    : dex_(dex),
-      rng_(std::random_device{}()),
-      searchDepth_(searchDepth),
-      useMcts_(useMcts),
-      searchTimeMs_(searchTimeMs),
-      sampleWorlds_(std::max(1, sampleWorlds)) {}
+    : SmartAgent(dex, [&] {
+          SmartAgentOptions o;
+          o.searchDepth = searchDepth;
+          o.useMcts = useMcts;
+          o.searchTimeMs = searchTimeMs;
+          o.sampleWorlds = sampleWorlds;
+          return o;
+      }()) {}
 
 Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::BattleState& state,
                                    bool active) const {
@@ -1351,7 +1362,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             double rootEvalSum = 0;
             int solvedWorlds = 0;
             const int worlds = std::min(sampleWorlds_, 4);
-            const int egBudgetMs = std::max(150, searchTimeMs_ / 3 / worlds);
+            const int egBudgetMs =
+                searchIterations_ > 0 ? 0 : std::max(150, searchTimeMs_ / 3 / worlds);
             for (int w = 0; w < worlds; ++w) {
                 const search::SimState world = sampleWorld(sim, state, w);
                 const search::EndgameResult res =
@@ -1402,7 +1414,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // its full budget on top — so it may only spend a fraction of the
             // decision, split across the worlds. The floor keeps the small
             // positions the solver exists for solvable at test-scale budgets.
-            const int egBudgetMs = std::max(100, searchTimeMs_ / 4 / worlds);
+            const int egBudgetMs =
+                searchIterations_ > 0 ? 0 : std::max(100, searchTimeMs_ / 4 / worlds);
             for (int w = 0; w < worlds; ++w) {
                 const search::SimState world = sampleWorld(sim, state, w);
                 const search::EndgameResult res =
@@ -1456,7 +1469,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // usual anti-churn/tera discipline and labels it "endgame solve".
     } else if (!useMcts_) {
         rootEval = search::evaluate(sim, dex_);
-        best = search::bestAction(sim, dex_, searchDepth_);
+        best = search::bestAction(sim, dex_, searchDepth_, &rng_);
     } else {
         // K sampled opponent worlds -> aggregate root POLICIES (never values).
         struct Agg {
@@ -1467,15 +1480,27 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         std::map<std::string, Agg> agg;
         const int budget = std::max(200, searchTimeMs_ / sampleWorlds_);
         double rootEvalSum = 0;
+        // Sample every world, then draw every world's search seed, THEN
+        // search: the agent's generator is consumed in a fixed order that
+        // does not depend on how (or on which thread) the searches run.
+        std::vector<search::SimState> worlds;
+        worlds.reserve(sampleWorlds_);
+        for (int w = 0; w < sampleWorlds_; ++w) worlds.push_back(sampleWorld(sim, state, w));
+        std::vector<unsigned> worldSeeds(sampleWorlds_);
+        for (unsigned& sd : worldSeeds) sd = static_cast<unsigned>(rng_());
         for (int w = 0; w < sampleWorlds_; ++w) {
-            const search::SimState world = sampleWorld(sim, state, w);
+            const search::SimState& world = worlds[w];
             // MUST match the evaluator runSearch centers its sigmoid on: the
             // avg below is sigmoid-of-(leaf - THAT root), so mapping it back
             // through a rootEval from a DIFFERENT evaluator mis-centers every
             // downstream eval-unit consumer (pwin, tera gates, anti-churn) by
             // the two evaluators' disagreement — the fix10 scale-mixing.
             rootEvalSum += search::evaluate(world, dex_);
-            for (const auto& e : mcts::runSearch(world, dex_, budget)) {
+            mcts::SearchOptions opts;
+            opts.timeBudgetMs = searchIterations_ > 0 ? 0 : budget;
+            opts.maxIterations = searchIterations_;
+            opts.seed = worldSeeds[w];
+            for (const auto& e : mcts::runSearch(world, dex_, opts)) {
                 const std::string key = e.action.kind == search::Action::Switch
                                             ? "s" + std::to_string(e.action.switchTo)
                                             : "m" + e.action.moveId + (e.action.tera ? "T" : "");
@@ -1504,7 +1529,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // always yields an action, rather than crashing mid-battle.
         if (band.empty()) {
             rootEval = search::evaluate(sim, dex_);
-            best = search::bestAction(sim, dex_, searchDepth_);
+            best = search::bestAction(sim, dex_, searchDepth_, &rng_);
         } else {
             // Fragile position (sweep census on their active > 80): an
             // off-best sample is a donated turn to a sweeper — collapse the

@@ -34,9 +34,16 @@ BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg, con
       ladder_(cfg.ladder),
       setTimer_(cfg.set_timer),
       agentName_(cfg.agent),
-      searchDepth_(cfg.search_depth),
-      searchTimeMs_(cfg.search_time_ms),
-      sampleWorlds_(cfg.sample_worlds),
+      agentOptions_([&] {
+          bot::SmartAgentOptions o;
+          o.searchDepth = cfg.search_depth;
+          o.useMcts = cfg.agent == "mcts";
+          o.searchTimeMs = cfg.search_time_ms;
+          o.sampleWorlds = cfg.sample_worlds;
+          o.searchIterations = cfg.search_iterations;
+          o.seed = cfg.seed;
+          return o;
+      }()),
       effectiveAgent_(dex) {
     // Choice worker pool: one worker per concurrent battle so no room ever
     // waits behind another room's search (a queued decision would otherwise
@@ -91,11 +98,13 @@ void BattleManager::searchRetryLoop() {
 std::shared_ptr<bot::SmartAgent> BattleManager::agentFor(const std::string& room) {
     auto it = smartAgents_.find(room);
     if (it == smartAgents_.end()) {
-        it = smartAgents_
-                 .emplace(room, std::make_shared<bot::SmartAgent>(dex_, searchDepth_,
-                                                                  agentName_ == "mcts",
-                                                                  searchTimeMs_, sampleWorlds_))
-                 .first;
+        bot::SmartAgentOptions opts = agentOptions_;
+        // A configured seed gives every room its own derived seed (the k-th
+        // agent of the process gets seed + k): reproducible per process, no
+        // two rooms sharing a stream.
+        if (opts.seed != 0) opts.seed += agentsCreated_;
+        ++agentsCreated_;
+        it = smartAgents_.emplace(room, std::make_shared<bot::SmartAgent>(dex_, opts)).first;
     }
     return it->second;
 }

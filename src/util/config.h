@@ -14,6 +14,9 @@ struct Config {
     int search_depth = 2;                  // simulated turns the maximin agent looks ahead
     int search_time_ms = 6000;             // MCTS wall-clock budget per decision
     int sample_worlds = 8;                 // opponent-set samples per decision (MCTS)
+    int search_iterations = 0;             // > 0: fixed MCTS iterations per world, no clocks
+                                           // (golden replays); 0 = search_time_ms
+    unsigned seed = 0;                     // 0 = random; else every agent RNG derives from it
     std::string data_dir = "data";         // pokedex/moves/randbats/typechart JSONs
     std::string challenge_user;            // if set, challenge this user instead of laddering
     std::vector<std::string> accept_from;  // if non-empty, only accept challenges from these users

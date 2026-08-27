@@ -352,7 +352,10 @@ struct SearchResult {
     double bestMoveValue = 0;
     bool hasBestMove = false;
 };
-SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth);
+// `rng` draws the root's anti-exploitation band pick; nullptr = a thread-local
+// generator seeded from random_device (unseeded live play).
+SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth,
+                        std::mt19937* rng = nullptr);
 
 // Shared with the MCTS engine (bot/mcts.cpp).
 std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <vector>
 
 #include "bot/search/search.h"
@@ -25,13 +26,33 @@ struct PolicyEntry {
 std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q,
                                    int iterations = 2000);
 
+// How long one runSearch runs and which dice it rolls.
+struct SearchOptions {
+    int timeBudgetMs = 0;   // wall clock; 0 = no clock (iterations only)
+    int maxIterations = 0;  // 0 = the runaway backstop only (2,000,000)
+    // Seed for THIS search's generator. Unset = the thread-local generator
+    // seeded from random_device (a live decision without a config seed).
+    // Set = a fresh mt19937(seed): the search is then a pure function of
+    // (root, seed, iteration count) — what golden replays and the serial-
+    // vs-parallel identity test rely on.
+    std::optional<unsigned> seed;
+};
+
 // Decoupled-UCT MCTS over the turn simulator (research: foul-play/poke-engine).
 // Our side maximizes UCB1, their side PUCT with the imitation prior;
 // simultaneous actions resolve through simulateTurn (open-loop: every visit
 // re-samples the turn's chance); leaf values are sigmoid-normalized eval
-// deltas vs the root. Runs until timeBudgetMs elapses. Returns the root policy
-// (visits per action plus the regret-matching mix).
+// deltas vs the root. Runs until the clock or the iteration cap is hit.
+// Returns the root policy (visits per action plus the regret-matching mix);
+// `iterationsOut` receives the iteration count when non-null.
 std::vector<PolicyEntry> runSearch(const search::SimState& root, const data::Dex& dex,
-                                   int timeBudgetMs);
+                                   const SearchOptions& opts, int* iterationsOut = nullptr);
+// Clock-only convenience (tests).
+inline std::vector<PolicyEntry> runSearch(const search::SimState& root, const data::Dex& dex,
+                                          int timeBudgetMs) {
+    SearchOptions o;
+    o.timeBudgetMs = timeBudgetMs;
+    return runSearch(root, dex, o);
+}
 
 }  // namespace bot::mcts

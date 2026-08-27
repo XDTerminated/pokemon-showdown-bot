@@ -27,16 +27,34 @@ namespace bot {
 // Forced switches (pickSwitch) score candidates by the KO race: incoming
 // threat over their still-possible sets, items and abilities, entry hazards,
 // chip, speed, revenge capability and denial utility.
+// Everything that configures a SmartAgent (config.json keys in brackets).
+struct SmartAgentOptions {
+    int searchDepth = 2;      // [search_depth] maximin plies ("smart" agent)
+    bool useMcts = false;     // [agent == "mcts"] MCTS over sampled worlds
+    int searchTimeMs = 2500;  // [search_time_ms] wall clock per decision
+    int sampleWorlds = 4;     // [sample_worlds]
+    // [search_iterations] > 0: every MCTS world runs exactly this many
+    // iterations and the endgame solvers get no wall clock (node budget
+    // only) — the decision becomes a pure function of the position and the
+    // seed. Golden replays and the serial-vs-parallel identity test.
+    int searchIterations = 0;
+    // [seed] 0 = seed from random_device; otherwise the agent's generator
+    // starts here. World sampling, the per-world search seeds and the root
+    // band picks all draw from it, so a seeded agent is reproducible.
+    unsigned seed = 0;
+};
+
 class SmartAgent {
 public:
-    // useMcts: decide via MCTS over sampled opponent worlds (the production
-    // engine); otherwise depth-limited maximin (tests, "smart" agent).
+    SmartAgent(const data::Dex& dex, const SmartAgentOptions& opts);
+    // Test convenience: useMcts = MCTS over sampled opponent worlds (the
+    // production engine); otherwise depth-limited maximin.
     SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts = false, int searchTimeMs = 2500,
                int sampleWorlds = 4);
 
-    // Reseed the agent's own RNG (world sampling, root ties): tests use it to
-    // make a decision reproducible. The search TUs keep thread-local
-    // generators of their own.
+    // Reseed the agent's RNG: world sampling, the per-world MCTS seeds, the
+    // maximin root band and the MCTS mix pick all draw from it, so the next
+    // decision is reproducible (with searchIterations > 0, exactly so).
     void seed(unsigned value) { rng_.seed(value); }
 
     // Same contract as the other agents: "/choose" payload, "" for wait.
@@ -266,6 +284,7 @@ private:
     bool useMcts_;
     int searchTimeMs_;
     int sampleWorlds_;
+    int searchIterations_;  // > 0: fixed iterations per world, no clocks
     int turnsSinceSwitch_ = 99;
     std::string lastDecision_;
     double lastSearchValue_ = 0;

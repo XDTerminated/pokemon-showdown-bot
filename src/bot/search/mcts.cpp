@@ -224,8 +224,13 @@ std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q, in
     return avg;
 }
 
-std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex, int timeBudgetMs) {
-    static thread_local std::mt19937 rng{std::random_device{}()};
+std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
+                                   const SearchOptions& opts, int* iterationsOut) {
+    static thread_local std::mt19937 threadRng{std::random_device{}()};
+    std::mt19937 seededRng;
+    if (opts.seed) seededRng.seed(*opts.seed);
+    std::mt19937& rng = opts.seed ? seededRng : threadRng;
+    const int timeBudgetMs = opts.timeBudgetMs;
     // Fresh damage memo per search (the memo is also size-capped; this just
     // keeps the CALC_PROFILE hit rate a clean per-search number).
     battle::calc::clearDamageMemo();
@@ -239,7 +244,9 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex, i
     int iterations = 0;
     while (true) {
         iterate(rootNode, root, dex, rootEval, /*depthLeft=*/12, rng);
-        if (++iterations % 256 == 0) {
+        ++iterations;
+        if (opts.maxIterations > 0 && iterations >= opts.maxIterations) break;
+        if (timeBudgetMs > 0 && iterations % 256 == 0) {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::steady_clock::now() - start)
                                 .count();
@@ -250,6 +257,7 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex, i
         // limit).
         if (iterations >= 2000000) break;
     }
+    if (iterationsOut) *iterationsOut = iterations;
     // Throughput instrumentation (benchmarks only; off in normal runs).
     if (std::getenv("MCTS_ITER_LOG")) {
         std::fprintf(stderr, "[mcts] iterations=%d budget=%dms\n", iterations, timeBudgetMs);

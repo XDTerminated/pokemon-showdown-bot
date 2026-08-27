@@ -504,7 +504,8 @@ double sweepCensusOf(const SimState& s, const SimMon& threat, const SimSide& vic
 // Maximin over the action matrix at this depth. At the root, instead of a
 // deterministic argmax, sample among near-best rows (foul-play's band) so the
 // policy can't be read and exploited by repeat opponents.
-SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool root) {
+SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool root,
+                     std::mt19937* bandRng = nullptr) {
     std::vector<Action> ours = legalActions(s.us, true, dex);
     std::vector<Action> theirs = legalActions(s.them, true, dex);
     SearchResult result;
@@ -590,7 +591,8 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
     // active exceeds 80, an off-best sample is a donated turn to a sweeper —
     // best-only there (the anti-exploitation value of variance is nil in a
     // position we might not survive).
-    static thread_local std::mt19937 rng{std::random_device{}()};
+    static thread_local std::mt19937 threadRng{std::random_device{}()};
+    std::mt19937& rng = bandRng ? *bandRng : threadRng;
     const double census = activeSweepCensus(s, dex);
     std::vector<size_t> band;
     std::vector<double> weights;
@@ -874,8 +876,8 @@ double activeSweepCensus(const SimState& s, const data::Dex& dex) {
     return sweepCensusOf(s, oppActive, s.us, dex);
 }
 
-SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth) {
-    return maximin(s, dex, std::max(1, depth), true);
+SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth, std::mt19937* rng) {
+    return maximin(s, dex, std::max(1, depth), true, rng);
 }
 
 std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex) {
