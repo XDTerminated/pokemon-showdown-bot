@@ -237,22 +237,54 @@ std::string paradoxBoostedStat(const Combatant& mon, const std::string& weather,
 }  // namespace
 
 Stats estimateRandbatsStats(const data::BaseStats& base, int level) {
-    // 85 EVs / 31 IVs / neutral nature (floor(85/4) = 21):
-    //   non-HP = floor((2B + 52) * L / 100) + 5
-    //   HP     = floor((2B + 52) * L / 100) + L + 10   (the +100 inside the
-    //            official formula contributes exactly +L)
-    auto statOf = [level](int b, bool isHp) {
-        int core = (2 * b + 52) * level / 100;
+    return estimateRandbatsStats(base, level, data::RandbatsRole{});
+}
+
+Stats estimateRandbatsStats(const data::BaseStats& base, int level,
+                            const data::RandbatsRole& role) {
+    // Neutral nature, per-stat EV / IV (the default 85 / 31 gives the old
+    // 2B + 52 core: 31 + floor(85/4) = 52):
+    //   non-HP = floor((2B + IV + floor(EV/4)) * L / 100) + 5
+    //   HP     = floor((2B + IV + floor(EV/4)) * L / 100) + L + 10
+    auto statOf = [level](int b, int ev, int iv, bool isHp) {
+        int core = (2 * b + iv + ev / 4) * level / 100;
         return isHp ? core + level + 10 : core + 5;
     };
     Stats s;
-    s.hp = statOf(base.hp, true);
-    s.atk = statOf(base.atk, false);
-    s.def = statOf(base.def, false);
-    s.spa = statOf(base.spa, false);
-    s.spd = statOf(base.spd, false);
-    s.spe = statOf(base.spe, false);
+    s.hp = statOf(base.hp, role.evs.hp, role.ivs.hp, true);
+    s.atk = statOf(base.atk, role.evs.atk, role.ivs.atk, false);
+    s.def = statOf(base.def, role.evs.def, role.ivs.def, false);
+    s.spa = statOf(base.spa, role.evs.spa, role.ivs.spa, false);
+    s.spd = statOf(base.spd, role.evs.spd, role.ivs.spd, false);
+    s.spe = statOf(base.spe, role.evs.spe, role.ivs.spe, false);
     return s;
+}
+
+Stats estimateRandbatsStats(const data::BaseStats& base, int level, const data::RandbatsSet& set) {
+    // A deviation shared by every role is a fact about the species (Blissey
+    // always runs 0 Atk); one that only some roles carry stays neutral.
+    data::RandbatsRole agreed;
+    if (!set.roles.empty()) {
+        agreed = set.roles.front();
+        for (const auto& r : set.roles) {
+            const auto keep = [](int& a, int b, int neutral) {
+                if (a != b) a = neutral;
+            };
+            keep(agreed.evs.hp, r.evs.hp, 85);
+            keep(agreed.evs.atk, r.evs.atk, 85);
+            keep(agreed.evs.def, r.evs.def, 85);
+            keep(agreed.evs.spa, r.evs.spa, 85);
+            keep(agreed.evs.spd, r.evs.spd, 85);
+            keep(agreed.evs.spe, r.evs.spe, 85);
+            keep(agreed.ivs.hp, r.ivs.hp, 31);
+            keep(agreed.ivs.atk, r.ivs.atk, 31);
+            keep(agreed.ivs.def, r.ivs.def, 31);
+            keep(agreed.ivs.spa, r.ivs.spa, 31);
+            keep(agreed.ivs.spd, r.ivs.spd, 31);
+            keep(agreed.ivs.spe, r.ivs.spe, 31);
+        }
+    }
+    return estimateRandbatsStats(base, level, agreed);
 }
 
 double boostMultiplier(int stage) {
@@ -451,8 +483,7 @@ namespace {
 bool ignoresAbility(const Combatant& attacker, const data::MoveData& move) {
     const std::string& a = attacker.ability;
     if (a == "moldbreaker" || a == "teravolt" || a == "turboblaze") return true;
-    return move.name == "Sunsteel Strike" || move.name == "Moongeist Beam" ||
-           move.name == "Photon Geyser";
+    return move.ignoreAbility;  // Sunsteel Strike / Moongeist Beam / Photon Geyser
 }
 
 bool abilityBroken(const Combatant& attacker, const data::MoveData& move,
@@ -774,9 +805,7 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     // Sword 135-160 into Corviknight at +2, +0 and -2 alike).
     if (attacker.ability == "unaware") defStages = 0;
     if (crit) defStages = std::min(0, defStages);
-    if (move.name == "Sacred Sword" || move.name == "Darkest Lariat" || move.name == "Chip Away") {
-        defStages = 0;
-    }
+    if (move.ignoreDefensive) defStages = 0;  // Sacred Sword / Darkest Lariat / Chip Away
 
     // Defense-side modifier chain (ModifyDef / ModifySpD).
     int defMod = 4096;

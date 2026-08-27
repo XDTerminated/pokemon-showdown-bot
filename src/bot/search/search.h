@@ -50,16 +50,17 @@ inline bool isChoiceItem(const std::string& item) {
 // setup-threat flag, profile rate and prior class shares. NOT md->selfBoostSum
 // > 0: since the dex folds guaranteed self-boost secondaries into that sum,
 // Rapid Spin (+1 Spe) would otherwise read as setup.
+// Aligned to the generator's SETUP constant verbatim (Step 3: meteorbeam /
+// geomancy / amnesia / filletaway were never in it; meditate is).
 inline bool isSetupMoveId(const std::string& id) {
     return id == "acidarmor" || id == "agility" || id == "autotomize" || id == "bellydrum" ||
            id == "bulkup" || id == "calmmind" || id == "clangoroussoul" || id == "coil" ||
-           id == "cosmicpower" || id == "curse" || id == "dragondance" || id == "filletaway" ||
-           id == "flamecharge" || id == "growth" || id == "honeclaws" || id == "howl" ||
-           id == "irondefense" || id == "meteorbeam" || id == "nastyplot" || id == "noretreat" ||
-           id == "poweruppunch" || id == "quiverdance" || id == "rockpolish" ||
-           id == "shellsmash" || id == "shiftgear" || id == "swordsdance" || id == "tailglow" ||
-           id == "takeheart" || id == "tidyup" || id == "trailblaze" || id == "victorydance" ||
-           id == "workup" || id == "geomancy" || id == "shelter" || id == "amnesia";
+           id == "cosmicpower" || id == "curse" || id == "dragondance" || id == "flamecharge" ||
+           id == "growth" || id == "honeclaws" || id == "howl" || id == "irondefense" ||
+           id == "meditate" || id == "nastyplot" || id == "noretreat" || id == "poweruppunch" ||
+           id == "quiverdance" || id == "rockpolish" || id == "shellsmash" || id == "shelter" ||
+           id == "shiftgear" || id == "swordsdance" || id == "tailglow" || id == "takeheart" ||
+           id == "tidyup" || id == "trailblaze" || id == "workup" || id == "victorydance";
 }
 
 // The generator's RECOVERY list: what a "Bulky" role is guaranteed to carry

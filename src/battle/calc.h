@@ -13,8 +13,16 @@ struct Stats {
     int hp = 0, atk = 0, def = 0, spa = 0, spd = 0, spe = 0;
 };
 
-// Randbats spreads are uniform: 85 EVs / 31 IVs everywhere, neutral nature.
+// Randbats spreads are 85 EVs / 31 IVs everywhere, neutral nature — except
+// the per-role deviations the data carries (0 Atk EV+IV on sets without a
+// physical attack: 31% of sets, Blissey Atk 66 -> 22 for Foul Play / the
+// confusion self-hit; 0 Spe EV+IV on Trick Room sets). The role-less overload
+// is the neutral estimate; pass the role whenever it is known. The set
+// overload applies a deviation only when EVERY role of the species agrees on
+// it (the root builder knows the species, not the role).
 Stats estimateRandbatsStats(const data::BaseStats& base, int level);
+Stats estimateRandbatsStats(const data::BaseStats& base, int level, const data::RandbatsRole& role);
+Stats estimateRandbatsStats(const data::BaseStats& base, int level, const data::RandbatsSet& set);
 
 // Stat stage multiplier: +1 -> 1.5, +2 -> 2.0, -1 -> 2/3, ...
 double boostMultiplier(int stage);

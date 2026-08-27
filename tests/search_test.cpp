@@ -2962,5 +2962,62 @@ int main(int argc, char** argv) {
         CHECK(after.weather == "SunnyDay" && after.weatherTurns == 7);  // 8, one ticked
     }
 
+    // --- Step 3 loader wiring: chance-gated self boosts, confusion and
+    // random-status secondaries reach the sim. EV mode keeps the >= 0.5
+    // gate every boolean secondary uses (Fiery Dance 50% lands, Meteor Mash
+    // 20% does not, Hurricane's 30% confusion does not, Dynamic Punch's
+    // 100% does); sampled mode rolls them (Meteor Mash lands sometimes,
+    // Dire Claw inflicts one of its three statuses sometimes). ---
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Volcarona", 80, {"fierydance"}));
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState fd = simulateTurn(s, {Action::Move, "fierydance", 0}, kNoopMove, dex);
+        CHECK(fd.us.mons[0].c.boosts.spa == 1);
+        SimState mm;
+        mm.us.mons.push_back(makeMon(dex, "Metagross", 80, {"meteormash"}));
+        mm.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState mmEv = simulateTurn(mm, {Action::Move, "meteormash", 0}, kNoopMove, dex);
+        CHECK(mmEv.us.mons[0].c.boosts.atk == 0);
+        std::mt19937 rng(7);
+        int boosted = 0;
+        for (int i = 0; i < 200; ++i) {
+            const SimState r =
+                simulateTurn(mm, {Action::Move, "meteormash", 0}, kNoopMove, dex, &rng);
+            if (r.us.mons[0].c.boosts.atk == 1) ++boosted;
+        }
+        CHECK(boosted > 10 && boosted < 80);  // ~20% of the 90%-accurate hits
+        // Confusion secondaries.
+        SimState hu;
+        hu.us.mons.push_back(makeMon(dex, "Corviknight", 80, {"hurricane"}));
+        hu.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState huEv = simulateTurn(hu, {Action::Move, "hurricane", 0}, kNoopMove, dex);
+        CHECK(!huEv.them.mons[0].confused);
+        SimState dp;
+        dp.us.mons.push_back(makeMon(dex, "Machamp", 80, {"dynamicpunch"}));
+        dp.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState dpEv = simulateTurn(dp, {Action::Move, "dynamicpunch", 0}, kNoopMove, dex);
+        CHECK(dpEv.them.mons[0].confused && dpEv.them.mons[0].confusedTurns > 0);
+        // Dire Claw: nothing in EV mode, one of psn/par/slp sometimes when sampled.
+        SimState dc;
+        dc.us.mons.push_back(makeMon(dex, "Sneasler", 80, {"direclaw"}));
+        dc.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState dcEv = simulateTurn(dc, {Action::Move, "direclaw", 0}, kNoopMove, dex);
+        CHECK(dcEv.them.mons[0].c.status.empty());
+        int statused = 0;
+        bool onlyPool = true;
+        for (int i = 0; i < 200; ++i) {
+            const SimState r =
+                simulateTurn(dc, {Action::Move, "direclaw", 0}, kNoopMove, dex, &rng);
+            const std::string& st = r.them.mons[0].c.status;
+            if (!st.empty()) {
+                ++statused;
+                onlyPool = onlyPool && (st == "psn" || st == "par" || st == "slp");
+            }
+        }
+        CHECK(statused > 60 && statused < 140 && onlyPool);
+    }
+
     return finishSuite("search");
 }

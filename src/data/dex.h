@@ -89,6 +89,29 @@ struct MoveData {
     bool cantUseTwice = false;  // flags.cantusetwice: Gigaton Hammer / Blood Moon
     bool defrost = false;       // flags.defrost: thaws a frozen USER
     bool thawsTarget = false;   // "thawsTarget": Scald class thaws the TARGET
+    // --- Step 3 loader flags (the sim reads these instead of hand id-lists
+    // wherever a MoveData is at hand; the id helpers in search.h stay for
+    // dex-free callers and agree with them by construction of the data). ---
+    bool reflectable = false;      // flags.reflectable: Magic Bounce sends it back
+    bool bypassSub = false;        // flags.bypasssub: hits through a Substitute
+    bool ignoreDefensive = false;  // Sacred Sword class: target's Def stages ignored
+    bool ignoreAbility = false;    // Sunsteel Strike class: breakable abilities off
+    bool selfSwitch = false;    // U-turn class ("selfSwitch": true / "copyvolatile" / "shedtail")
+    bool stallingMove = false;  // Protect class: the shared stall counter
+    bool forceSwitch = false;   // Roar / Whirlwind / Dragon Tail / Circle Throw
+    bool charge = false;        // two-turn move (Meteor Beam, Solar Beam ...)
+    bool locksUser = false;     // self.volatileStatus lockedmove (Outrage class)
+    bool partialTrap = false;   // volatileStatus partiallytrapped (Fire Spin class)
+    // Chance (0..1) the self boosts above actually land on a HIT: Fiery Dance
+    // 0.5, Meteor Mash 0.2, Diamond Storm 0.5 (self.chance). 0 = guaranteed
+    // (or no self boost at all). EV mode gates at >= 0.5 like every boolean
+    // secondary; sampled mode rolls it.
+    double selfBoostChance = 0;
+    double confusionChance = 0;  // secondary volatileStatus confusion (Hurricane 0.3)
+    // A secondary that inflicts ONE of several statuses at random (Dire Claw
+    // psn/par/slp at 0.5, Tri Attack brn/par/frz at 0.2): secondaryStatus
+    // stays empty, secondaryChance carries the overall chance.
+    std::vector<std::string> secondaryStatusPool;
     bool hasSecondaryEffect() const {
         return secondaryChance > 0 || flinchChance > 0 || targetDropChance > 0;
     }
@@ -110,12 +133,26 @@ struct AbilityData {
     bool breakable = false;
 };
 
+// Per-stat EV / IV spread of a role. The generator hands every set 85 EVs and
+// 31 IVs in every stat EXCEPT: 0 Atk EV+IV on sets without a physical attack
+// (Foul Play / confusion self-hit damage), 0 Spe EV+IV on Trick Room sets,
+// and the HP step-down (a few sets, +/-1-2 HP) — the data carries each role's
+// deviations under "evs" / "ivs" and the defaults fill the rest.
+struct StatSpread {
+    int hp = 85, atk = 85, def = 85, spa = 85, spd = 85, spe = 85;
+};
+struct IvSpread {
+    int hp = 31, atk = 31, def = 31, spa = 31, spd = 31, spe = 31;
+};
+
 struct RandbatsRole {
     std::string name;                // "Fast Attacker", "Bulky Setup", ...
     std::vector<std::string> moves;  // move ids
     std::vector<std::string> teraTypes;
     std::vector<std::string> abilities;  // display names
     std::vector<std::string> items;      // display names
+    StatSpread evs;
+    IvSpread ivs;
 };
 
 // Everything a species can run in gen9randombattle.

@@ -1315,5 +1315,41 @@ int main(int argc, char** argv) {
         CHECK(burnedHit.maxDamage < first.maxDamage);
     }
 
+    // --- Step 3: role-aware stat estimate. Blissey L85 base Atk 10: neutral
+    // floor((20+52)*85/100)+5 = 66, the role's 0 Atk EV+IV gives
+    // floor(20*85/100)+5 = 22 (the mechanics audit's 66-vs-22). Calyrex-Ice
+    // L72 base Spe 50: 114 neutral, 77 on the 0-Spe Trick Room role. The set
+    // overload applies a deviation only when EVERY role agrees: Blissey's
+    // single role does, Calyrex-Ice's two roles disagree on Spe. ---
+    {
+        const data::Species* bl = dex.species("Blissey");
+        const data::RandbatsSet* blSet = dex.randbats("Blissey");
+        CHECK(bl && blSet && !blSet->roles.empty());
+        if (bl && blSet && !blSet->roles.empty()) {
+            CHECK(estimateRandbatsStats(bl->baseStats, 85).atk == 66);
+            CHECK(estimateRandbatsStats(bl->baseStats, 85, blSet->roles[0]).atk == 22);
+            CHECK(estimateRandbatsStats(bl->baseStats, 85, *blSet).atk == 22);
+            // Untouched stats are bit-identical to the neutral estimate.
+            CHECK(estimateRandbatsStats(bl->baseStats, 85, *blSet).hp ==
+                  estimateRandbatsStats(bl->baseStats, 85).hp);
+            CHECK(estimateRandbatsStats(bl->baseStats, 85, *blSet).spe ==
+                  estimateRandbatsStats(bl->baseStats, 85).spe);
+        }
+        const data::Species* ci = dex.species("Calyrex-Ice");
+        const data::RandbatsSet* ciSet = dex.randbats("Calyrex-Ice");
+        CHECK(ci && ciSet && ciSet->roles.size() >= 2);
+        if (ci && ciSet && ciSet->roles.size() >= 2) {
+            CHECK(estimateRandbatsStats(ci->baseStats, 72).spe == 114);
+            const data::RandbatsRole* tr = nullptr;
+            for (const auto& r : ciSet->roles) {
+                if (r.evs.spe == 0) tr = &r;
+            }
+            CHECK(tr != nullptr);
+            if (tr) CHECK(estimateRandbatsStats(ci->baseStats, 72, *tr).spe == 77);
+            // Roles disagree -> the set overload keeps the neutral Spe.
+            CHECK(estimateRandbatsStats(ci->baseStats, 72, *ciSet).spe == 114);
+        }
+    }
+
     return finishSuite("damage-calc");
 }

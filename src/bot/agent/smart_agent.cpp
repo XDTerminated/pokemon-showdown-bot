@@ -110,7 +110,11 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     c.species = mon.species;
     if (const data::Species* s = dex_.species(mon.species)) {
         c.types = s->types;
-        c.stats = battle::calc::estimateRandbatsStats(s->baseStats, c.level);
+        // The role is not known here; a 0-Atk / 0-Spe spread every role of
+        // the species shares (Blissey) still applies (the set overload).
+        const data::RandbatsSet* set = dex_.randbats(mon.species);
+        c.stats = set ? battle::calc::estimateRandbatsStats(s->baseStats, c.level, *set)
+                      : battle::calc::estimateRandbatsStats(s->baseStats, c.level);
         c.nfe = s->nfe;
         c.weightKg = s->weightkg;
     }

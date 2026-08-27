@@ -882,6 +882,32 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         if (!move->secondaryStatus.empty() && !hadSub && procs(move->secondaryChance)) {
             inflictStatus(defender, move->secondaryStatus, *move, attacker, st, rng, dex);
         }
+        // Random-status pool (Dire Claw 50% psn/par/slp, Tri Attack 20%
+        // brn/par/frz): sampled mode rolls the proc then draws one status;
+        // EV mode gates each option at its own share (never >= 0.5).
+        if (!move->secondaryStatusPool.empty() && !hadSub) {
+            const size_t n = move->secondaryStatusPool.size();
+            if (rng) {
+                if (procs(move->secondaryChance)) {
+                    const size_t pick = std::uniform_int_distribution<size_t>(0, n - 1)(*rng);
+                    inflictStatus(defender, move->secondaryStatusPool[pick], *move, attacker, st,
+                                  rng, dex);
+                }
+            } else if (procs(move->secondaryChance / static_cast<double>(n))) {
+                inflictStatus(defender, move->secondaryStatusPool[0], *move, attacker, st, rng,
+                              dex);
+            }
+        }
+        // Confusion secondary (Hurricane 30%, Dynamic Punch 100%, Water
+        // Pulse 20%): Own Tempo / Oblivious are immune; an already-confused
+        // target stays as it is.
+        if (move->confusionChance > 0 && !defender.fainted() && !hadSub && !defender.confused &&
+            defender.c.ability != "owntempo" && defender.c.ability != "oblivious" &&
+            procs(move->confusionChance)) {
+            defender.confused = true;
+            // Server: 2-5 turns; EV / solver: the 3-turn mean.
+            defender.confusedTurns = rng ? 2 + std::uniform_int_distribution<int>(0, 3)(*rng) : 3;
+        }
         // Flinch: only a faster attacker can cancel the target's click.
         if (o.movesFirst && move->flinchChance > 0 && !defender.fainted() && !hadSub &&
             defender.c.ability != "innerfocus" && procs(move->flinchChance)) {
@@ -927,7 +953,14 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // get them.
     const bool selfEffectsLand = !attacker.fainted() && actChance >= 0.5 &&
                                  (rng ? hit : evConnect > 0) && est.maxDamage > 0 && !sheerForced;
-    if (selfEffectsLand &&
+    // A chance-gated self boost (Fiery Dance 50%, Meteor Mash 20%, Diamond
+    // Storm 50%) rolls in sampled mode and takes the >= 0.5 EV gate
+    // otherwise (Serene Grace doubles it like any secondary).
+    const bool selfBoostLands =
+        selfEffectsLand && (move->selfBoostChance <= 0 ||
+                            (rng ? chance(std::min(1.0, move->selfBoostChance * graceMul))
+                                 : std::min(1.0, move->selfBoostChance * graceMul) >= 0.5));
+    if (selfBoostLands &&
         (move->selfBoostAtk != 0 || move->selfBoostSpa != 0 || move->selfBoostDef != 0 ||
          move->selfBoostSpd != 0 || move->selfBoostSpe != 0)) {
         applySelfBoosts(attacker, move->selfBoostAtk, move->selfBoostDef, move->selfBoostSpa,
