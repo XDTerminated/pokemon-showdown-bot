@@ -34,8 +34,7 @@ const ThreatTable& threatTable(const std::string& speciesId, const data::Dex& de
 
 // Pokedex types by species id or display name, im2_build.py's species_types
 // (Normal fallback; empty ids skip the dex entirely).
-const std::vector<std::string>& speciesTypes(const std::string& species,
-                                             const data::Dex& dex);
+const std::vector<std::string>& speciesTypes(const std::string& species, const data::Dex& dex);
 
 // max over the table of value x type effectiveness into defTypes.
 double bestEffDamage(const ThreatTable& tt, const std::vector<std::string>& defTypes,
@@ -47,7 +46,7 @@ double bestEffDamage(const ThreatTable& tt, const std::vector<std::string>& defT
 // adjuster for train rows. A count of 0 for unknown keys IS the training
 // missing-value semantics (policy_net.h header comment).
 class PriorTables {
-  public:
+public:
     virtual ~PriorTables() = default;
     // species|m|moveid / species|s|targetspeciesid -> train-set count.
     virtual int spActCount(const std::string& speciesId, const std::string& actionId,
@@ -67,7 +66,7 @@ const PriorTables& bakedPriorTables();
 // or ids; last moves are move ids ("" = nothing observed yet, the derived
 // features stay at the training missing-value default of 0).
 struct DecisionView {
-    std::string actSpecies;   // acting side's active
+    std::string actSpecies;  // acting side's active
     int actHpPct = 100;
     std::string actStatus;    // "" = healthy
     int actBoostSum = 0;      // positive stages of the five battle stats
@@ -76,10 +75,10 @@ struct DecisionView {
     int oppHpPct = 100;
     int oppBoostSum = 0;
     std::string oppLastMove;
-    int actAlive = 6;         // living mons incl. unrevealed teammates
+    int actAlive = 6;  // living mons incl. unrevealed teammates
     int oppAlive = 6;
-    int turn = 0;             // battle turn number
-    double hazAct = 0.0;      // hazardScore on the acting side
+    int turn = 0;         // battle turn number
+    double hazAct = 0.0;  // hazardScore on the acting side
     double hazOpp = 0.0;
 };
 
@@ -116,8 +115,7 @@ DecisionContext makeDecisionContext(const DecisionView& v, const data::Dex& dex)
 
 // Raw (unscaled) features for one candidate, in policy_net.h order. out
 // must hold kFeatureCount doubles; it is zero-filled first.
-void candidateFeatures(const DecisionContext& ctx, const CandidateView& a,
-                       const data::Dex& dex, const PriorTables& tables,
-                       double* out);
+void candidateFeatures(const DecisionContext& ctx, const CandidateView& a, const data::Dex& dex,
+                       const PriorTables& tables, double* out);
 
 }  // namespace bot::policy

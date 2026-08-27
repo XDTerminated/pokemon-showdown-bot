@@ -21,9 +21,7 @@ namespace {
 // wrong value for one subtree, never a crash.
 struct Hasher {
     uint64_t h = 1469598103934665603ull;
-    void word(uint64_t w) {
-        h ^= w + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
-    }
+    void word(uint64_t w) { h ^= w + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); }
     void num(int64_t v) { word(static_cast<uint64_t>(v)); }
     void str(const std::string& s) {
         uint64_t w = 0;
@@ -61,8 +59,8 @@ void hashSide(Hasher& k, const SimSide& side) {
     k.num(side.lightScreenTurns);
     k.num(side.auroraVeilTurns);
     const auto& c = side.cond;
-    k.num((c.reflect << 7) | (c.lightScreen << 6) | (c.auroraVeil << 5) |
-          (c.stealthRock << 4) | (c.stickyWeb << 3) | (c.tailwind << 2));
+    k.num((c.reflect << 7) | (c.lightScreen << 6) | (c.auroraVeil << 5) | (c.stealthRock << 4) |
+          (c.stickyWeb << 3) | (c.tailwind << 2));
     k.num(c.spikes);
     k.num(c.toxicSpikes);
     for (const SimMon& m : side.mons) {
@@ -76,10 +74,9 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(b.spa);
         k.num(b.spd);
         k.num(b.spe);
-        k.num((m.substitute << 4) | (m.leechSeed << 3) | (m.confused << 2) |
-              (m.encored << 1) | m.proteanUsed);
-        k.num((m.mustRecharge << 3) | (m.saltCure << 2) | (m.flinched << 1) |
-              m.c.boosterActivated);
+        k.num((m.substitute << 4) | (m.leechSeed << 3) | (m.confused << 2) | (m.encored << 1) |
+              m.proteanUsed);
+        k.num((m.mustRecharge << 3) | (m.saltCure << 2) | (m.flinched << 1) | m.c.boosterActivated);
         k.num(m.sleepTurns);
         k.num(m.protectCount);
         k.num(m.turnsOnField);
@@ -177,8 +174,8 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     }
     if ((m->secondaryChance > 0 && m->secondaryChance < 1.0) ||
         (m->flinchChance > 0 && m->flinchChance < 1.0) ||
-        (m->targetDropChance > 0 && m->targetDropChance < 1.0) ||
-        m->variableMultihit || m->multiaccuracy ||
+        (m->targetDropChance > 0 && m->targetDropChance < 1.0) || m->variableMultihit ||
+        m->multiaccuracy ||
         (isProtectMove(a.moveId) && isProtectMove(user.lastMove))) {  // succeeds 1/3^n
         out.chanceFree = false;
         return out;
@@ -249,9 +246,8 @@ bool turnChanceFree(const SimState& s, const Action& ours, const Action& theirs,
     const double pb = actionPriority(mid.them, theirs, dex, mid.terrain);
     const double sa = battle::calc::effectiveSpeed(mid.us.mons[mid.us.active].c,
                                                    mid.us.cond.tailwind, mid.weather, mid.terrain);
-    const double sb = battle::calc::effectiveSpeed(mid.them.mons[mid.them.active].c,
-                                                   mid.them.cond.tailwind, mid.weather,
-                                                   mid.terrain);
+    const double sb = battle::calc::effectiveSpeed(
+        mid.them.mons[mid.them.active].c, mid.them.cond.tailwind, mid.weather, mid.terrain);
     const bool trickRoom = mid.trickRoomTurns > 0;
     const bool aFirst = pa > pb || (pa == pb && (trickRoom ? sa < sb : sa > sb));
     const bool bFirst = pb > pa || (pb == pa && (trickRoom ? sb < sa : sb > sa));
@@ -328,8 +324,7 @@ struct Solver {
                 spend();
                 const SimState next = simulateTurn(s, a, b, dex, nullptr);
                 worst = std::min(
-                    worst,
-                    value(next, depthLeft - 1, chanceFree && turnChanceFree(s, a, b, dex)));
+                    worst, value(next, depthLeft - 1, chanceFree && turnChanceFree(s, a, b, dex)));
                 if (worst < best) break;  // alpha cut: row already dominated
             }
             best = std::max(best, worst);
@@ -355,9 +350,8 @@ struct ClickBranch {
 // accuracy, and a damage roll straddling the target's KO threshold. The
 // "misses/doesn't act" arms collapse into one no-act branch since their
 // resulting state is identical.
-std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk,
-                                       const SimSide& def, const Action& a,
-                                       const Action& b, const data::Dex& dex) {
+std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk, const SimSide& def,
+                                       const Action& a, const Action& b, const data::Dex& dex) {
     std::vector<ClickBranch> out;
     if (a.kind != Action::Move || a.moveId.empty()) {
         out.push_back({1.0, {true, -1}});
@@ -378,9 +372,12 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk,
         return out;
     }
     double actP = 1.0;
-    if (user.c.status == "slp") actP = user.c.ability == "earlybird" ? 0.65 : 0.45;
-    else if (user.c.status == "frz") actP = 0.20;
-    else if (user.c.status == "par") actP = 0.75;
+    if (user.c.status == "slp")
+        actP = user.c.ability == "earlybird" ? 0.65 : 0.45;
+    else if (user.c.status == "frz")
+        actP = 0.20;
+    else if (user.c.status == "par")
+        actP = 0.75;
     if (user.c.status == "slp" && user.sleepTurns > 0) actP = 1.0;  // Sleep Talk
 
     const SimMon& target = def.mons[def.active];
@@ -408,8 +405,7 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk,
     // The threshold a KO must clear: real HP plus a standing Substitute's 25%
     // body (applyMove routes overflow through it).
     const int hp = target.c.hpPercent + (target.substitute ? 25 : 0);
-    if (est.guaranteedKO(hp) || !est.possibleKO(hp) ||
-        est.maxPercent - est.minPercent < 1e-9) {
+    if (est.guaranteedKO(hp) || !est.possibleKO(hp) || est.maxPercent - est.minPercent < 1e-9) {
         // No straddle: one hit branch at the unconditional expected roll.
         out.push_back({pLand, {true, static_cast<int>(est.expected())}});
         return out;
@@ -421,8 +417,7 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk,
     // maxPercent == hp exactly, where the continuous fraction is 0) the KO
     // arm is at least the max roll's own probability.
     const double span = est.maxPercent - est.minPercent;
-    const double pKo =
-        std::clamp(std::max((est.maxPercent - hp) / span, 1.0 / 16.0), 0.0, 1.0);
+    const double pKo = std::clamp(std::max((est.maxPercent - hp) / span, 1.0 / 16.0), 0.0, 1.0);
     if (pKo > 0.0) {
         const int dmg = static_cast<int>((est.maxPercent + hp) / 2.0);
         out.push_back({pLand * pKo, {true, std::max(dmg, hp)}});
@@ -448,9 +443,8 @@ ProtectSpec protectSpec(const SimSide& side, const Action& a) {
     if (a.kind != Action::Move || !isProtectMove(a.moveId)) return out;
     const SimMon& mon = side.mons[side.active];
     out.active = true;
-    out.pSucceed = isProtectMove(mon.lastMove)
-                       ? std::pow(1.0 / 3.0, std::max(1, mon.protectCount))
-                       : 1.0;
+    out.pSucceed =
+        isProtectMove(mon.lastMove) ? std::pow(1.0 / 3.0, std::max(1, mon.protectCount)) : 1.0;
     return out;
 }
 
@@ -497,8 +491,7 @@ struct Solver1v1 {
 
     void spend() {
         if (--simBudget < 0) budgetBlown = true;
-        if (timed && (++clockTick & 0xFFu) == 0 &&
-            std::chrono::steady_clock::now() >= deadline) {
+        if (timed && (++clockTick & 0xFFu) == 0 && std::chrono::steady_clock::now() >= deadline) {
             budgetBlown = true;
         }
     }
@@ -507,8 +500,7 @@ struct Solver1v1 {
 
     // Expected value of one joint action: sum over both sides' click branches
     // (and both speed-tie orders when the tie is real) of the child's value.
-    double jointValue(const SimState& s, const Action& a, const Action& b,
-                      int depthLeft) {
+    double jointValue(const SimState& s, const Action& a, const Action& b, int depthLeft) {
         const auto opensTurn = [](const Action& x) {
             return x.kind == Action::Switch || (x.kind == Action::Move && x.tera);
         };
@@ -538,14 +530,11 @@ struct Solver1v1 {
         // orders. Anything else is deterministic and one order suffices.
         const double pa = actionPriority(mid.us, a, dex, mid.terrain);
         const double pb = actionPriority(mid.them, b, dex, mid.terrain);
-        const double sa = battle::calc::effectiveSpeed(mid.us.mons[mid.us.active].c,
-                                                       mid.us.cond.tailwind, mid.weather,
-                                                       mid.terrain);
-        const double sb = battle::calc::effectiveSpeed(mid.them.mons[mid.them.active].c,
-                                                       mid.them.cond.tailwind, mid.weather,
-                                                       mid.terrain);
-        const bool tie = pa == pb && sa == sb &&
-                         a.kind == Action::Move && b.kind == Action::Move;
+        const double sa = battle::calc::effectiveSpeed(
+            mid.us.mons[mid.us.active].c, mid.us.cond.tailwind, mid.weather, mid.terrain);
+        const double sb = battle::calc::effectiveSpeed(
+            mid.them.mons[mid.them.active].c, mid.them.cond.tailwind, mid.weather, mid.terrain);
+        const bool tie = pa == pb && sa == sb && a.kind == Action::Move && b.kind == Action::Move;
 
         double v = 0.0;
         const auto pair = [&](const ClickBranch& ob, const ClickBranch& tb) {
@@ -633,8 +622,7 @@ struct Solver1v1 {
 
 }  // namespace
 
-EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDepth,
-                              int budgetMs) {
+EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDepth, int budgetMs) {
     EndgameResult out;
     if (!sideAlive(s.us) || !sideAlive(s.them)) return out;
     battle::calc::clearDamageMemo();
@@ -642,8 +630,7 @@ EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDe
     Solver1v1 solver(dex, evaluate(s, dex));
     if (budgetMs > 0) {
         solver.timed = true;
-        solver.deadline =
-            std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
+        solver.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
     }
     std::vector<Action> ours = legalActionsFor(s.us, true, dex);
     std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
@@ -676,8 +663,7 @@ bool endgameTurnChanceFree(const SimState& s, const Action& ours, const Action& 
     return turnChanceFree(s, ours, theirs, dex);
 }
 
-EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth,
-                           int budgetMs) {
+EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth, int budgetMs) {
     EndgameResult out;
     if (!sideAlive(s.us) || !sideAlive(s.them)) return out;
     battle::calc::clearDamageMemo();  // per-solve hygiene, same as runSearch
@@ -702,8 +688,7 @@ EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth
         for (const auto& b : theirs) {
             solver.spend();
             const SimState next = simulateTurn(s, a, b, dex, nullptr);
-            worst = std::min(worst,
-                             solver.value(next, maxDepth - 1, turnChanceFree(s, a, b, dex)));
+            worst = std::min(worst, solver.value(next, maxDepth - 1, turnChanceFree(s, a, b, dex)));
         }
         out.entries.push_back({a, worst});
         if (out.entries.size() == 1 || worst > out.bestValue) {

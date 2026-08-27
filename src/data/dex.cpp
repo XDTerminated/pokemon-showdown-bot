@@ -44,7 +44,10 @@ std::vector<std::string> RandbatsSet::allMoves() const {
         for (const auto& m : role.moves) {
             bool seen = false;
             for (const auto& existing : all) {
-                if (existing == m) { seen = true; break; }
+                if (existing == m) {
+                    seen = true;
+                    break;
+                }
             }
             if (!seen) all.push_back(m);
         }
@@ -83,9 +86,9 @@ Dex Dex::load(const std::string& dataDir) {
                          ? entry["accuracy"].get<int>()
                          : -1;
         const std::string cat = entry.value("category", "Status");
-        m.category = cat == "Physical" ? MoveCategory::Physical
-                   : cat == "Special"  ? MoveCategory::Special
-                                       : MoveCategory::Status;
+        m.category = cat == "Physical"  ? MoveCategory::Physical
+                     : cat == "Special" ? MoveCategory::Special
+                                        : MoveCategory::Status;
         m.inflictsStatus = entry.value("status", "");
         m.heals = entry.contains("flags") && entry["flags"].contains("heal");
         if (entry.contains("flags")) {
@@ -114,9 +117,9 @@ Dex Dex::load(const std::string& dataDir) {
         // "foeSide" (hazards) and field moves are not blocked by those.
         {
             const std::string tgt = entry.value("target", "normal");
-            m.targetsFoe = tgt == "normal" || tgt == "adjacentFoe" ||
-                           tgt == "allAdjacent" || tgt == "allAdjacentFoes" ||
-                           tgt == "any" || tgt == "randomNormal" || tgt == "scripted";
+            m.targetsFoe = tgt == "normal" || tgt == "adjacentFoe" || tgt == "allAdjacent" ||
+                           tgt == "allAdjacentFoes" || tgt == "any" || tgt == "randomNormal" ||
+                           tgt == "scripted";
             m.targetsSelfOrAlly = tgt == "self" || tgt == "adjacentAlly" ||
                                   tgt == "adjacentAllyOrSelf" || tgt == "allySide" ||
                                   tgt == "allyTeam" || tgt == "allies";
@@ -124,8 +127,7 @@ Dex Dex::load(const std::string& dataDir) {
         // Status moves ignore type immunity UNLESS the data says otherwise
         // (Thunder Wave ships "ignoreImmunity": false).
         if (m.category == MoveCategory::Status && entry.contains("ignoreImmunity") &&
-            entry["ignoreImmunity"].is_boolean() &&
-            !entry["ignoreImmunity"].get<bool>()) {
+            entry["ignoreImmunity"].is_boolean() && !entry["ignoreImmunity"].get<bool>()) {
             m.respectsTypeImmunity = true;
         }
         // Self stat changes: status moves with target "self" (Swords Dance)
@@ -147,8 +149,8 @@ Dex Dex::load(const std::string& dataDir) {
             m.selfBoostDef = b.value("def", 0);
             m.selfBoostSpd = b.value("spd", 0);
             m.selfBoostSpe = b.value("spe", 0);
-            m.selfBoostSum = m.selfBoostAtk + m.selfBoostSpa + m.selfBoostDef +
-                             m.selfBoostSpd + m.selfBoostSpe;
+            m.selfBoostSum =
+                m.selfBoostAtk + m.selfBoostSpa + m.selfBoostDef + m.selfBoostSpd + m.selfBoostSpe;
         }
         m.hasCrashDamage = entry.value("hasCrashDamage", false);
         // Guaranteed target stage changes of foe-targeted moves (Charm, Parting
@@ -199,8 +201,8 @@ Dex Dex::load(const std::string& dataDir) {
                 m.selfBoostDef += b.value("def", 0);
                 m.selfBoostSpd += b.value("spd", 0);
                 m.selfBoostSpe += b.value("spe", 0);
-                m.selfBoostSum = m.selfBoostAtk + m.selfBoostSpa + m.selfBoostDef +
-                                 m.selfBoostSpd + m.selfBoostSpe;
+                m.selfBoostSum = m.selfBoostAtk + m.selfBoostSpa + m.selfBoostDef + m.selfBoostSpd +
+                                 m.selfBoostSpe;
             }
         };
         if (entry.contains("secondary") && entry["secondary"].is_object()) {
@@ -211,8 +213,7 @@ Dex Dex::load(const std::string& dataDir) {
                 if (sec.is_object()) readSecondary(sec);
             }
         }
-        if (entry.contains("recoil") && entry["recoil"].is_array() &&
-            entry["recoil"].size() == 2) {
+        if (entry.contains("recoil") && entry["recoil"].is_array() && entry["recoil"].size() == 2) {
             m.recoilFraction = entry["recoil"][0].get<double>() / entry["recoil"][1].get<double>();
         }
         if (entry.contains("drain") && entry["drain"].is_array() && entry["drain"].size() == 2) {
@@ -222,8 +223,10 @@ Dex Dex::load(const std::string& dataDir) {
         // (Dragon Rage). Their basePower is 0, so without this they price as zero.
         if (entry.contains("damage")) {
             const auto& dmg = entry["damage"];
-            if (dmg.is_number()) m.fixedDamage = dmg.get<int>();
-            else if (dmg.is_string() && dmg.get<std::string>() == "level") m.damageIsLevel = true;
+            if (dmg.is_number())
+                m.fixedDamage = dmg.get<int>();
+            else if (dmg.is_string() && dmg.get<std::string>() == "level")
+                m.damageIsLevel = true;
         }
         // Boosts the data encodes in callbacks rather than fields: Belly Drum
         // (+6 Atk for half HP), Curse for non-Ghosts (+1 Atk/+1 Def/-1 Spe),

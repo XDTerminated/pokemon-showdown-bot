@@ -89,7 +89,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // |-fieldstart|move: Psychic Terrain  /  |-fieldstart|move: Trick Room|[of] ...
         if (!args.empty()) {
             const bool start = msg.type == "-fieldstart";
-            std::string id = util::toId(args[0]);           // "movepsychicterrain"
+            std::string id = util::toId(args[0]);  // "movepsychicterrain"
             if (id.rfind("move", 0) == 0) id = id.substr(4);
             if (id.find("terrain") != std::string::npos) {
                 terrain_ = start ? id : "";
@@ -202,10 +202,14 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         const std::string what = util::toId(args[1]);  // "Substitute", "move: Leech Seed"...
         const bool opponentSide = isOpponent(args[0]);
         auto apply = [&](bool& sub, bool& leech, bool& conf, bool& enc) {
-            if (what.find("substitute") != std::string::npos) sub = start;
-            else if (what.find("leechseed") != std::string::npos) leech = start;
-            else if (what == "confusion") conf = start;
-            else if (what.find("encore") != std::string::npos) enc = start;
+            if (what.find("substitute") != std::string::npos)
+                sub = start;
+            else if (what.find("leechseed") != std::string::npos)
+                leech = start;
+            else if (what == "confusion")
+                conf = start;
+            else if (what.find("encore") != std::string::npos)
+                enc = start;
         };
         if (opponentSide) {
             if (ObservedPokemon* mon = findOpponent(args[0])) {
@@ -357,8 +361,8 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
             const std::string species = speciesFromDetails(args[1]);
             const size_t comma = mon->details.find(',');
-            mon->details = comma == std::string::npos ? species
-                                                      : species + mon->details.substr(comma);
+            mon->details =
+                comma == std::string::npos ? species : species + mon->details.substr(comma);
             mon->species = species;
         }
     } else if (msg.type == "move") {
@@ -386,18 +390,20 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             //     moves: recording them would file our moveset under Ditto
             //     for the rest of the game (the copy ends on switch-out).
             const std::string* from = protocol::fromTag(args, 2);
-            const bool fromAbility =
-                from != nullptr && from->find("ability:") != std::string::npos;
+            const bool fromAbility = from != nullptr && from->find("ability:") != std::string::npos;
             const bool isStruggle = moveId == "struggle";
             if (!fromAbility) {
-                oppActions_.push_back({turn_, /*isSwitch=*/false, moveId, false,
-                                       ourActiveSpecies_, mon->species,
+                oppActions_.push_back({turn_, /*isSwitch=*/false, moveId, false, ourActiveSpecies_,
+                                       mon->species,
                                        /*called=*/from != nullptr || isStruggle});
                 mon->lastMove = moveId;
                 if (!isStruggle && mon->transformedInto.empty()) {
                     size_t idx = mon->moves.size();
                     for (size_t i = 0; i < mon->moves.size(); ++i) {
-                        if (mon->moves[i] == moveId) { idx = i; break; }
+                        if (mon->moves[i] == moveId) {
+                            idx = i;
+                            break;
+                        }
                     }
                     if (idx == mon->moves.size()) {
                         mon->moves.push_back(moveId);
@@ -450,9 +456,8 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // the mon's OWN ability is Trace, which is what set inference wants.
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
             const std::string* from = protocol::fromTag(args, 2);
-            mon->ability = from && from->find("Trace") != std::string::npos
-                               ? "trace"
-                               : util::toId(args[1]);
+            mon->ability =
+                from && from->find("Trace") != std::string::npos ? "trace" : util::toId(args[1]);
         }
     } else if (msg.type == "-item") {
         // |-item|p2a: Foe|Choice Scarf ([from] ability: Frisk|[of] p1a: Us)
@@ -497,7 +502,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             // came in — which also gated the endgame solver's alive count.
             // Any HP line that parses to nonzero HP means this mon is alive.
             if (mon->fainted) {
-                mon->fainted = false;                  // hpPercent() shortcuts on it
+                mon->fainted = false;  // hpPercent() shortcuts on it
                 if (mon->hpPercent() == 0) mon->fainted = true;
             }
             // |-damage|p2a: X|88/100|[from] Stealth Rock -> definitely no Boots
@@ -594,8 +599,8 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
         // pivot baseline the profile is scored against was measured with
         // leads excluded. Logging it gave every opponent one phantom pivot.
         if (oppLeadSwitchSeen_) {
-            oppActions_.push_back({turn_, /*isSwitch=*/true, "", afterOwnFaint,
-                                   ourActiveSpecies_, outgoingSpecies,
+            oppActions_.push_back({turn_, /*isSwitch=*/true, "", afterOwnFaint, ourActiveSpecies_,
+                                   outgoingSpecies,
                                    /*called=*/forced});
         }
         oppLeadSwitchSeen_ = true;
@@ -605,7 +610,7 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
         mon.substitute = mon.leechSeed = mon.confused = mon.encored = false;
         mon.transformedInto.clear();  // Transform ends on switch-out
         mon.transformedLevel = 0;
-        mon.typesOverride.clear();    // typechange reverts on switch-out
+        mon.typesOverride.clear();  // typechange reverts on switch-out
     }
     // Remember the arrival's entry as it stands BEFORE this switch touches
     // it: if the arrival is a disguised Zoroark, |replace| restores exactly
@@ -881,8 +886,7 @@ void BattleState::applySideCondition(const std::string& sideArg, const std::stri
                                      bool start) {
     // sideArg is "p1: username"; what is "move: Stealth Rock" or "Reflect".
     if (ourSide_.empty() || sideArg.size() < 2) return;
-    SideConditions& side =
-        (sideArg.substr(0, 2) == ourSide_) ? ourConditions_ : oppConditions_;
+    SideConditions& side = (sideArg.substr(0, 2) == ourSide_) ? ourConditions_ : oppConditions_;
 
     std::string name = what;
     if (size_t colon = name.find(": "); colon != std::string::npos) {
@@ -890,14 +894,22 @@ void BattleState::applySideCondition(const std::string& sideArg, const std::stri
     }
     const std::string id = util::toId(name);
 
-    if (id == "reflect") side.reflect = start;
-    else if (id == "lightscreen") side.lightScreen = start;
-    else if (id == "auroraveil") side.auroraVeil = start;
-    else if (id == "stealthrock") side.stealthRock = start;
-    else if (id == "stickyweb") side.stickyWeb = start;
-    else if (id == "tailwind") side.tailwind = start;
-    else if (id == "spikes") side.spikes = start ? std::min(side.spikes + 1, 3) : 0;
-    else if (id == "toxicspikes") side.toxicSpikes = start ? std::min(side.toxicSpikes + 1, 2) : 0;
+    if (id == "reflect")
+        side.reflect = start;
+    else if (id == "lightscreen")
+        side.lightScreen = start;
+    else if (id == "auroraveil")
+        side.auroraVeil = start;
+    else if (id == "stealthrock")
+        side.stealthRock = start;
+    else if (id == "stickyweb")
+        side.stickyWeb = start;
+    else if (id == "tailwind")
+        side.tailwind = start;
+    else if (id == "spikes")
+        side.spikes = start ? std::min(side.spikes + 1, 3) : 0;
+    else if (id == "toxicspikes")
+        side.toxicSpikes = start ? std::min(side.toxicSpikes + 1, 2) : 0;
 }
 
 }  // namespace battle

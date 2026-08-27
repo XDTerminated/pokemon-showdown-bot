@@ -102,13 +102,12 @@ inline bool statusImmune(const SimMon& target, const data::MoveData& move, const
 // included), Grassy Glide (+1 in grassy terrain). Shared by the simulator's
 // turn ordering and the 1v1 solver's race checks so both agree on who moves
 // first — the solver's chance-free speed-race exemption depends on it.
-inline double movePriorityOf(const SimMon& user, const data::MoveData& m,
-                             const std::string& moveId, const std::string& terrain) {
+inline double movePriorityOf(const SimMon& user, const data::MoveData& m, const std::string& moveId,
+                             const std::string& terrain) {
     double p = m.priority;
     if (user.c.ability == "prankster" && m.category == data::MoveCategory::Status) {
         p += 1;
-    } else if (user.c.ability == "galewings" && m.type == "Flying" &&
-               user.c.hpPercent >= 100) {
+    } else if (user.c.ability == "galewings" && m.type == "Flying" && user.c.hpPercent >= 100) {
         p += 1;
     } else if (user.c.ability == "triage" && m.heals) {
         p += 3;

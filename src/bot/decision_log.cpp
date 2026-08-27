@@ -38,10 +38,9 @@ void DecisionLog::write(const std::string& line, bool flush) {
 
 void DecisionLog::logDecision(const std::string& battleId, const battle::Request& req,
                               const battle::BattleState& state, const std::string& choice,
-                              const std::string& reason, double searchValue,
-                              double searchDelta, bool teraProposed,
-                              const std::string& teraClause, double threatTypical,
-                              double threatMax, double pwin) {
+                              const std::string& reason, double searchValue, double searchDelta,
+                              bool teraProposed, const std::string& teraClause,
+                              double threatTypical, double threatMax, double pwin) {
     nlohmann::json j;
     j["type"] = "decision";
     j["battle"] = battleId;
@@ -73,8 +72,7 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
                     {"boosts", boostsJson(state.opponentBoosts())},
                     {"tera", !opp->teraType.empty()}};
     }
-    const int hidden =
-        std::max(0, 6 - static_cast<int>(state.opponentTeam().size()));
+    const int hidden = std::max(0, 6 - static_cast<int>(state.opponentTeam().size()));
     j["ourAlive"] = ourAlive;
     j["oppAlive"] = oppAlive + hidden;  // unrevealed mons are alive by definition
     j["hidden"] = hidden;

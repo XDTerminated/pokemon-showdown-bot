@@ -20,32 +20,64 @@ namespace {
 // Feature indices, matching bot/eval/policy_net.h's exported order exactly
 // (im2_build.py FEATS + im2_train.py PRIOR_FEATS).
 enum Feat {
-    kIsMove, kIsSwitch,
-    kMvPhysical, kMvSpecial, kMvStatus, kMvPriorityPos, kMvBp,
-    kMvStab, kMvEff, kMvEffLog2, kMvImmune, kMvDmgScore, kMvRepeat,
-    kSwBestStabEff, kSwOppThreat, kSwCandDmg, kSwThreatDelta, kSwDmgDelta,
-    kOurHp, kOppHp, kOurBoosts, kOppBoosts, kOurAlive, kOppAlive,
-    kTurn, kHazOur, kHazOpp, kOppLastStatus, kOurStatusBad,
-    kStOurBestDmg, kStOppThreatUs,
-    kSwxOurHp, kSwxOurBoosts, kSwxHazOur, kSwxTurn, kSwxOurStatus,
-    kSwxOppLastStatus, kSwxOurBestDmg, kSwxOppThreatUs,
-    kSwTgtHp, kSwTgtStatus, kSwOppRevmoveEff, kSwOppRevmoveKnown,
-    kPrSpActLog, kPrSpActFreq, kPrSwTargetPop, kPrMvPop,
+    kIsMove,
+    kIsSwitch,
+    kMvPhysical,
+    kMvSpecial,
+    kMvStatus,
+    kMvPriorityPos,
+    kMvBp,
+    kMvStab,
+    kMvEff,
+    kMvEffLog2,
+    kMvImmune,
+    kMvDmgScore,
+    kMvRepeat,
+    kSwBestStabEff,
+    kSwOppThreat,
+    kSwCandDmg,
+    kSwThreatDelta,
+    kSwDmgDelta,
+    kOurHp,
+    kOppHp,
+    kOurBoosts,
+    kOppBoosts,
+    kOurAlive,
+    kOppAlive,
+    kTurn,
+    kHazOur,
+    kHazOpp,
+    kOppLastStatus,
+    kOurStatusBad,
+    kStOurBestDmg,
+    kStOppThreatUs,
+    kSwxOurHp,
+    kSwxOurBoosts,
+    kSwxHazOur,
+    kSwxTurn,
+    kSwxOurStatus,
+    kSwxOppLastStatus,
+    kSwxOurBestDmg,
+    kSwxOppThreatUs,
+    kSwTgtHp,
+    kSwTgtStatus,
+    kSwOppRevmoveEff,
+    kSwOppRevmoveKnown,
+    kPrSpActLog,
+    kPrSpActFreq,
+    kPrSwTargetPop,
+    kPrMvPop,
 };
 static_assert(kPrMvPop + 1 == pn::kFeatures, "feature order out of sync");
 
 class BakedTables final : public PriorTables {
-  public:
+public:
     int spActCount(const std::string& speciesId, const std::string& actionId,
                    bool isSwitch) const override {
         return pn::spActCount(speciesId, actionId, isSwitch);
     }
-    int spTot(const std::string& speciesId) const override {
-        return pn::spTot(speciesId);
-    }
-    int swPop(const std::string& speciesId) const override {
-        return pn::swPop(speciesId);
-    }
+    int spTot(const std::string& speciesId) const override { return pn::spTot(speciesId); }
+    int swPop(const std::string& speciesId) const override { return pn::swPop(speciesId); }
     int mvPop(const std::string& moveId) const override { return pn::mvPop(moveId); }
 };
 
@@ -59,8 +91,7 @@ const PriorTables& bakedPriorTables() {
 // Pokedex types by species, im2_build.py's species_types (Normal fallback).
 // Empty ids (test fixtures without a species name) skip the dex entirely —
 // Dex::species("")'s prefix-fallback loop underflows on an empty string.
-const std::vector<std::string>& speciesTypes(const std::string& species,
-                                             const data::Dex& dex) {
+const std::vector<std::string>& speciesTypes(const std::string& species, const data::Dex& dex) {
     static const std::vector<std::string> kNormalOnly = {"Normal"};
     const data::Species* sp = species.empty() ? nullptr : dex.species(species);
     return (sp != nullptr && !sp->types.empty()) ? sp->types : kNormalOnly;
@@ -72,15 +103,13 @@ const ThreatTable& threatTable(const std::string& speciesId, const data::Dex& de
     if (it != cache.end()) return it->second;
     const std::vector<std::string>& stypes = speciesTypes(speciesId, dex);
     std::unordered_map<std::string, double> best;
-    const data::RandbatsSet* rb =
-        speciesId.empty() ? nullptr : dex.randbats(speciesId);
+    const data::RandbatsSet* rb = speciesId.empty() ? nullptr : dex.randbats(speciesId);
     if (rb != nullptr) {
         for (const std::string& mid : rb->allMoves()) {
             const data::MoveData* md = dex.move(mid);
             if (md == nullptr || md->category == data::MoveCategory::Status) continue;
             const int bp = md->basePower > 0 ? md->basePower : 60;
-            const bool stab =
-                std::find(stypes.begin(), stypes.end(), md->type) != stypes.end();
+            const bool stab = std::find(stypes.begin(), stypes.end(), md->type) != stypes.end();
             const double v = bp / 100.0 * (stab ? 1.5 : 1.0);
             double& cur = best[md->type];
             if (v > cur) cur = v;
@@ -125,19 +154,16 @@ DecisionContext makeDecisionContext(const DecisionView& v, const data::Dex& dex)
     // damaging type the switch-target features price incoming hits with.
     ctx.oppLastMv = v.oppLastMove.empty() ? nullptr : dex.move(v.oppLastMove);
     ctx.oppLastStatus =
-        (ctx.oppLastMv != nullptr &&
-         ctx.oppLastMv->category == data::MoveCategory::Status)
-            ? 1.0
-            : 0.0;
-    ctx.oppRevKnown = ctx.oppLastMv != nullptr &&
-                      ctx.oppLastMv->category != data::MoveCategory::Status;
+        (ctx.oppLastMv != nullptr && ctx.oppLastMv->category == data::MoveCategory::Status) ? 1.0
+                                                                                            : 0.0;
+    ctx.oppRevKnown =
+        ctx.oppLastMv != nullptr && ctx.oppLastMv->category != data::MoveCategory::Status;
     ctx.actLastMove = v.actLastMove;
     return ctx;
 }
 
-void candidateFeatures(const DecisionContext& ctx, const CandidateView& a,
-                       const data::Dex& dex, const PriorTables& tables,
-                       double* out) {
+void candidateFeatures(const DecisionContext& ctx, const CandidateView& a, const data::Dex& dex,
+                       const PriorTables& tables, double* out) {
     double* f = out;
     std::fill(f, f + pn::kFeatures, 0.0);
     f[kOurHp] = ctx.ourHp;
@@ -168,11 +194,10 @@ void candidateFeatures(const DecisionContext& ctx, const CandidateView& a,
                 f[kMvStatus] = 1.0;
             }
             if (md->priority > 0) f[kMvPriorityPos] = 1.0;
-            const int bp =
-                (md->basePower <= 0 && !status) ? 60 : std::max(md->basePower, 0);
+            const int bp = (md->basePower <= 0 && !status) ? 60 : std::max(md->basePower, 0);
             f[kMvBp] = bp / 100.0;
-            const bool stab = std::find(ctx.actTypes->begin(), ctx.actTypes->end(),
-                                        md->type) != ctx.actTypes->end();
+            const bool stab = std::find(ctx.actTypes->begin(), ctx.actTypes->end(), md->type) !=
+                              ctx.actTypes->end();
             f[kMvStab] = stab ? 1.0 : 0.0;
             if (!status) {
                 const double e = dex.effectiveness(md->type, *ctx.oppTypes);
@@ -195,8 +220,7 @@ void candidateFeatures(const DecisionContext& ctx, const CandidateView& a,
         }
         f[kSwBestStabEff] = tgtTypes.empty() ? 1.0 : bestStab;
         const double threat = bestEffDamage(*ctx.oppTt, tgtTypes, dex);
-        const double candDmg =
-            bestEffDamage(threatTable(tgtSid, dex), *ctx.oppTypes, dex);
+        const double candDmg = bestEffDamage(threatTable(tgtSid, dex), *ctx.oppTypes, dex);
         f[kSwOppThreat] = threat;
         f[kSwCandDmg] = candDmg;
         f[kSwThreatDelta] = threat - ctx.stOppThreatUs;

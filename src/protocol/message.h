@@ -27,8 +27,7 @@ std::string joinArgs(const std::vector<std::string>& args, size_t fromIndex = 0)
 // the offline tools (replay-extract, sim-fidelity): they compare live-derived
 // rates against replay-derived baselines, so "was this click forced" must not
 // be decided by separately maintained scans.
-inline const std::string* fromTag(const std::vector<std::string>& args,
-                                  size_t fromIndex = 0) {
+inline const std::string* fromTag(const std::vector<std::string>& args, size_t fromIndex = 0) {
     for (size_t i = fromIndex; i < args.size(); ++i) {
         if (args[i].find("[from]") != std::string::npos) return &args[i];
     }

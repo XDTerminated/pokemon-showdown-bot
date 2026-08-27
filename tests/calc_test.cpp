@@ -2,15 +2,15 @@
 // (see the mechanics research: Showdown sim source + @smogon/calc).
 // These vectors deliberately exercise pokeRound half-down cases (91.5 -> 91,
 // 76.5 -> 76) that naive rounding gets wrong.
+#include "battle/calc.h"
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 
-#include "battle/calc.h"
-#include "data/dex.h"
-
 #include "check.h"
+#include "data/dex.h"
 #include "fixtures.h"
 
 using battle::calc::Combatant;
@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
         Combatant stripped = makeMon(dex, "Toxapex", 80);
         stripped.itemGone = true;  // consumed or already knocked off
         Combatant sticky = makeMon(dex, "Toxapex", 80);
-        sticky.ability = "stickyhold";  // item cannot be removed -> no boost
+        sticky.ability = "stickyhold";                    // item cannot be removed -> no boost
         Combatant unknown = makeMon(dex, "Toxapex", 80);  // item "" but NOT gone
 
         const auto boosted = battle::calc::estimateDamage(garchomp, holder, *knockoff, dex);
@@ -293,8 +293,7 @@ int main(int argc, char** argv) {
     auto sturdy = battle::calc::estimateDamage(garchomp, sturdyHeatran, *earthquake, dex);
     CHECK(sturdy.maxDamage == heatran.stats.hp - 1 && !sturdy.guaranteedKO(100));
     sturdyHeatran.hpPercent = 90;
-    CHECK(battle::calc::estimateDamage(garchomp, sturdyHeatran, *earthquake, dex)
-              .guaranteedKO(90));
+    CHECK(battle::calc::estimateDamage(garchomp, sturdyHeatran, *earthquake, dex).guaranteedKO(90));
 
     // Unaware defender ignores attacker boosts.
     Combatant unawarePex = toxapex;
@@ -347,8 +346,7 @@ int main(int argc, char** argv) {
     flashfire.ability = "flashfire";
     DamageContext sun;
     sun.weather = "SunnyDay";
-    CHECK(battle::calc::estimateDamage(blissey, flashfire, *weatherball, dex, sun).maxDamage ==
-          0);
+    CHECK(battle::calc::estimateDamage(blissey, flashfire, *weatherball, dex, sun).maxDamage == 0);
     CHECK(battle::calc::estimateDamage(blissey, garchomp, *weatherball, dex).maxDamage > 0);
 
     // --- Fixed-damage moves (regression: basePower 0 made them price as zero,
@@ -361,8 +359,7 @@ int main(int argc, char** argv) {
     Combatant boostedBliss = blissey;
     boostedBliss.boosts.atk = 6;
     boostedBliss.status = "brn";
-    CHECK(battle::calc::estimateDamage(boostedBliss, garchomp, *seismictoss, dex).maxDamage ==
-          80);
+    CHECK(battle::calc::estimateDamage(boostedBliss, garchomp, *seismictoss, dex).maxDamage == 80);
     // ...but NOT type immunity: Seismic Toss still does 0 into Ghost.
     Combatant mismagius = makeMon(dex, "Mismagius", 80);
     CHECK(battle::calc::estimateDamage(blissey, mismagius, *seismictoss, dex).maxDamage == 0);
@@ -437,8 +434,7 @@ int main(int argc, char** argv) {
     CHECK(sf.maxPercent == 50.0 && sf.minPercent == 50.0);
     Combatant chippedChomp = garchomp;
     chippedChomp.hpPercent = 60;
-    CHECK(battle::calc::estimateDamage(blissey, chippedChomp, *superfang, dex).maxPercent ==
-          30.0);
+    CHECK(battle::calc::estimateDamage(blissey, chippedChomp, *superfang, dex).maxPercent == 30.0);
     CHECK(battle::calc::estimateDamage(blissey, mismagius, *superfang, dex).maxDamage ==
           0);  // Normal into Ghost: immune
     const auto* ruination = dex.move("Ruination");
@@ -601,7 +597,8 @@ int main(int argc, char** argv) {
     {
         DamageContext rainCtx;
         rainCtx.weather = "RainDance";
-        const auto rainBoosted = battle::calc::estimateDamage(greninja, blissey, *surf, dex, rainCtx);
+        const auto rainBoosted =
+            battle::calc::estimateDamage(greninja, blissey, *surf, dex, rainCtx);
         const auto calm = battle::calc::estimateDamage(greninja, blissey, *surf, dex);
         CHECK(rainBoosted.maxDamage > calm.maxDamage);  // rainCtx boosts Water
         Combatant cloudNine = blissey;
@@ -655,10 +652,9 @@ int main(int argc, char** argv) {
         // Secret Sword is in the same class.
         const auto* secretsword = dex.move("Secret Sword");
         CHECK(secretsword);
-        const auto ssBase =
-            battle::calc::estimateDamage(greninja, garchomp, *secretsword, dex);
-        CHECK(battle::calc::estimateDamage(greninja, calmMinded, *secretsword, dex)
-                  .maxDamage == ssBase.maxDamage);
+        const auto ssBase = battle::calc::estimateDamage(greninja, garchomp, *secretsword, dex);
+        CHECK(battle::calc::estimateDamage(greninja, calmMinded, *secretsword, dex).maxDamage ==
+              ssBase.maxDamage);
         CHECK(battle::calc::estimateDamage(greninja, ironDef, *secretsword, dex).maxDamage <
               ssBase.maxDamage);
     }
@@ -706,10 +702,8 @@ int main(int argc, char** argv) {
         // Damaging moves are NOT blocked...
         CHECK(battle::calc::estimateDamage(gren, tran, *shadowball, dex).maxDamage > 0);
         // ...foe-targeted status moves are; side-targeted hazards are not.
-        CHECK(battle::calc::defenderImmuneToMove(tran, *dex.move("thunderwave"),
-                                                 "Electric"));
-        CHECK(!battle::calc::defenderImmuneToMove(tran, *dex.move("stealthrock"),
-                                                  "Rock"));
+        CHECK(battle::calc::defenderImmuneToMove(tran, *dex.move("thunderwave"), "Electric"));
+        CHECK(!battle::calc::defenderImmuneToMove(tran, *dex.move("stealthrock"), "Rock"));
     }
 
     // --- Audit 2026-08-26: mechanics the calc used to price wrong. Each block
@@ -1021,10 +1015,8 @@ int main(int argc, char** argv) {
         const uint64_t hits0 = battle::calc::estimateDamageMemoHits();
         const auto second = battle::calc::estimateDamage(atk, def, *earthquake, dex);
         CHECK(battle::calc::estimateDamageMemoHits() == hits0 + 1);  // served from memo
-        CHECK(second.minDamage == first.minDamage &&
-              second.maxDamage == first.maxDamage &&
-              second.minPercent == first.minPercent &&
-              second.maxPercent == first.maxPercent);
+        CHECK(second.minDamage == first.minDamage && second.maxDamage == first.maxDamage &&
+              second.minPercent == first.minPercent && second.maxPercent == first.maxPercent);
         // Boosts are part of the key: +2 Atk must MISS the memo and price
         // bigger, not return the unboosted entry (the mutation this guards:
         // dropping boosts from hashCombatant).

@@ -40,7 +40,7 @@ struct TeamSlot {
     // means the switch being asked for is a REVIVE -- only fainted slots are
     // legal targets, the live bench is not.
     bool reviving = false;
-    SlotStats stats;                 // exact, from the server
+    SlotStats stats;  // exact, from the server
 
     int level() const {  // "Pikachu, L82, M" -> 82 (no L token = level 100)
         size_t pos = details.find(", L");
@@ -72,7 +72,7 @@ struct Request {
     bool forceSwitch = false;  // we must send a switch: our active fainted, or a
                                // pivot/Eject Button/Emergency Exit needs its replacement
     bool teamPreview = false;
-    bool trapped = false;      // can't switch (Arena Trap, Shadow Tag, trapping moves)
+    bool trapped = false;  // can't switch (Arena Trap, Shadow Tag, trapping moves)
     // The type our active WOULD tera into if we click tera this turn (the
     // request's `canTerastallize`): non-empty means terastallizing is allowed
     // right now. It is NOT the type it has already tera'd to -- see
@@ -81,8 +81,8 @@ struct Request {
     // Revival Blessing: this forced switch is a revive (see TeamSlot::reviving)
     // -- the legal picks are the FAINTED slots, and only they.
     bool reviving = false;
-    std::vector<MoveOption> moves; // active mon's moves (empty on forceSwitch/wait)
-    std::vector<TeamSlot> team;    // request order; /choose switch indexes are 1-based
+    std::vector<MoveOption> moves;  // active mon's moves (empty on forceSwitch/wait)
+    std::vector<TeamSlot> team;     // request order; /choose switch indexes are 1-based
 
     static std::optional<Request> parse(const std::string& json);
 };

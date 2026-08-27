@@ -14,8 +14,7 @@ namespace bot::search {
 // Dragon Tail/Circle Throw after their damage). Shared by the sim's
 // applyMove, the useless-move filter, and the agent's utility pricing.
 inline bool isPhazeMove(const std::string& id) {
-    return id == "roar" || id == "whirlwind" || id == "dragontail" ||
-           id == "circlethrow";
+    return id == "roar" || id == "whirlwind" || id == "dragontail" || id == "circlethrow";
 }
 
 // Once-per-switch-in moves: they FAIL on a repeat click during the same stay
@@ -29,18 +28,16 @@ inline bool isOncePerStayMove(const std::string& id) {
 // Protect-class moves: one shared stall counter (1, 1/3, 1/9 ... on
 // consecutive successes) and the same block.
 inline bool isProtectMove(const std::string& id) {
-    return id == "protect" || id == "detect" || id == "spikyshield" ||
-           id == "banefulbunker" || id == "silktrap" || id == "burningbulwark" ||
-           id == "kingsshield" || id == "obstruct";
+    return id == "protect" || id == "detect" || id == "spikyshield" || id == "banefulbunker" ||
+           id == "silktrap" || id == "burningbulwark" || id == "kingsshield" || id == "obstruct";
 }
 
 // Pivot moves: the user switches out after the move resolves. Baton Pass
 // carries boosts + Substitute, Shed Tail a fresh Substitute; the rest carry
 // nothing. Chilly Reception also sets snow.
 inline bool isPivotMove(const std::string& id) {
-    return id == "uturn" || id == "voltswitch" || id == "flipturn" ||
-           id == "partingshot" || id == "teleport" || id == "batonpass" ||
-           id == "shedtail" || id == "chillyreception";
+    return id == "uturn" || id == "voltswitch" || id == "flipturn" || id == "partingshot" ||
+           id == "teleport" || id == "batonpass" || id == "shedtail" || id == "chillyreception";
 }
 
 inline bool isChoiceItem(const std::string& item) {
@@ -53,33 +50,30 @@ inline bool isChoiceItem(const std::string& item) {
 // > 0: since the dex folds guaranteed self-boost secondaries into that sum,
 // Rapid Spin (+1 Spe) would otherwise read as setup.
 inline bool isSetupMoveId(const std::string& id) {
-    return id == "acidarmor" || id == "agility" || id == "autotomize" ||
-           id == "bellydrum" || id == "bulkup" || id == "calmmind" ||
-           id == "clangoroussoul" || id == "coil" || id == "cosmicpower" ||
-           id == "curse" || id == "dragondance" || id == "filletaway" ||
+    return id == "acidarmor" || id == "agility" || id == "autotomize" || id == "bellydrum" ||
+           id == "bulkup" || id == "calmmind" || id == "clangoroussoul" || id == "coil" ||
+           id == "cosmicpower" || id == "curse" || id == "dragondance" || id == "filletaway" ||
            id == "flamecharge" || id == "growth" || id == "honeclaws" || id == "howl" ||
-           id == "irondefense" || id == "meteorbeam" || id == "nastyplot" ||
-           id == "noretreat" || id == "poweruppunch" || id == "quiverdance" ||
-           id == "rockpolish" || id == "shellsmash" || id == "shiftgear" ||
-           id == "swordsdance" || id == "tailglow" || id == "takeheart" ||
-           id == "tidyup" || id == "trailblaze" || id == "victorydance" ||
+           id == "irondefense" || id == "meteorbeam" || id == "nastyplot" || id == "noretreat" ||
+           id == "poweruppunch" || id == "quiverdance" || id == "rockpolish" ||
+           id == "shellsmash" || id == "shiftgear" || id == "swordsdance" || id == "tailglow" ||
+           id == "takeheart" || id == "tidyup" || id == "trailblaze" || id == "victorydance" ||
            id == "workup" || id == "geomancy" || id == "shelter" || id == "amnesia";
 }
 
 // The generator's RECOVERY list: what a "Bulky" role is guaranteed to carry
 // (Rest, Wish and Pain Split are NOT in it).
 inline bool isGeneratorRecoveryId(const std::string& id) {
-    return id == "healorder" || id == "milkdrink" || id == "moonlight" ||
-           id == "morningsun" || id == "recover" || id == "roost" || id == "shoreup" ||
-           id == "slackoff" || id == "softboiled" || id == "strengthsap" ||
-           id == "synthesis";
+    return id == "healorder" || id == "milkdrink" || id == "moonlight" || id == "morningsun" ||
+           id == "recover" || id == "roost" || id == "shoreup" || id == "slackoff" ||
+           id == "softboiled" || id == "strengthsap" || id == "synthesis";
 }
 
 // Setup-denial tools: what the evaluator's denial bonus and the agent's
 // utility switch-in pricing both count as an answer to a boosting threat.
 inline bool isDenialMoveId(const std::string& id) {
-    return id == "taunt" || id == "encore" || id == "haze" || id == "clearsmog" ||
-           id == "spore" || isPhazeMove(id);
+    return id == "taunt" || id == "encore" || id == "haze" || id == "clearsmog" || id == "spore" ||
+           isPhazeMove(id);
 }
 
 // True self-recovery moves whose heal lands the SAME turn as the click, for
@@ -89,12 +83,10 @@ inline bool isDenialMoveId(const std::string& id) {
 // recovery — never infer opponent recovery from md->heals. Pain Split is in
 // the list; callers price it at a 25-point proxy and the true heals at 50.
 inline bool isImmediateRecoveryId(const std::string& id) {
-    return id == "recover" || id == "roost" || id == "moonlight" ||
-           id == "morningsun" || id == "slackoff" || id == "softboiled" ||
-           id == "synthesis" || id == "shoreup" || id == "milkdrink" ||
-           id == "healorder" || id == "lifedew" || id == "junglehealing" ||
-           id == "lunarblessing" || id == "rest" || id == "painsplit" ||
-           id == "strengthsap";
+    return id == "recover" || id == "roost" || id == "moonlight" || id == "morningsun" ||
+           id == "slackoff" || id == "softboiled" || id == "synthesis" || id == "shoreup" ||
+           id == "milkdrink" || id == "healorder" || id == "lifedew" || id == "junglehealing" ||
+           id == "lunarblessing" || id == "rest" || id == "painsplit" || id == "strengthsap";
 }
 
 // Sustained recovery: immediate plus Wish, whose heal lands the turn AFTER
@@ -126,10 +118,10 @@ struct SimMon {
     bool substitute = false;         // active-mon volatiles (poke-engine: +40/-30/-20)
     bool leechSeed = false;
     bool confused = false;
-    int toxCounter = 0;              // badly-poisoned turns served: next tick is
-                                     // 6.25% x (counter+1); reset on switch-out
-    bool encored = false;            // locked into lastMove (Encore legality)
-    std::string lastMove;            // last move id used (Encore targeting)
+    int toxCounter = 0;    // badly-poisoned turns served: next tick is
+                           // 6.25% x (counter+1); reset on switch-out
+    bool encored = false;  // locked into lastMove (Encore legality)
+    std::string lastMove;  // last move id used (Encore targeting)
     // Body Press in the role-narrowed possible-move UNION, not just the
     // (sampled) concrete set: Def boosts stay scary in every MCTS world.
     bool bodyPressThreat = false;
@@ -168,16 +160,16 @@ struct SimMon {
     // root-observed sleep with no counter keeps the legacy 0.45 act chance
     // and wakes the moment it acts.
     int sleepTurns = 0;
-    int protectCount = 0;        // consecutive successful Protects (1/3^n next)
-    std::string choiceLock;      // move a Choice item has locked (cleared on switch)
-    bool mustRecharge = false;   // Hyper Beam class: the next click is lost
-    int turnsOnField = 0;        // full turns since entry (Fake Out / Speed Boost)
-    int encoreTurns = 0;         // > 0: only lastMove is legal
-    int tauntTurns = 0;          // > 0: status moves are illegal
-    int confusedTurns = 0;       // > 0 with `confused`: ends at 0 (0 = unknown length)
-    int yawnTurns = 0;           // Yawn: falls asleep when this reaches 0
-    bool saltCure = false;       // 1/8 (1/4 Water/Steel) per turn until switch-out
-    bool flinched = false;       // this turn's click is cancelled (set by a faster hit)
+    int protectCount = 0;       // consecutive successful Protects (1/3^n next)
+    std::string choiceLock;     // move a Choice item has locked (cleared on switch)
+    bool mustRecharge = false;  // Hyper Beam class: the next click is lost
+    int turnsOnField = 0;       // full turns since entry (Fake Out / Speed Boost)
+    int encoreTurns = 0;        // > 0: only lastMove is legal
+    int tauntTurns = 0;         // > 0: status moves are illegal
+    int confusedTurns = 0;      // > 0 with `confused`: ends at 0 (0 = unknown length)
+    int yawnTurns = 0;          // Yawn: falls asleep when this reaches 0
+    bool saltCure = false;      // 1/8 (1/4 Water/Steel) per turn until switch-out
+    bool flinched = false;      // this turn's click is cancelled (set by a faster hit)
     // Roost strips Flying for the rest of the turn; the pre-Roost typing
     // comes back at end of turn.
     std::vector<std::string> roostTypes;
@@ -192,7 +184,7 @@ struct SimSide {
     std::vector<SimMon> mons;  // [active] is the one on the field
     size_t active = 0;
     battle::SideConditions cond;
-    int hiddenCount = 0;       // opponent mons not yet revealed (count into the eval)
+    int hiddenCount = 0;         // opponent mons not yet revealed (count into the eval)
     bool teraAvailable = false;  // may still terastallize (generates tera actions)
     bool teraUsed = false;       // -75 eval once spent (poke-engine USED_TERA)
     // Delayed-move locks: re-clicking Future Sight / Doom Desire / Wish while
@@ -345,8 +337,7 @@ struct SearchResult {
 SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth);
 
 // Shared with the MCTS engine (bot/mcts.cpp).
-std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch,
-                                    const data::Dex& dex);
+std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex);
 void filterUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours,
                         const data::Dex& dex);
 

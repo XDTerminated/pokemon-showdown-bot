@@ -28,8 +28,7 @@ void boostsPm(const battle::Boosts& b, double* up, double* dn) {
 }
 
 double hazScore(const battle::SideConditions& c) {
-    return (2.0 * (c.stealthRock ? 1 : 0) + c.spikes + c.toxicSpikes +
-            (c.stickyWeb ? 1 : 0)) / 5.0;
+    return (2.0 * (c.stealthRock ? 1 : 0) + c.spikes + c.toxicSpikes + (c.stickyWeb ? 1 : 0)) / 5.0;
 }
 
 int aliveOurs(const SimSide& side) {
@@ -104,8 +103,7 @@ void buildFeatures(const SimState& s, const data::Dex& dex, double* f) {
     for (const char* w : {"RainDance", "SunnyDay", "Sandstorm", "Snow"}) {
         f[k++] = s.weather == w ? 1.0 : 0.0;
     }
-    for (const char* t :
-         {"electricterrain", "grassyterrain", "psychicterrain", "mistyterrain"}) {
+    for (const char* t : {"electricterrain", "grassyterrain", "psychicterrain", "mistyterrain"}) {
         f[k++] = s.terrain == t ? 1.0 : 0.0;
     }
     const double ev = std::clamp(search::evaluate(s, dex), -600.0, 600.0);

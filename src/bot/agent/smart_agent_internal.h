@@ -40,8 +40,7 @@ inline double slotHpPercent(const battle::TeamSlot& slot) {
 // already models this; agent-side speed comparisons for BENCH mons (revenge
 // ranking, switch outspeed bonus) must price it too.
 inline void applyStickyWebOnEntry(Combatant& c, const battle::SideConditions& ourSide) {
-    if (ourSide.stickyWeb && battle::calc::isGroundedMon(c) &&
-        c.item != "heavydutyboots") {
+    if (ourSide.stickyWeb && battle::calc::isGroundedMon(c) && c.item != "heavydutyboots") {
         c.boosts.spe = std::max(-6, c.boosts.spe - 1);
     }
 }
@@ -52,7 +51,7 @@ inline void applyStickyWebOnEntry(Combatant& c, const battle::SideConditions& ou
 // the attacker typed as that move. No-op for other abilities, terastallized
 // attackers (tera locks the typing), and typeless moves.
 inline void applyProteanType(Combatant& attacker, const battle::ObservedPokemon& mon,
-                      const data::MoveData& move) {
+                             const data::MoveData& move) {
     if (attacker.ability != "protean" && attacker.ability != "libero") return;
     if (!mon.typesOverride.empty() || !attacker.teraType.empty() || move.type.empty()) {
         return;

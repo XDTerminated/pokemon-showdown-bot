@@ -1,13 +1,13 @@
 // Parity + behavior checks for the exported im2 opponent policy prior.
+#include "bot/eval/policy_prior.h"
+
 #include <cmath>
 #include <cstdio>
 #include <string>
 
 #include "bot/eval/policy_net.h"
-#include "bot/eval/policy_prior.h"
-#include "data/dex.h"
-
 #include "check.h"
+#include "data/dex.h"
 #include "fixtures.h"
 
 using namespace bot;
@@ -17,7 +17,7 @@ static int& failures = g_failures;
 
 // Suite-local spelling of the shared builder (tests/fixtures.h).
 static search::SimMon makeMon(const data::Dex& dex, const std::string& species, int level,
-                      std::vector<std::string> moves) {
+                              std::vector<std::string> moves) {
     return fixtures::makeSimMon(dex, species, level, std::move(moves));
 }
 
@@ -172,8 +172,8 @@ int main(int argc, char** argv) {
         const double swBase = base[2] + base[3];
         const double swV1 = pv1[2] + pv1[3];
         const double swCond = pc[2] + pc[3];
-        CHECK(swV1 < swBase - 1e-9);   // v1 already discounts the stayer...
-        CHECK(swCond < swV1 - 1e-9);   // ...the conditional read beats the old clamp
+        CHECK(swV1 < swBase - 1e-9);  // v1 already discounts the stayer...
+        CHECK(swCond < swV1 - 1e-9);  // ...the conditional read beats the old clamp
         CHECK(swCond < swBase - 1e-9);
         // decisions = 12 < 15: all three still on the 0.35/0.65 blend floor.
         for (int i = 0; i < 4; ++i) {
@@ -238,9 +238,9 @@ int main(int argc, char** argv) {
         const double sw1 = swMass(1);
         const double sw2 = swMass(2);
         const double sw7 = swMass(7);
-        CHECK(sw1 > sw2 - 1e-12);   // 1.640 -> 1.356
-        CHECK(sw2 > sw0 - 1e-12);   // 1.356 -> 0.711
-        CHECK(sw0 > sw7 + 1e-9);    // 0.711 -> 0.310, the committed-mon case
+        CHECK(sw1 > sw2 - 1e-12);  // 1.640 -> 1.356
+        CHECK(sw2 > sw0 - 1e-12);  // 1.356 -> 0.711
+        CHECK(sw0 > sw7 + 1e-9);   // 0.711 -> 0.310, the committed-mon case
         // Saturation: anything past 7 is the same bucket, never out of range.
         CHECK(std::abs(swMass(7) - swMass(40)) < 1e-12);
         CHECK(std::abs(swMass(7) - swMass(100000)) < 1e-12);
@@ -292,15 +292,13 @@ int main(int argc, char** argv) {
     if (pn::kB2[0] != -0.208826631) {
         std::printf("golden pins skipped: non-shipped policy_net.h\n");
     } else {
-        auto pin = [&](const search::SimState& s,
-                       const std::vector<search::Action>& acts,
+        auto pin = [&](const search::SimState& s, const std::vector<search::Action>& acts,
                        const std::vector<double>& want) {
             const auto p = policy::opponentActionPriors(s, acts, dex);
             CHECK(p.size() == want.size());
             for (size_t i = 0; i < p.size() && i < want.size(); ++i) {
                 if (p[i] != want[i]) {
-                    std::printf("FAIL golden[%zu]: got %.17g want %.17g\n", i, p[i],
-                                want[i]);
+                    std::printf("FAIL golden[%zu]: got %.17g want %.17g\n", i, p[i], want[i]);
                     ++failures;
                 }
             }
@@ -309,8 +307,7 @@ int main(int argc, char** argv) {
         {  // Plain move-only decision.
             search::SimState s;
             s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
-            s.them.mons.push_back(
-                makeMon(dex, "Weavile", 80, {"icebeam", "thunderwave"}));
+            s.them.mons.push_back(makeMon(dex, "Weavile", 80, {"icebeam", "thunderwave"}));
             pin(s,
                 {{search::Action::Move, "icebeam", 0, false},
                  {search::Action::Move, "thunderwave", 0, false}},
@@ -321,8 +318,7 @@ int main(int argc, char** argv) {
            // turn, a tera variant and the "" placeholder move.
             search::SimState s;
             s.turn = 17;
-            s.us.mons.push_back(
-                makeMon(dex, "Heatran", 85, {"magmastorm", "earthpower"}));
+            s.us.mons.push_back(makeMon(dex, "Heatran", 85, {"magmastorm", "earthpower"}));
             s.us.mons.push_back(makeMon(dex, "Rotom-Wash", 84, {"hydropump"}));
             s.them.mons.push_back(
                 makeMon(dex, "Weavile", 80, {"iceshard", "swordsdance", "knockoff"}));
@@ -360,8 +356,7 @@ int main(int argc, char** argv) {
         {  // Profiled opponent, threatened context, stay streak.
             search::SimState s;
             s.us.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));
-            s.them.mons.push_back(
-                makeMon(dex, "Weavile", 80, {"iceshard", "swordsdance"}));
+            s.them.mons.push_back(makeMon(dex, "Weavile", 80, {"iceshard", "swordsdance"}));
             s.them.mons.push_back(makeMon(dex, "Rotom-Wash", 80, {"hydropump"}));
             s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
             const std::vector<search::Action> acts = {

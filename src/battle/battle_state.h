@@ -13,10 +13,10 @@ namespace battle {
 // Everything we've observed about one of the OPPONENT's Pokémon.
 // (Our own team comes fully-known from every |request| — see TeamSlot.)
 struct ObservedPokemon {
-    std::string species;                  // from switch-in details, e.g. "Great Tusk"
-    std::string details;                  // "Great Tusk, L77"
-    std::string condition = "100/100";    // server sends opponent HP in percent
-    std::vector<std::string> moves;       // move ids revealed so far (max 4)
+    std::string species;                // from switch-in details, e.g. "Great Tusk"
+    std::string details;                // "Great Tusk, L77"
+    std::string condition = "100/100";  // server sends opponent HP in percent
+    std::vector<std::string> moves;     // move ids revealed so far (max 4)
     // Times each revealed move has been CLICKED, parallel to `moves`. Only
     // self-initiated clicks count: a [from]-tagged line (Sleep Talk's callee,
     // an Outrage/Petal Dance continuation, Magic Bounce) spends no PP of its
@@ -31,7 +31,7 @@ struct ObservedPokemon {
     // self/ally-targeted ones (Roost, Swords Dance) — the target decides, so
     // the split is resolved where the dex is available (ppExhausted).
     std::vector<int> moveUsesPressured;
-    std::string ability;                  // ability id, "" until revealed
+    std::string ability;  // ability id, "" until revealed
     // The item it HOLDS right now (id, "" until revealed / after consumption).
     // After a Trick/Switcheroo this is whatever it received from us.
     std::string item;
@@ -45,12 +45,12 @@ struct ObservedPokemon {
     // A Trick/Switcheroo has swapped this mon's item: later item evidence is
     // about the swapped-in item and must not be read as the generated one.
     bool itemSwapped = false;
-    std::string lastItem;                 // item id that was consumed/knocked off
-    std::string status;                   // "par", "brn", ... "" if healthy
-    std::string teraType;                 // set once it terastallizes
+    std::string lastItem;  // item id that was consumed/knocked off
+    std::string status;    // "par", "brn", ... "" if healthy
+    std::string teraType;  // set once it terastallizes
     bool active = false;
     bool fainted = false;
-    std::string lastMove;                 // last move id used (choice-lock tracking)
+    std::string lastMove;  // last move id used (choice-lock tracking)
     // Transform (Impostor Ditto): the species OF OURS it copied and the level
     // that species' stats should be computed at (our mon's level — Transform
     // copies the target's actual stats). Empty = not transformed; cleared on
@@ -59,12 +59,12 @@ struct ObservedPokemon {
     // own boosted attacker.
     std::string transformedInto;
     int transformedLevel = 0;
-    bool enteredWithHazards = false;      // switched in while our hazards were up
-    bool tookEntryHazardDamage = false;   // ever chipped by SR/Spikes (rules out Boots)
-    bool substitute = false;              // behind a Substitute right now
+    bool enteredWithHazards = false;     // switched in while our hazards were up
+    bool tookEntryHazardDamage = false;  // ever chipped by SR/Spikes (rules out Boots)
+    bool substitute = false;             // behind a Substitute right now
     bool leechSeed = false;
     bool confused = false;
-    bool encored = false;                 // locked into lastMove by Encore
+    bool encored = false;  // locked into lastMove by Encore
     // |-start|...|typechange|<Type(s)>: the server-stated live typing
     // (Protean/Libero burn, Soak, a transformed mon's copy, ...) that
     // overrides the species types until switch-out. The arg is slash-joined
@@ -90,11 +90,11 @@ struct Boosts {
 // profiling: the agent derives pivot/setup/status tendencies from this and
 // the policy prior reweights toward how THIS opponent actually plays.
 struct OppActionRecord {
-    int turn = 0;               // battle turn the action happened on
-    bool isSwitch = false;      // |switch| (voluntary or post-faint); else |move|
-    std::string moveId;         // move id for moves, "" for switches
-    bool afterOwnFaint = false; // switch replaced their FAINTED active: forced
-                                // by the rules, not a read — not a pivot
+    int turn = 0;                // battle turn the action happened on
+    bool isSwitch = false;       // |switch| (voluntary or post-faint); else |move|
+    std::string moveId;          // move id for moves, "" for switches
+    bool afterOwnFaint = false;  // switch replaced their FAINTED active: forced
+                                 // by the rules, not a read — not a pivot
     // Decision context, still dex-free: the two actives at record time. For a
     // switch this is the OUTGOING mon (the one that decided to leave); empty
     // when unknown (their lead before ours resolved, post-faint replacements
@@ -208,11 +208,11 @@ private:
     static void noteItem(ObservedPokemon& mon, const std::string& itemId);
 
     std::string ourSide_;
-    std::vector<ObservedPokemon> opponents_;                // reveal order
-    std::vector<OppActionRecord> oppActions_;               // their decisions in order
-    std::unordered_map<std::string, size_t> byNickname_;    // ident nickname -> index
+    std::vector<ObservedPokemon> opponents_;              // reveal order
+    std::vector<OppActionRecord> oppActions_;             // their decisions in order
+    std::unordered_map<std::string, size_t> byNickname_;  // ident nickname -> index
 
-    Boosts ourBoosts_, oppBoosts_;                          // active mons only
+    Boosts ourBoosts_, oppBoosts_;  // active mons only
     SideConditions ourConditions_, oppConditions_;
     std::string weather_;
     std::string terrain_;

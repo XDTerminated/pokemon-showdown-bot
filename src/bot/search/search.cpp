@@ -1,10 +1,10 @@
 #include "bot/search/search.h"
 
-#include "bot/search/search_internal.h"
-
 #include <algorithm>
 #include <cmath>
 #include <random>
+
+#include "bot/search/search_internal.h"
 
 namespace bot::search {
 
@@ -12,7 +12,6 @@ namespace {
 
 using battle::calc::DamageContext;
 using battle::calc::DamageEstimate;
-
 
 // --- poke-engine evaluator weights (see docs/strategy.md) ---
 constexpr double kAlive = 30, kHasItem = 10, kHidden = 140;  // hidden = alive+hp+item
@@ -46,7 +45,6 @@ double statusValue(const SimMon& m) {
     return 0;
 }
 
-
 double sideScore(const SimSide& side, const data::Dex& dex) {
     double score = 0;
     for (size_t i = 0; i < side.mons.size(); ++i) {
@@ -73,8 +71,8 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
             }
             if (isGrounded(m)) {
                 if (!magicGuard) monScore -= kSpikesLayer * side.cond.spikes;
-                if (side.cond.toxicSpikes > 0 && m.c.status.empty() &&
-                    !hasType(types, "Poison") && !hasType(types, "Steel")) {
+                if (side.cond.toxicSpikes > 0 && m.c.status.empty() && !hasType(types, "Poison") &&
+                    !hasType(types, "Steel")) {
                     monScore -= kTSpikes * side.cond.toxicSpikes;
                 }
                 if (side.cond.stickyWeb) monScore -= kWeb;
@@ -91,9 +89,9 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
             // bonus by survival so a 17%-HP mon's Take Heart isn't worth the
             // same +45 as a healthy sweeper's.
             const double survival = std::min(1.0, std::max(0, m.c.hpPercent) / 50.0);
-            score += survival * (boostValue(b.atk, 30) + boostValue(b.spa, 30) +
-                                 boostValue(b.spe, 30) + boostValue(b.def, 15) +
-                                 boostValue(b.spd, 15));
+            score +=
+                survival * (boostValue(b.atk, 30) + boostValue(b.spa, 30) + boostValue(b.spe, 30) +
+                            boostValue(b.def, 15) + boostValue(b.spd, 15));
             if (m.substitute) score += 40;
             if (m.leechSeed) score -= 30;
             if (m.confused) score -= 20;
@@ -126,8 +124,7 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
 // nothing, Fake Out / First Impression only work on the entry turn. A lock
 // that would leave NO move falls back to the full list (the sim's contract
 // is "never an empty side", and Struggle is not modeled).
-std::vector<Action> legalActions(const SimSide& side, bool allowSwitch,
-                                 const data::Dex& dex) {
+std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const data::Dex& dex) {
     std::vector<Action> actions;
     const SimMon& active = side.mons[side.active];
     if (!active.fainted()) {
@@ -136,8 +133,7 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch,
             // Terastallizing is a search action for EVERY move: defensive tera
             // alongside a status/utility click is a real line (the old
             // basePower>0 gate hid it from the search entirely).
-            if (side.teraAvailable && !side.teraUsed &&
-                !active.pendingTeraType.empty()) {
+            if (side.teraAvailable && !side.teraUsed && !active.pendingTeraType.empty()) {
                 actions.push_back({Action::Move, mId, 0, true});
             }
         };
@@ -170,8 +166,7 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch,
     }
     if (allowSwitch) {
         for (size_t i = 0; i < side.mons.size(); ++i) {
-            if (i != side.active && !side.mons[i].fainted() &&
-                !side.mons[i].rootSwitchVeto) {
+            if (i != side.active && !side.mons[i].fainted() && !side.mons[i].rootSwitchVeto) {
                 actions.push_back({Action::Switch, "", i, false});
             }
         }
@@ -199,9 +194,9 @@ double quickScore(const SimState& s, const Action& a, bool ours, const data::Dex
     ctx.weather = s.weather;
     ctx.terrain = s.terrain;
     ctx.defenderSide = &def.cond;  // screens count here like every other call site
-    double v = battle::calc::estimateDamage(atk.mons[atk.active].c, def.mons[def.active].c,
-                                            *m, dex, ctx)
-                   .expected();
+    double v =
+        battle::calc::estimateDamage(atk.mons[atk.active].c, def.mons[def.active].c, *m, dex, ctx)
+            .expected();
     // A Contrary mon's Leaf Storm-class drop is really setup: give the row
     // the same pruning protection a Swords Dance gets.
     if (atk.mons[atk.active].c.ability == "contrary" && m->selfBoostSum < 0) v += 45;
@@ -229,8 +224,7 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth);
 // target, hazards already up, healing at full...). These pollute the search:
 // under maximin their worst case often equals a real move's, so they must be
 // filtered out, not out-scored.
-bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
-                 const data::Dex& dex) {
+bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const data::Dex& dex) {
     const data::MoveData* m = dex.move(moveId);
     if (!m) return false;
     const SimSide& atkSide = ours ? s.us : s.them;
@@ -241,8 +235,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     // Delayed-move re-click while one is pending is a provable -fail (audit:
     // Future Sight clicked twice in a row). Checked before the damage branch —
     // Future Sight is a damaging move.
-    if ((moveId == "futuresight" || moveId == "doomdesire") &&
-        atkSide.futureSightPending > 0) {
+    if ((moveId == "futuresight" || moveId == "doomdesire") && atkSide.futureSightPending > 0) {
         return true;
     }
     if (moveId == "wish" && atkSide.wishPending > 0) return true;
@@ -266,9 +259,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     // need more than half HP, Clangorous Soul more than a third; Fake Out
     // and First Impression only work on the entry turn; Yawn / Taunt /
     // Encore into a target already under them fail.
-    if (moveId == "rest" &&
-        (user.c.hpPercent >= 100 || user.c.ability == "insomnia" ||
-         user.c.ability == "vitalspirit")) {
+    if (moveId == "rest" && (user.c.hpPercent >= 100 || user.c.ability == "insomnia" ||
+                             user.c.ability == "vitalspirit")) {
         return true;
     }
     if (moveId == "sleeptalk" && user.c.status != "slp") return true;
@@ -296,8 +288,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     // moves fail into Dark types (tera included).
     if (m->targetsFoe) {
         if (battle::calc::defenderImmuneToMove(target.c, *m, m->type)) return true;
-        if (user.c.ability == "prankster" &&
-            hasType(effectiveTypes(target.c), "Dark")) {
+        if (user.c.ability == "prankster" && hasType(effectiveTypes(target.c), "Dark")) {
             return true;
         }
     }
@@ -315,8 +306,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
             const battle::calc::DamageEstimate est =
                 battle::calc::estimateDamage(target.c, user.c, *tm, dex, ctx);
             incoming = std::max(incoming, est.maxPercent);
-            incomingTypical =
-                std::max(incomingTypical, est.expected() * tm->accuracyFraction());
+            incomingTypical = std::max(incomingTypical, est.expected() * tm->accuracyFraction());
         }
     }
 
@@ -328,12 +318,14 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
         // (toxic ramp + Leech Seed + their expected hit) is a death loop, not
         // recovery (audit: Recover repeated under Toxic until the mon dropped).
         const int healFrac = moveId == "rest" ? 100 : moveId == "strengthsap" ? 40 : 50;
-        const double gain =
-            std::min(100, user.c.hpPercent + healFrac) - user.c.hpPercent;
+        const double gain = std::min(100, user.c.hpPercent + healFrac) - user.c.hpPercent;
         double chip = incomingTypical;
-        if (user.c.status == "tox") chip += 6.25 * (user.toxCounter + 1);
-        else if (user.c.status == "psn") chip += 12;
-        else if (user.c.status == "brn") chip += 6;
+        if (user.c.status == "tox")
+            chip += 6.25 * (user.toxCounter + 1);
+        else if (user.c.status == "psn")
+            chip += 12;
+        else if (user.c.status == "brn")
+            chip += 6;
         if (user.leechSeed) chip += 12;
         if (gain <= chip) return true;
         // Rest's 2-turn self-sleep is a free setup window: never click it while
@@ -354,9 +346,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
         // A known Lum Berry cures anything the same turn; Chesto wakes sleep.
         if (target.c.item == "lumberry") return true;
         if (target.c.item == "chestoberry" && m->inflictsStatus == "slp") return true;
-        return !target.c.status.empty() ||
-               statusImmune(target, *m, m->inflictsStatus, dex, user.c.ability, s.terrain,
-                            s.weather);
+        return !target.c.status.empty() || statusImmune(target, *m, m->inflictsStatus, dex,
+                                                        user.c.ability, s.terrain, s.weather);
     }
     if (m->selfBoostSum > 0) {
         // Boost shelf-life vs a phazer: stacking a SECOND-plus stage into a
@@ -370,21 +361,20 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
                 if (isPhazeMove(mid)) targetPhazes = true;
             }
             const auto& ub = user.c.boosts;
-            const bool alreadyBoosted = ub.atk > 0 || ub.spa > 0 || ub.def > 0 ||
-                                        ub.spd > 0 || ub.spe > 0;
+            const bool alreadyBoosted =
+                ub.atk > 0 || ub.spa > 0 || ub.def > 0 || ub.spd > 0 || ub.spe > 0;
             if (targetPhazes && alreadyBoosted) return true;
         }
         // Offensive boosts are wasted against an Unaware wall.
-        if (target.c.ability == "unaware" &&
-            (m->selfBoostAtk > 0 || m->selfBoostSpa > 0) && m->selfBoostSpe <= 0) {
+        if (target.c.ability == "unaware" && (m->selfBoostAtk > 0 || m->selfBoostSpa > 0) &&
+            m->selfBoostSpe <= 0) {
             return true;
         }
         const auto& b = user.c.boosts;
-        const bool maxed = (m->selfBoostAtk <= 0 || b.atk >= 6) &&
-                           (m->selfBoostSpa <= 0 || b.spa >= 6) &&
-                           (m->selfBoostDef <= 0 || b.def >= 6) &&
-                           (m->selfBoostSpd <= 0 || b.spd >= 6) &&
-                           (m->selfBoostSpe <= 0 || b.spe >= 6);
+        const bool maxed =
+            (m->selfBoostAtk <= 0 || b.atk >= 6) && (m->selfBoostSpa <= 0 || b.spa >= 6) &&
+            (m->selfBoostDef <= 0 || b.def >= 6) && (m->selfBoostSpd <= 0 || b.spd >= 6) &&
+            (m->selfBoostSpe <= 0 || b.spe >= 6);
         return maxed;
     }
     if (moveId == "encore") {
@@ -405,8 +395,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
     if (moveId == "substitute") return user.substitute || user.c.hpPercent <= 25;
     if (moveId == "leechseed") {
         // Current typing decides the Grass immunity (tera included).
-        return target.leechSeed || target.substitute ||
-               hasType(effectiveTypes(target.c), "Grass");
+        return target.leechSeed || target.substitute || hasType(effectiveTypes(target.c), "Grass");
     }
     if (moveId == "reflect") return atkSide.cond.reflect;
     if (moveId == "lightscreen") return atkSide.cond.lightScreen;
@@ -417,8 +406,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId,
         // is damaging and never reaches here).
         const auto& c = atkSide.cond;
         const auto& d = defSide.cond;
-        return !(c.stealthRock || c.spikes > 0 || c.toxicSpikes > 0 || c.stickyWeb ||
-                 d.reflect || d.lightScreen || d.auroraVeil || !s.terrain.empty());
+        return !(c.stealthRock || c.spikes > 0 || c.toxicSpikes > 0 || c.stickyWeb || d.reflect ||
+                 d.lightScreen || d.auroraVeil || !s.terrain.empty());
     }
     return false;
 }
@@ -436,15 +425,12 @@ void dropUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours
 // Best expected damage (accuracy-weighted %) attacker's moves can do to
 // defender. Extracted from evaluate() so the sweep census is computable
 // outside it (root-band tightening, tests).
-double bestMoveDamagePct(const SimState& s, const SimMon& attacker,
-                         const SimMon& defender,
+double bestMoveDamagePct(const SimState& s, const SimMon& attacker, const SimMon& defender,
                          const std::vector<std::string>& moves,
-                         const battle::SideConditions* defSide,
-                         const data::Dex& dex) {
+                         const battle::SideConditions* defSide, const data::Dex& dex) {
     double best = 0;
     const std::string effWeather =
-        battle::calc::weatherNegated(attacker.c, defender.c) ? std::string()
-                                                             : s.weather;
+        battle::calc::weatherNegated(attacker.c, defender.c) ? std::string() : s.weather;
     for (const auto& mid : moves) {
         const data::MoveData* md = dex.move(mid);
         if (!md || md->category == data::MoveCategory::Status) continue;
@@ -452,10 +438,9 @@ double bestMoveDamagePct(const SimState& s, const SimMon& attacker,
         ctx.weather = s.weather;
         ctx.terrain = s.terrain;
         ctx.defenderSide = defSide;
-        best = std::max(best, battle::calc::estimateDamage(attacker.c, defender.c, *md,
-                                                           dex, ctx)
-                                      .expected() *
-                                  battle::calc::moveAccuracy(*md, effWeather, attacker.c));
+        best = std::max(
+            best, battle::calc::estimateDamage(attacker.c, defender.c, *md, dex, ctx).expected() *
+                      battle::calc::moveAccuracy(*md, effWeather, attacker.c));
     }
     return best;
 }
@@ -479,9 +464,8 @@ double sweepCensusOf(const SimState& s, const SimMon& threat, const SimSide& vic
     // census scale until unbreakable).
     if (contains(threat.moves, "storedpower") || contains(threat.moves, "powertrip")) {
         const auto& b = threat.c.boosts;
-        const int totalPos = std::max(0, b.atk) + std::max(0, b.def) +
-                             std::max(0, b.spa) + std::max(0, b.spd) +
-                             std::max(0, b.spe);
+        const int totalPos = std::max(0, b.atk) + std::max(0, b.def) + std::max(0, b.spa) +
+                             std::max(0, b.spd) + std::max(0, b.spe);
         offStages = std::max(offStages, totalPos / 2);
     }
     if (threat.c.boosts.spe > 0) {
@@ -502,8 +486,10 @@ double sweepCensusOf(const SimState& s, const SimMon& threat, const SimSide& vic
         // is a whole mon on the ledger, a 2HKO nearly half of one. Bounded
         // by the stake, so the fee can never reward sacking the victim.
         const double stake = kAlive + std::max(0, mon.c.hpPercent);
-        if (dmg >= mon.c.hpPercent) penalty += stake;
-        else if (2 * dmg >= mon.c.hpPercent) penalty += 0.45 * stake;
+        if (dmg >= mon.c.hpPercent)
+            penalty += stake;
+        else if (2 * dmg >= mon.c.hpPercent)
+            penalty += 0.45 * stake;
     }
     const double scale = std::clamp(0.45 + 0.15 * offStages, 0.45, 1.0);
     const double survival = std::clamp(threat.c.hpPercent / 60.0, 0.15, 1.0);
@@ -555,13 +541,11 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
     // opponent controls regardless of our action (spread ~ 0). Without this,
     // one unavoidable bad outcome flattens every row's worst case and the
     // decision degenerates into arbitrary play (research: pick_safest filter).
-    std::vector<std::vector<double>> matrix(ours.size(),
-                                            std::vector<double>(theirs.size()));
+    std::vector<std::vector<double>> matrix(ours.size(), std::vector<double>(theirs.size()));
     for (size_t i = 0; i < ours.size(); ++i) {
         for (size_t j = 0; j < theirs.size(); ++j) {
             const SimState next = simulateTurn(s, ours[i], theirs[j], dex);
-            matrix[i][j] =
-                depth <= 1 ? evaluate(next, dex) : searchValue(next, dex, depth - 1);
+            matrix[i][j] = depth <= 1 ? evaluate(next, dex) : searchValue(next, dex, depth - 1);
         }
     }
     std::vector<size_t> cols;
@@ -589,8 +573,7 @@ SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool ro
             result.value = worst;
         }
         // Track the best NON-SWITCH row for the agent's anti-churn tiebreak.
-        if (ours[i].kind == Action::Move &&
-            (!result.hasBestMove || worst > result.bestMoveValue)) {
+        if (ours[i].kind == Action::Move && (!result.hasBestMove || worst > result.bestMoveValue)) {
             result.hasBestMove = true;
             result.bestMove = ours[i];
             result.bestMoveValue = worst;
@@ -642,7 +625,6 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth) {
 }
 
 }  // namespace
-
 
 double evaluate(const SimState& s, const data::Dex& dex) {
     double score = sideScore(s.us, dex) - sideScore(s.them, dex);
@@ -697,8 +679,7 @@ double evaluate(const SimState& s, const data::Dex& dex) {
     // (audit: an Arboliva Sub/Protect/Leech loop and an Illumise Roost loop
     // took 10 mons across 2 games at positive eval).
     if (!ourActive.fainted() && !oppActive.fainted()) {
-        const double ourBest =
-            bestMoveDamage(ourActive, oppActive, ourActive.moves, &s.them.cond);
+        const double ourBest = bestMoveDamage(ourActive, oppActive, ourActive.moves, &s.them.cond);
         bool oppHeals = oppActive.healThreat;
         // Drain-as-recovery: a >=2-offensive-stage attacker's drain moves
         // sustain it at Roost pace (the +3 SpA Draining Kiss sweep).
@@ -720,9 +701,12 @@ double evaluate(const SimState& s, const data::Dex& dex) {
         // Seed) is part of the no-progress ledger — out-chipping their
         // Leftovers while bleeding faster than that is still a stall loss.
         double ourResidual = 0;
-        if (ourActive.c.status == "psn") ourResidual += 12;
-        else if (ourActive.c.status == "brn") ourResidual += 6;
-        else if (ourActive.c.status == "tox") ourResidual += 6.25 * (ourActive.toxCounter + 1);
+        if (ourActive.c.status == "psn")
+            ourResidual += 12;
+        else if (ourActive.c.status == "brn")
+            ourResidual += 6;
+        else if (ourActive.c.status == "tox")
+            ourResidual += 6.25 * (ourActive.toxCounter + 1);
         if (ourActive.leechSeed) ourResidual += 12;
         if (ourBest < recovery + ourResidual && 3.0 * ourBest < oppActive.c.hpPercent) {
             score -= 120;
@@ -785,8 +769,7 @@ double evaluate(const SimState& s, const data::Dex& dex) {
                     if (md->selfBoostSpd > 0) headroom += std::max(0, 6 - ob.spd);
                     if (md->selfBoostSpe > 0) headroom += std::max(0, 6 - ob.spe);
                     projectedStages =
-                        std::max(projectedStages,
-                                 std::min({9, 3 * md->selfBoostSum, headroom}));
+                        std::max(projectedStages, std::min({9, 3 * md->selfBoostSum, headroom}));
                 }
             }
             // Union setup sampled out of this world's set: assume a 2-stage
@@ -827,8 +810,7 @@ double evaluate(const SimState& s, const data::Dex& dex) {
     // one stage up) − sweepPenalty(enemy now), 0, 150). The old flat ±25
     // never moved a decision (2 denial clicks in 109 audited games vs the
     // opponents' 26). Mirrored so symmetric openings stay at ~0.
-    const auto denialBonus = [&](const SimMon& own, const SimMon& enemy,
-                                 const SimSide& ownSide) {
+    const auto denialBonus = [&](const SimMon& own, const SimMon& enemy, const SimSide& ownSide) {
         if (own.fainted() || enemy.fainted()) return 0.0;
         bool enemySetsUp = enemy.setupThreat;
         for (const auto& mid : enemy.moves) {
@@ -863,8 +845,8 @@ double evaluate(const SimState& s, const data::Dex& dex) {
             if (mid == "bodypress") bodyPress = true;
         }
         if (bodyPress) boosted.c.boosts.def = clampStage(boosted.c.boosts.def + 1);
-        return std::clamp(sweepPenalty(boosted, ownSide) - sweepPenalty(enemy, ownSide),
-                          0.0, 150.0);
+        return std::clamp(sweepPenalty(boosted, ownSide) - sweepPenalty(enemy, ownSide), 0.0,
+                          150.0);
     };
     if (!ourActive.fainted() && !oppActive.fainted()) {
         score += denialBonus(ourActive, oppActive, s.us);
@@ -887,13 +869,11 @@ double activeSweepCensus(const SimState& s, const data::Dex& dex) {
     return sweepCensusOf(s, oppActive, s.us, dex);
 }
 
-
 SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth) {
     return maximin(s, dex, std::max(1, depth), true);
 }
 
-std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch,
-                                    const data::Dex& dex) {
+std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex) {
     return legalActions(side, allowSwitch, dex);
 }
 

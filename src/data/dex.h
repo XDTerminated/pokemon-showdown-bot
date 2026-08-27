@@ -31,7 +31,7 @@ struct MoveData {
     // Randbats hands every move maximum PP (3 PP Ups): floor(base * 8 / 5).
     int maxPp() const { return pp > 0 ? pp * 8 / 5 : 0; }
     int priority = 0;
-    int selfBoostSum = 0;         // net stat stages a self-targeted move grants (+2 for SD)
+    int selfBoostSum = 0;  // net stat stages a self-targeted move grants (+2 for SD)
     int selfBoostAtk = 0, selfBoostSpa = 0, selfBoostDef = 0, selfBoostSpd = 0,
         selfBoostSpe = 0;         // per-stat breakdown of the above
     std::string inflictsStatus;   // "brn" (Will-O-Wisp), "par", "tox", "slp", ...
@@ -49,19 +49,19 @@ struct MoveData {
         secondaryTargetSpd = 0, secondaryTargetSpe = 0;
     int targetBoostAtk = 0, targetBoostDef = 0, targetBoostSpa = 0, targetBoostSpd = 0,
         targetBoostSpe = 0;
-    double recoilFraction = 0;    // fraction of damage dealt taken as recoil
-    bool hasCrashDamage = false;  // High Jump Kick class: 50% max HP on a miss
-    double drainFraction = 0;     // fraction of damage dealt healed back
-    int fixedDamage = 0;          // flat-damage moves ("damage": 40 for Dragon Rage)
-    bool damageIsLevel = false;   // "damage": "level" (Seismic Toss, Night Shade)
-    double expectedHits = 1;      // 3.1667 for 2-5 multihit moves
+    double recoilFraction = 0;      // fraction of damage dealt taken as recoil
+    bool hasCrashDamage = false;    // High Jump Kick class: 50% max HP on a miss
+    double drainFraction = 0;       // fraction of damage dealt healed back
+    int fixedDamage = 0;            // flat-damage moves ("damage": 40 for Dragon Rage)
+    bool damageIsLevel = false;     // "damage": "level" (Seismic Toss, Night Shade)
+    double expectedHits = 1;        // 3.1667 for 2-5 multihit moves
     bool variableMultihit = false;  // 2-5-hit move: Loaded Dice / Skill Link change the count
-    bool makesContact = false;    // Rocky Helmet / Rough Skin punishment
+    bool makesContact = false;      // Rocky Helmet / Rough Skin punishment
     bool isBite = false, isPunch = false, isSlicing = false, isPulse = false;
-    bool isPowder = false;        // flags.powder: blocked by Grass / Overcoat / Goggles
-    bool isBullet = false;        // flags.bullet: blocked by Bulletproof
-    bool isSound = false;         // flags.sound: blocked by Soundproof
-    bool targetsFoe = false;      // targets an opposing mon (not self/side/field)
+    bool isPowder = false;    // flags.powder: blocked by Grass / Overcoat / Goggles
+    bool isBullet = false;    // flags.bullet: blocked by Bulletproof
+    bool isSound = false;     // flags.sound: blocked by Soundproof
+    bool targetsFoe = false;  // targets an opposing mon (not self/side/field)
     // Aimed only at the user / its own side (Roost, Swords Dance, Reflect):
     // the one class of move an opposing Pressure does NOT double-charge.
     // Hazards (foeSide), weather (all) and every attack DO get charged.
@@ -74,11 +74,11 @@ struct MoveData {
     // ... included): what Sheer Force deletes for its 1.3x. The three chance
     // fields above only cover the effects the sim models.
     bool hasSecondaries = false;
-    bool willCrit = false;         // Wicked Blow / Surging Strikes / Flower Trick: always crits
-    bool multiaccuracy = false;    // each hit rolls accuracy; the move stops on a miss
-    bool userFaints = false;       // Explosion class ("selfdestruct": always / ifHit)
-    bool needsRecharge = false;    // Hyper Beam class (flags.recharge)
-    bool isWind = false;           // flags.wind: Wind Rider immunity
+    bool willCrit = false;       // Wicked Blow / Surging Strikes / Flower Trick: always crits
+    bool multiaccuracy = false;  // each hit rolls accuracy; the move stops on a miss
+    bool userFaints = false;     // Explosion class ("selfdestruct": always / ifHit)
+    bool needsRecharge = false;  // Hyper Beam class (flags.recharge)
+    bool isWind = false;         // flags.wind: Wind Rider immunity
     bool hasSecondaryEffect() const {
         return secondaryChance > 0 || flinchChance > 0 || targetDropChance > 0;
     }
@@ -92,16 +92,16 @@ struct ItemData {
 };
 
 struct AbilityData {
-    std::string name;       // "Intimidate"
+    std::string name;  // "Intimidate"
     std::string shortDesc;
 };
 
 struct RandbatsRole {
-    std::string name;                     // "Fast Attacker", "Bulky Setup", ...
-    std::vector<std::string> moves;       // move ids
+    std::string name;                // "Fast Attacker", "Bulky Setup", ...
+    std::vector<std::string> moves;  // move ids
     std::vector<std::string> teraTypes;
-    std::vector<std::string> abilities;   // display names
-    std::vector<std::string> items;       // display names
+    std::vector<std::string> abilities;  // display names
+    std::vector<std::string> items;      // display names
 };
 
 // Everything a species can run in gen9randombattle.
@@ -126,9 +126,7 @@ public:
     const RandbatsSet* randbats(const std::string& nameOrId) const;
     // Full randbats table, keyed by species id: the hidden-team world sampler
     // draws uniformly over every species the format can generate.
-    const std::unordered_map<std::string, RandbatsSet>& allRandbats() const {
-        return randbats_;
-    }
+    const std::unordered_map<std::string, RandbatsSet>& allRandbats() const { return randbats_; }
     const ItemData* item(const std::string& nameOrId) const;
     const AbilityData* ability(const std::string& nameOrId) const;
 

@@ -1,32 +1,30 @@
 // SmartAgent: switch candidate scoring and selection.
 // Split from smart_agent.cpp; pure relocation.
 
-#include "bot/agent/smart_agent.h"
-
 #include <algorithm>
 #include <map>
 
-#include "bot/search/search.h"
+#include "bot/agent/smart_agent.h"
 #include "bot/agent/smart_agent_internal.h"
+#include "bot/search/search.h"
 #include "util/ids.h"
 
 namespace bot {
 
-std::string SmartAgent::pickSwitch(const battle::Request& req,
-                                   const battle::BattleState& state) {
+std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::BattleState& state) {
     const battle::ObservedPokemon* opp = state.opponentActive();
     lastPWin_ = contextPWin(req, state, 0.0);
 
     struct Candidate {
         size_t index;
         double score;
-        bool doomed;            // expected incoming over the move union kills it on arrival
-        double survivalMargin;  // HP left after blended incoming + hazards (<= 0: doomed)
-        double chip = 0;        // best expected attack into their active
-        int revenge;            // revengeBonus vs their active (>0: preserve, don't sack)
-        bool outspeeds = false; // faster than their active (after Sticky Web)
-        bool fourXWeak = false; // 4x weak to their active's revealed STAB
-        double thrTypical = 0;  // incoming threat numbers (decision logging)
+        bool doomed;             // expected incoming over the move union kills it on arrival
+        double survivalMargin;   // HP left after blended incoming + hazards (<= 0: doomed)
+        double chip = 0;         // best expected attack into their active
+        int revenge;             // revengeBonus vs their active (>0: preserve, don't sack)
+        bool outspeeds = false;  // faster than their active (after Sticky Web)
+        bool fourXWeak = false;  // 4x weak to their active's revealed STAB
+        double thrTypical = 0;   // incoming threat numbers (decision logging)
         double thrMax = 0;
     };
     // Utility switch-in pricing, hoisted (candidate-independent): the averted
@@ -41,9 +39,9 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
         }
         oppItemDependent = !opp->item.empty() || !oppPred.possibleItems.empty();
         if (oppSetsUp || oppItemDependent) {
-            avertedCensus = std::clamp(sweepPenalty(*opp, req.team, state, 1) -
-                                           sweepPenalty(*opp, req.team, state),
-                                       0.0, 150.0);
+            avertedCensus = std::clamp(
+                sweepPenalty(*opp, req.team, state, 1) - sweepPenalty(*opp, req.team, state), 0.0,
+                150.0);
         }
     }
     std::vector<Candidate> cands;
@@ -86,8 +84,8 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
             Combatant cand = ourCombatant(slot, state, false);
             applyStickyWebOnEntry(cand, state.ourConditions());  // it arrives at -1 Spe
             const Combatant oppC = opponentCombatant(*opp, state, predicted);
-            if (battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind,
-                                             state.weather(), state.terrain()) >
+            if (battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind, state.weather(),
+                                             state.terrain()) >
                 battle::calc::effectiveSpeed(oppC, state.opponentConditions().tailwind,
                                              state.weather(), state.terrain())) {
                 score += 30;
@@ -109,8 +107,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
             // Hard answer: its best attack removes >=90% of their current HP
             // AND it gets to act (outspeeds, or survives the arrival hit) —
             // the counter must outrank a bigger raw chip that dies first.
-            if (chip >= 0.9 * opp->hpPercent() &&
-                (outspeeds || survivalMargin > 0)) {
+            if (chip >= 0.9 * opp->hpPercent() && (outspeeds || survivalMargin > 0)) {
                 score += 70;
             }
             // Utility switch-in: denial tools vs a setup threat, or Knock Off
@@ -124,8 +121,8 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
                 score += avertedCensus;
             }
         }
-        cands.push_back({i, score, doomed, survivalMargin, chipDamage, revenge,
-                         outspeeds, fourXWeak, thrTypical, thrMax});
+        cands.push_back({i, score, doomed, survivalMargin, chipDamage, revenge, outspeeds,
+                         fourXWeak, thrTypical, thrMax});
     }
     if (cands.empty()) {
         lastDecision_ = "bailout: no switch candidates";
@@ -184,8 +181,8 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
             if (aFresh != bFresh) return !aFresh;  // never sack a healthy mon first
             const bool aChips = a.chip > 0 && survivesToMove(a);
             const bool bChips = b.chip > 0 && survivesToMove(b);
-            if (aChips != bChips) return aChips;   // prefer a sack that still chips
-            return hp(a) < hp(b);                  // lowest HP goes
+            if (aChips != bChips) return aChips;  // prefer a sack that still chips
+            return hp(a) < hp(b);                 // lowest HP goes
         };
         // Never sack the ONLY mon whose best attack covers >=90% of the
         // win-condition's HP: it is the answer, everything else is fodder.
@@ -209,7 +206,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req,
         };
         const Candidate* sack = nullptr;
         for (const auto& c : cands) {
-            if (c.revenge > 0) continue;  // preserve: it can KO them later
+            if (c.revenge > 0) continue;                        // preserve: it can KO them later
             if (cands.size() > 1 && isOnlyAnswer(c)) continue;  // preserve the answer
             if (sackedBefore && !earns(c)) continue;
             if (!sack || betterSack(c, *sack)) sack = &c;

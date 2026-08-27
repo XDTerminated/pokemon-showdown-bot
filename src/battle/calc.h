@@ -27,10 +27,10 @@ struct Combatant {
     std::vector<std::string> types;  // original typing
     std::string teraType;            // non-empty once terastallized
     Boosts boosts;
-    std::string status;              // "brn" halves physical attack damage
-    int hpPercent = 100;             // current HP as % of max
-    std::string ability;             // ability id, "" if unknown
-    std::string item;                // item id, "" if none/unknown
+    std::string status;   // "brn" halves physical attack damage
+    int hpPercent = 100;  // current HP as % of max
+    std::string ability;  // ability id, "" if unknown
+    std::string item;     // item id, "" if none/unknown
     // An empty `item` is AMBIGUOUS on the opponent's side: it means "none OR
     // not yet pinned down", and in randbats every set carries one. This says
     // we positively KNOW the mon is holding nothing — its item was consumed or
@@ -40,18 +40,18 @@ struct Combatant {
     // Booster Energy already consumed on entry: the Protosynthesis / Quark
     // Drive boost persists until the mon leaves even though the item is gone.
     bool boosterActivated = false;
-    bool nfe = false;                // Eviolite eligibility
-    double weightKg = 0;             // species weight (Grass Knot / Heavy Slam classes)
+    bool nfe = false;     // Eviolite eligibility
+    double weightKg = 0;  // species weight (Grass Knot / Heavy Slam classes)
     // Mimikyu only: Disguise already broken. While intact, the first hit only
     // busts the disguise (1/8 max HP); the sim flips this after the first hit.
     bool disguiseBusted = false;
 };
 
 struct DamageContext {
-    std::string weather;                        // "RainDance", "SunnyDay", "Sandstorm", "Snow"
-    std::string terrain;                        // "psychicterrain", "electricterrain", ...
+    std::string weather;                           // "RainDance", "SunnyDay", "Sandstorm", "Snow"
+    std::string terrain;                           // "psychicterrain", "electricterrain", ...
     const SideConditions* defenderSide = nullptr;  // screens on the defender's side
-    bool defenderSwitchedIn = false;            // Stakeout doubles into switch-ins
+    bool defenderSwitchedIn = false;               // Stakeout doubles into switch-ins
 };
 
 // Not Flying-type / Levitate / Air Balloon (terrain and grounded-hazard checks).

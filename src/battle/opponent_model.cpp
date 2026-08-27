@@ -37,9 +37,9 @@ bool roleCompatible(const data::RandbatsRole& role, const ObservedPokemon& mon) 
     // revealed outside a Trick (originalItem). A Tricked-in item says nothing
     // about the set; an item never seen before a Trick leaves no evidence.
     const std::string& itemId = !mon.originalItem.empty() ? mon.originalItem
-                                : mon.itemSwapped          ? std::string()
-                                : !mon.item.empty()        ? mon.item
-                                                           : mon.lastItem;
+                                : mon.itemSwapped         ? std::string()
+                                : !mon.item.empty()       ? mon.item
+                                                          : mon.lastItem;
     if (!itemId.empty() && !containsId(role.items, itemId)) return false;
     if (!mon.teraType.empty() && !contains(role.teraTypes, mon.teraType)) return false;
     return true;
@@ -58,8 +58,7 @@ bool isAttackMove(const data::MoveData* m) {
 // `teamExcluded` removes ids (Stealth Rock / Sticky Web already covered by a
 // teammate) from the RANDOM fill only — forced/seeded moves stay.
 std::vector<std::string> drawRoleMoves(const data::RandbatsRole& role,
-                                       std::vector<std::string> moves,
-                                       const std::string& teraType,
+                                       std::vector<std::string> moves, const std::string& teraType,
                                        const std::vector<std::string>& teamExcluded,
                                        const data::Dex& dex, std::mt19937& rng) {
     const bool bulkySupport = role.name == "Bulky Support";
@@ -165,17 +164,15 @@ std::string familyKey(const std::string& displayName) {
 }
 
 constexpr const char* kAllTypes[] = {
-    "Normal", "Fire",  "Water",   "Electric", "Grass",  "Ice",    "Fighting",
-    "Poison", "Ground", "Flying", "Psychic",  "Bug",    "Rock",   "Ghost",
-    "Dragon", "Dark",  "Steel",   "Fairy"};
+    "Normal", "Fire",    "Water", "Electric", "Grass", "Ice",    "Fighting", "Poison", "Ground",
+    "Flying", "Psychic", "Bug",   "Rock",     "Ghost", "Dragon", "Dark",     "Steel",  "Fairy"};
 
 // A revealed move whose self-initiated clicks (BattleState's moveUses ledger)
 // have reached randbats max PP (base * 8/5 — randbats hands out full PP Ups)
 // cannot be pressed again. Clicks made into our Pressure (moveUsesPressured)
 // cost a second PP unless the move only targets the user/its side. std::min
 // guards: test-built ObservedPokemon may carry moves without parallel ledgers.
-bool ppExhausted(const ObservedPokemon& mon, const std::string& moveId,
-                 const data::Dex& dex) {
+bool ppExhausted(const ObservedPokemon& mon, const std::string& moveId, const data::Dex& dex) {
     const size_t n = std::min(mon.moves.size(), mon.moveUses.size());
     for (size_t i = 0; i < n; ++i) {
         if (mon.moves[i] != moveId) continue;
@@ -242,11 +239,9 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
                 firstRole = false;
             } else {
                 predicted.guaranteedMoves.erase(
-                    std::remove_if(predicted.guaranteedMoves.begin(),
-                                   predicted.guaranteedMoves.end(),
-                                   [&role](const std::string& m) {
-                                       return !contains(role.moves, m);
-                                   }),
+                    std::remove_if(
+                        predicted.guaranteedMoves.begin(), predicted.guaranteedMoves.end(),
+                        [&role](const std::string& m) { return !contains(role.moves, m); }),
                     predicted.guaranteedMoves.end());
             }
         }
@@ -272,8 +267,7 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
                 std::remove(predicted.possibleItems.begin(), predicted.possibleItems.end(),
                             std::string("heavydutyboots")),
                 predicted.possibleItems.end());
-        } else if (mon.enteredWithHazards &&
-                   contains(predicted.possibleItems, "heavydutyboots") &&
+        } else if (mon.enteredWithHazards && contains(predicted.possibleItems, "heavydutyboots") &&
                    !containsId(predicted.possibleAbilities, "magicguard")) {
             predicted.possibleItems = {"heavydutyboots"};
         }
@@ -282,8 +276,7 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
     // A known Choice item locks them into their last-used move until they switch.
     const std::string& knownItem = mon.item;
     if (!mon.lastMove.empty() &&
-        (knownItem == "choiceband" || knownItem == "choicespecs" ||
-         knownItem == "choicescarf")) {
+        (knownItem == "choiceband" || knownItem == "choicespecs" || knownItem == "choicescarf")) {
         predicted.possibleMoves = {mon.lastMove};
         predicted.guaranteedMoves = {mon.lastMove};
     }
@@ -324,8 +317,8 @@ SampledRevealed sampleRevealedSet(const ObservedPokemon& mon, const data::Dex& d
         }
         // A knocked-off / consumed item is gone: never re-issue one.
         if (out.item.empty() && mon.lastItem.empty() && !role.items.empty()) {
-            out.item = util::toId(role.items[std::uniform_int_distribution<size_t>(
-                0, role.items.size() - 1)(rng)]);
+            out.item = util::toId(
+                role.items[std::uniform_int_distribution<size_t>(0, role.items.size() - 1)(rng)]);
         }
     }
     // Same single-source exhaustion filter as predictSet (see
@@ -388,12 +381,12 @@ std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>
 
     for (int slot = 0; slot < hiddenCount; ++slot) {
         for (int attempt = 0; attempt < 80; ++attempt) {
-            const std::string& family = familyNames[std::uniform_int_distribution<size_t>(
-                0, familyNames.size() - 1)(rng)];
+            const std::string& family =
+                familyNames[std::uniform_int_distribution<size_t>(0, familyNames.size() - 1)(rng)];
             if (contains(families, family)) continue;  // species/sister clause
             const auto& formes = byFamily[family];
-            const auto& kv = *formes[std::uniform_int_distribution<size_t>(
-                0, formes.size() - 1)(rng)];
+            const auto& kv =
+                *formes[std::uniform_int_distribution<size_t>(0, formes.size() - 1)(rng)];
             const data::RandbatsSet& set = kv.second;
             const data::Species* sp = dex.species(kv.first);
             if (!sp) continue;
@@ -402,8 +395,7 @@ std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>
                 if (typeCount[t] >= 2) ok = false;
             }
             for (const char* atk : kAllTypes) {  // <= 3 weak per shared type
-                if (ok && dex.effectiveness(atk, sp->types) > 1.0 &&
-                    weakCount[atk] >= 3) {
+                if (ok && dex.effectiveness(atk, sp->types) > 1.0 && weakCount[atk] >= 3) {
                     ok = false;
                 }
             }
@@ -416,8 +408,8 @@ std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>
                 roles.push_back(&r);
             }
             if (roles.empty()) continue;
-            const data::RandbatsRole& role = *roles[std::uniform_int_distribution<size_t>(
-                0, roles.size() - 1)(rng)];
+            const data::RandbatsRole& role =
+                *roles[std::uniform_int_distribution<size_t>(0, roles.size() - 1)(rng)];
             std::string tera;
             if (!role.teraTypes.empty()) {
                 tera = role.teraTypes[std::uniform_int_distribution<size_t>(
@@ -435,8 +427,7 @@ std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>
             if (available < static_cast<int>(std::min<size_t>(4, role.moves.size()))) {
                 continue;
             }
-            std::vector<std::string> moves =
-                drawRoleMoves(role, {}, tera, excluded, dex, rng);
+            std::vector<std::string> moves = drawRoleMoves(role, {}, tera, excluded, dex, rng);
             bool violates = false;
             for (const auto& ex : excluded) {
                 if (contains(moves, ex)) violates = true;

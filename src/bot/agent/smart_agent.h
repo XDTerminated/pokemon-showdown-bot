@@ -31,8 +31,8 @@ class SmartAgent {
 public:
     // useMcts: decide via MCTS over sampled opponent worlds (the production
     // engine); otherwise depth-limited maximin (tests, "smart" agent).
-    SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts = false,
-               int searchTimeMs = 2500, int sampleWorlds = 4, bool leafNet = false);
+    SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts = false, int searchTimeMs = 2500,
+               int sampleWorlds = 4, bool leafNet = false);
 
     // Reseed the agent's own RNG (world sampling, root ties): tests use it to
     // make a decision reproducible. The search TUs keep thread-local
@@ -83,8 +83,8 @@ public:
     // a phantom bench filling every hidden slot. The returned world's
     // hiddenCount is 0: the flat kHidden placeholder is never consulted in
     // sampled worlds — root and leaf evals price the same material.
-    search::SimState sampleWorld(const search::SimState& sim,
-                                 const battle::BattleState& state, int worldIndex);
+    search::SimState sampleWorld(const search::SimState& sim, const battle::BattleState& state,
+                                 int worldIndex);
 
     // Tera spend gate on a search-chosen tera (public for tests): block only
     // when the calibrated P(win) at the current context (win_prob.h, v = the
@@ -105,8 +105,7 @@ public:
     // `onlyMoves` restricts the pick to non-switch rows (the anti-churn
     // tiebreak's best-move row). Returns -1 when nothing qualifies.
     static int pickEndgameRow(const std::vector<std::pair<search::Action, double>>& rows,
-                              const search::SimState& sim, const data::Dex& dex,
-                              bool onlyMoves);
+                              const search::SimState& sim, const data::Dex& dex, bool onlyMoves);
 
     // Revenge-kill capability of `slot` vs the opponent's active: +60 when it
     // outspeeds and its best expected attack covers their current HP, +45 when
@@ -129,8 +128,8 @@ public:
     // our best attack from ANY living mon, 0.45x the living team stake is
     // added (a Cosmic Power Deoxys registered zero census in a 6-0).
     double sweepPenalty(const battle::ObservedPokemon& opp,
-                        const std::vector<battle::TeamSlot>& team,
-                        const battle::BattleState& state, int extraOffStages = 0) const;
+                        const std::vector<battle::TeamSlot>& team, const battle::BattleState& state,
+                        int extraOffStages = 0) const;
 
     // Defensive tera check over the opponent's possible-move UNION (public for
     // tests): some union move is super-effective into `ourTypes` and
@@ -158,11 +157,9 @@ public:
     // move that KOs without it) > sweepDenial (which bypasses the gate, the
     // status-move suppression, and the benefit thresholds) > gate > status >
     // convertsKO/flipsDefense/breaks2HKO > noBenefit.
-    bool teraDiscipline(const data::MoveData& md,
-                        const battle::calc::DamageEstimate& dmg,
-                        const battle::calc::DamageEstimate& teraDmg, int oppHp,
-                        bool flipsDefense, bool breaks2HKO, bool sweepDenial,
-                        bool gateBlocked);
+    bool teraDiscipline(const data::MoveData& md, const battle::calc::DamageEstimate& dmg,
+                        const battle::calc::DamageEstimate& teraDmg, int oppHp, bool flipsDefense,
+                        bool breaks2HKO, bool sweepDenial, bool gateBlocked);
 
     // Breakability gate for the sack branches (public for tests): best
     // expected chip per turn from ANY living mon vs `opp` minus its per-turn
@@ -213,8 +210,7 @@ private:
                                               const battle::PredictedSet& predicted) const;
     // targetSwitchingIn: the hit lands on a switch-in (Stakeout doubles it).
     Threat opponentThreat(const battle::ObservedPokemon& opp, const battle::TeamSlot& target,
-                          const battle::BattleState& state,
-                          bool targetSwitchingIn = false) const;
+                          const battle::BattleState& state, bool targetSwitchingIn = false) const;
     // Our damage with `move`, pessimistic over the defender's possible abilities/items.
     battle::calc::DamageEstimate ourDamage(const battle::calc::Combatant& attacker,
                                            const battle::ObservedPokemon& opp,
@@ -226,8 +222,7 @@ private:
     double bestAttackFrom(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
                           const battle::BattleState& state,
                           const battle::Request* req = nullptr) const;
-    double hazardEntryCost(const battle::TeamSlot& slot,
-                           const battle::BattleState& state) const;
+    double hazardEntryCost(const battle::TeamSlot& slot, const battle::BattleState& state) const;
     std::string pickSwitch(const battle::Request& req, const battle::BattleState& state);
     // Calibrated P(win) (win_prob.h) at the CURRENT decision context — alive
     // counts (opponent side includes hidden slots), both actives' HP %, turn,
@@ -237,8 +232,8 @@ private:
     // The logistic calibration, kept for counterfactual DELTAS (sack/churn
     // gates compare P(v) vs P(v - pen); the value-head net barely responds
     // to a pure v-shift, which silently disarmed those gates).
-    double contextPWinLogistic(const battle::Request& req,
-                               const battle::BattleState& state, double v) const;
+    double contextPWinLogistic(const battle::Request& req, const battle::BattleState& state,
+                               double v) const;
     // Census-implied P(win) cost of the opponent's active sweeping:
     // P(v) - P(v - sweepPenalty) at the current context. > 0.08 replaces the
     // old raw sweepPenalty > 80 trigger for the sack/withdraw branches.

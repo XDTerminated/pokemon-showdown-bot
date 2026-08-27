@@ -41,19 +41,16 @@ inline constexpr double kHazOpp = 0.09590951912819767;
 
 // haz = 2*SR + spikes + tspikes + web (the calibration's hazard scoring).
 inline double hazardScore(const battle::SideConditions& c) {
-    return 2.0 * (c.stealthRock ? 1 : 0) + c.spikes + c.toxicSpikes +
-           (c.stickyWeb ? 1 : 0);
+    return 2.0 * (c.stealthRock ? 1 : 0) + c.spikes + c.toxicSpikes + (c.stickyWeb ? 1 : 0);
 }
 
-inline double winProbability(double v, int ourAlive, int oppAlive, double ourHpPct,
-                             double oppHpPct, int turn, int hiddenCount,
-                             double hazOur, double hazOpp) {
+inline double winProbability(double v, int ourAlive, int oppAlive, double ourHpPct, double oppHpPct,
+                             int turn, int hiddenCount, double hazOur, double hazOpp) {
     using namespace winprob;
     const double vc = std::clamp(v, -kVClip, kVClip);
-    const double z = kIntercept + kVc * vc + kMatDiff * (ourAlive - oppAlive) +
-                     kOurHp * ourHpPct + kOppHp * oppHpPct + kTurn * turn +
-                     kVxTurn * (vc * turn / 100.0) + kHidden * hiddenCount +
-                     kHazOur * hazOur + kHazOpp * hazOpp;
+    const double z = kIntercept + kVc * vc + kMatDiff * (ourAlive - oppAlive) + kOurHp * ourHpPct +
+                     kOppHp * oppHpPct + kTurn * turn + kVxTurn * (vc * turn / 100.0) +
+                     kHidden * hiddenCount + kHazOur * hazOur + kHazOpp * hazOpp;
     return 1.0 / (1.0 + std::exp(-z));
 }
 

@@ -34,8 +34,7 @@ public:
                      const battle::BattleState& state, const std::string& choice,
                      const std::string& reason, double searchValue, double searchDelta,
                      bool teraProposed = false, const std::string& teraClause = "",
-                     double threatTypical = -1, double threatMax = -1,
-                     double pwin = -1);
+                     double threatTypical = -1, double threatMax = -1, double pwin = -1);
 
     // One line per finished battle: {"type":"result","battle":...,"result":"W"|"L"|"T"}.
     void logResult(const std::string& battleId, const std::string& result);

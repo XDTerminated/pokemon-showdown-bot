@@ -8,9 +8,9 @@
 Config Config::load(const std::string& path) {
     std::ifstream file(path);
     if (!file) {
-        throw std::runtime_error(
-            "Could not open config file '" + path +
-            "'. Copy config/config.example.json to config/config.json and fill in your credentials.");
+        throw std::runtime_error("Could not open config file '" + path +
+                                 "'. Copy config/config.example.json to config/config.json and "
+                                 "fill in your credentials.");
     }
 
     nlohmann::json j;

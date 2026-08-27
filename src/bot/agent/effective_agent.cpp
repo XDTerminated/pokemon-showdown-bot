@@ -33,8 +33,7 @@ double EffectiveAgent::bestEffectiveness(const std::vector<std::string>& moveIds
     return best;
 }
 
-std::string EffectiveAgent::choose(const battle::Request& req,
-                                   const battle::BattleState& state) {
+std::string EffectiveAgent::choose(const battle::Request& req, const battle::BattleState& state) {
     if (req.wait) return "";
 
     const std::vector<std::string> oppTypes = opponentTypes(state);
@@ -117,7 +116,8 @@ std::string EffectiveAgent::choose(const battle::Request& req,
     }
 
     if (!bestMoves.empty()) {
-        size_t pick = bestMoves[std::uniform_int_distribution<size_t>(0, bestMoves.size() - 1)(rng_)];
+        size_t pick =
+            bestMoves[std::uniform_int_distribution<size_t>(0, bestMoves.size() - 1)(rng_)];
         return "move " + std::to_string(pick + 1);
     }
 

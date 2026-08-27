@@ -201,9 +201,9 @@ size_t bestReplacement(const SimSide& side, const SimSide& other, const SimState
                 DamageContext ctx;
                 ctx.weather = st.weather;
                 ctx.terrain = st.terrain;
-                score = std::max(score, battle::calc::estimateDamage(side.mons[i].c, oppActive.c,
-                                                                     *m, dex, ctx)
-                                            .expected());
+                score = std::max(
+                    score, battle::calc::estimateDamage(side.mons[i].c, oppActive.c, *m, dex, ctx)
+                               .expected());
             }
         }
         if (score > best) {
@@ -353,22 +353,22 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         const double def = std::max(
             1.0, attacker.c.stats.def * battle::calc::boostMultiplier(attacker.c.boosts.def));
         const double selfHit =
-            std::floor(std::floor(std::floor(2.0 * attacker.c.level / 5.0 + 2.0) * 40.0 *
-                                  atk / def) /
-                       50.0) +
+            std::floor(
+                std::floor(std::floor(2.0 * attacker.c.level / 5.0 + 2.0) * 40.0 * atk / def) /
+                50.0) +
             2.0;
         const double selfHitPct = selfHit * 100.0 / std::max(1, attacker.c.stats.hp);
         if (rng) {
             // Sampled: 33% the mon whacks itself for the FULL self-hit and the
             // move is cancelled; otherwise it acts cleanly.
             if (chance(0.33)) {
-                attacker.c.hpPercent = std::max(0, attacker.c.hpPercent -
-                                                       static_cast<int>(selfHitPct));
+                attacker.c.hpPercent =
+                    std::max(0, attacker.c.hpPercent - static_cast<int>(selfHitPct));
                 return false;
             }
         } else {
-            attacker.c.hpPercent = std::max(
-                0, attacker.c.hpPercent - static_cast<int>(0.33 * actChance * selfHitPct));
+            attacker.c.hpPercent =
+                std::max(0, attacker.c.hpPercent - static_cast<int>(0.33 * actChance * selfHitPct));
         }
         if (attacker.fainted()) return false;
     }
@@ -409,8 +409,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             if (battle::calc::defenderImmuneToMove(defender.c, *move, move->type)) {
                 return false;
             }
-            if (attacker.c.ability == "prankster" &&
-                hasType(effectiveTypes(defender.c), "Dark")) {
+            if (attacker.c.ability == "prankster" && hasType(effectiveTypes(defender.c), "Dark")) {
                 return false;
             }
         }
@@ -463,14 +462,14 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
                 const int uRaw = attacker.c.hpPercent * attacker.c.stats.hp / 100;
                 const int tRaw = defender.c.hpPercent * defender.c.stats.hp / 100;
                 const int avg = (uRaw + tRaw) / 2;
-                attacker.c.hpPercent = std::clamp(avg * 100 / std::max(1, attacker.c.stats.hp), 0, 100);
+                attacker.c.hpPercent =
+                    std::clamp(avg * 100 / std::max(1, attacker.c.stats.hp), 0, 100);
                 if (!defender.substitute) {
                     defender.c.hpPercent =
                         std::clamp(avg * 100 / std::max(1, defender.c.stats.hp), 0, 100);
                 }
                 heal = 0;
-            } else if (moveId == "moonlight" || moveId == "synthesis" ||
-                       moveId == "morningsun") {
+            } else if (moveId == "moonlight" || moveId == "synthesis" || moveId == "morningsun") {
                 heal = st.weather == "SunnyDay" ? 66 : st.weather.empty() ? 50 : 25;
             } else if (moveId == "shoreup") {
                 heal = st.weather == "Sandstorm" ? 66 : 50;
@@ -483,17 +482,17 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
                 heal = 0;
             }
             if (heal != 0) {
-                attacker.c.hpPercent = std::clamp(
-                    attacker.c.hpPercent + static_cast<int>(heal * actChance), 0, 100);
+                attacker.c.hpPercent =
+                    std::clamp(attacker.c.hpPercent + static_cast<int>(heal * actChance), 0, 100);
             }
             // Roost strips Flying for the rest of the turn (restored at end
             // of turn): a Ground hit landing after it connects.
-            if (moveId == "roost" && attacker.roostTypes.empty() &&
-                attacker.c.teraType.empty() && hasType(attacker.c.types, "Flying")) {
+            if (moveId == "roost" && attacker.roostTypes.empty() && attacker.c.teraType.empty() &&
+                hasType(attacker.c.types, "Flying")) {
                 attacker.roostTypes = attacker.c.types;
-                attacker.c.types.erase(std::remove(attacker.c.types.begin(),
-                                                   attacker.c.types.end(), "Flying"),
-                                       attacker.c.types.end());
+                attacker.c.types.erase(
+                    std::remove(attacker.c.types.begin(), attacker.c.types.end(), "Flying"),
+                    attacker.c.types.end());
                 if (attacker.c.types.empty()) attacker.c.types = {"Normal"};
             }
         }
@@ -508,9 +507,8 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             attacker.c);
         const bool inflictionLands =
             o.forceAct ? o.defenderProtectChance < 0.5
-            : rng      ? chance(acc) &&
-                         !(o.defenderProtectChance > 0 && chance(o.defenderProtectChance))
-                       : acc >= 0.7 && o.defenderProtectChance < 0.5;
+            : rng ? chance(acc) && !(o.defenderProtectChance > 0 && chance(o.defenderProtectChance))
+                  : acc >= 0.7 && o.defenderProtectChance < 0.5;
         if (!move->inflictsStatus.empty() && inflictionLands) {
             inflictStatus(defender, move->inflictsStatus, *move, attacker, st, rng, dex);
         }
@@ -551,11 +549,14 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             std::swap(attacker.c.item, defender.c.item);
             std::swap(attacker.c.itemGone, defender.c.itemGone);
         }
-        if (id == "stealthrock") defSide.cond.stealthRock = true;
-        else if (id == "spikes") defSide.cond.spikes = std::min(defSide.cond.spikes + 1, 3);
+        if (id == "stealthrock")
+            defSide.cond.stealthRock = true;
+        else if (id == "spikes")
+            defSide.cond.spikes = std::min(defSide.cond.spikes + 1, 3);
         else if (id == "toxicspikes") {
             defSide.cond.toxicSpikes = std::min(defSide.cond.toxicSpikes + 1, 2);
-        } else if (id == "stickyweb") defSide.cond.stickyWeb = true;
+        } else if (id == "stickyweb")
+            defSide.cond.stickyWeb = true;
         else if (id == "defog") {
             // Both sides' hazards, the target's screens, and the terrain.
             for (SimSide* side : {&atkSide, &defSide}) {
@@ -592,15 +593,24 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         } else if (id == "tailwind" && !atkSide.cond.tailwind) {
             atkSide.cond.tailwind = true;
             atkSide.tailwindTurns = 4;
-        } else if (id == "raindance") setWeather(st, "RainDance");
-        else if (id == "sunnyday") setWeather(st, "SunnyDay");
-        else if (id == "sandstorm") setWeather(st, "Sandstorm");
-        else if (id == "snowscape" || id == "chillyreception") setWeather(st, "Snow");
-        else if (id == "electricterrain") setTerrain(st, "electricterrain");
-        else if (id == "psychicterrain") setTerrain(st, "psychicterrain");
-        else if (id == "grassyterrain") setTerrain(st, "grassyterrain");
-        else if (id == "mistyterrain") setTerrain(st, "mistyterrain");
-        else if (id == "trickroom") st.trickRoomTurns = st.trickRoomTurns > 0 ? 0 : 5;
+        } else if (id == "raindance")
+            setWeather(st, "RainDance");
+        else if (id == "sunnyday")
+            setWeather(st, "SunnyDay");
+        else if (id == "sandstorm")
+            setWeather(st, "Sandstorm");
+        else if (id == "snowscape" || id == "chillyreception")
+            setWeather(st, "Snow");
+        else if (id == "electricterrain")
+            setTerrain(st, "electricterrain");
+        else if (id == "psychicterrain")
+            setTerrain(st, "psychicterrain");
+        else if (id == "grassyterrain")
+            setTerrain(st, "grassyterrain");
+        else if (id == "mistyterrain")
+            setTerrain(st, "mistyterrain");
+        else if (id == "trickroom")
+            st.trickRoomTurns = st.trickRoomTurns > 0 ? 0 : 5;
         // Phazing: Roar/Whirlwind drag the defender out, clearing
         // boosts/volatiles/tox ramp and applying entry hazards via the normal
         // switch path. Both BYPASS a Substitute (Roar is sound, Whirlwind has
@@ -663,8 +673,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     } else if (rng) {
         hit = chance(acc);
         if (hit && o.defenderProtectChance > 0 && chance(o.defenderProtectChance)) hit = false;
-        dealt = hit ? std::uniform_real_distribution<double>(est.minPercent,
-                                                             est.maxPercent)(*rng)
+        dealt = hit ? std::uniform_real_distribution<double>(est.minPercent, est.maxPercent)(*rng)
                     : 0.0;
     } else {
         dealt = est.expected() * acc;
@@ -688,8 +697,9 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // its max HP — sampled when the dice are, smeared otherwise.
     if (move->hasCrashDamage) {
         const double crashP = rng ? (hit ? 0.0 : 1.0)
-                              : o.forcedDamagePercent >= 0 ? (dealt > 0 ? 0.0 : 1.0)
-                                                           : (1.0 - acc * (1.0 - o.defenderProtectChance));
+                              : o.forcedDamagePercent >= 0
+                                  ? (dealt > 0 ? 0.0 : 1.0)
+                                  : (1.0 - acc * (1.0 - o.defenderProtectChance));
         if (crashP > 0 && attacker.c.ability != "magicguard") {
             attacker.c.hpPercent = std::max(
                 0, attacker.c.hpPercent - static_cast<int>(std::lround(50 * crashP * actChance)));
@@ -734,8 +744,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             applySelfBoosts(defender, 2, 0, 2, 0, 0, defender.c.ability == "contrary" ? -1 : 1);
             consumeItem(defender);
         }
-        if (defender.c.item == "sitrusberry" && !defender.fainted() &&
-            defender.c.hpPercent <= 50) {
+        if (defender.c.item == "sitrusberry" && !defender.fainted() && defender.c.hpPercent <= 50) {
             defender.c.hpPercent = std::min(100, defender.c.hpPercent + 25);
             consumeItem(defender);
         }
@@ -748,10 +757,9 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     }
 
     // Recoil/drain are fractions of damage dealt in real HP; convert across HP pools.
-    const double hpRatio =
-        defender.c.stats.hp > 0 && attacker.c.stats.hp > 0
-            ? static_cast<double>(defender.c.stats.hp) / attacker.c.stats.hp
-            : 1.0;
+    const double hpRatio = defender.c.stats.hp > 0 && attacker.c.stats.hp > 0
+                               ? static_cast<double>(defender.c.stats.hp) / attacker.c.stats.hp
+                               : 1.0;
     const bool magicGuard = attacker.c.ability == "magicguard";
     if (move->recoilFraction > 0 && !magicGuard && attacker.c.ability != "rockhead") {
         attacker.c.hpPercent = std::max(
@@ -765,10 +773,9 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // same accuracy/Protect fraction as the damage it accompanies — a 70%
     // move pays 70% of the expected helmet chip, matching sampled mode. In
     // forced mode the branch's dice already decided connect.
-    const double evConnect =
-        o.forcedDamagePercent >= 0 ? (o.forcedDamagePercent > 0 ? 1.0 : 0.0)
-        : rng                      ? 1.0
-                                   : acc * (1.0 - o.defenderProtectChance);
+    const double evConnect = o.forcedDamagePercent >= 0 ? (o.forcedDamagePercent > 0 ? 1.0 : 0.0)
+                             : rng                      ? 1.0
+                                                        : acc * (1.0 - o.defenderProtectChance);
     const bool sheerForced = attacker.c.ability == "sheerforce" && move->hasSecondaries;
     // Life Orb chips the attacker 10% max HP whenever the move connects
     // (not under Magic Guard, and not on a Sheer Force-boosted move).
@@ -820,8 +827,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // Phazing hits: Dragon Tail / Circle Throw drag the survivor out (blocked
     // by a Substitute, even one this hit just broke); Clear Smog resets the
     // target's boosts. Both are gated like other boolean effects.
-    if (!defender.fainted() &&
-        (rng ? hit : actChance >= 0.5 && o.defenderProtectChance < 0.5)) {
+    if (!defender.fainted() && (rng ? hit : actChance >= 0.5 && o.defenderProtectChance < 0.5)) {
         if ((moveId == "dragontail" || moveId == "circlethrow") && !hadSub &&
             !defender.substitute && defender.c.ability != "suctioncups") {
             phazeOut(st, !ours, dex);
@@ -874,10 +880,22 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             const auto& stt = attacker.c.stats;
             int* best = &b.atk;
             int bestStat = stt.atk;
-            if (stt.def > bestStat) { bestStat = stt.def; best = &b.def; }
-            if (stt.spa > bestStat) { bestStat = stt.spa; best = &b.spa; }
-            if (stt.spd > bestStat) { bestStat = stt.spd; best = &b.spd; }
-            if (stt.spe > bestStat) { bestStat = stt.spe; best = &b.spe; }
+            if (stt.def > bestStat) {
+                bestStat = stt.def;
+                best = &b.def;
+            }
+            if (stt.spa > bestStat) {
+                bestStat = stt.spa;
+                best = &b.spa;
+            }
+            if (stt.spd > bestStat) {
+                bestStat = stt.spd;
+                best = &b.spd;
+            }
+            if (stt.spe > bestStat) {
+                bestStat = stt.spe;
+                best = &b.spe;
+            }
             *best = clampStage(*best + 1);
         }
     }
@@ -926,8 +944,7 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
         const std::vector<std::string> types = effectiveTypes(m.c);
         if (hasType(types, "Poison")) {
             side.cond.toxicSpikes = 0;
-        } else if (!hasType(types, "Steel") && m.c.item != "heavydutyboots" &&
-                   m.c.status.empty()) {
+        } else if (!hasType(types, "Steel") && m.c.item != "heavydutyboots" && m.c.status.empty()) {
             m.c.status = side.cond.toxicSpikes >= 2 ? "tox" : "psn";
         }
     }
@@ -953,23 +970,36 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
         m.c.ability = mirror.c.ability;
     }
     const std::string& ab = m.c.ability;
-    if (ab == "intimidate") intimidate(mirror, m);
-    else if (ab == "drizzle") setWeather(st, "RainDance");
-    else if (ab == "drought" || ab == "orichalcumpulse") setWeather(st, "SunnyDay");
-    else if (ab == "sandstream") setWeather(st, "Sandstorm");
-    else if (ab == "snowwarning") setWeather(st, "Snow");
-    else if (ab == "electricsurge" || ab == "hadronengine") setTerrain(st, "electricterrain");
-    else if (ab == "psychicsurge") setTerrain(st, "psychicterrain");
-    else if (ab == "grassysurge") setTerrain(st, "grassyterrain");
-    else if (ab == "mistysurge") setTerrain(st, "mistyterrain");
+    if (ab == "intimidate")
+        intimidate(mirror, m);
+    else if (ab == "drizzle")
+        setWeather(st, "RainDance");
+    else if (ab == "drought" || ab == "orichalcumpulse")
+        setWeather(st, "SunnyDay");
+    else if (ab == "sandstream")
+        setWeather(st, "Sandstorm");
+    else if (ab == "snowwarning")
+        setWeather(st, "Snow");
+    else if (ab == "electricsurge" || ab == "hadronengine")
+        setTerrain(st, "electricterrain");
+    else if (ab == "psychicsurge")
+        setTerrain(st, "psychicterrain");
+    else if (ab == "grassysurge")
+        setTerrain(st, "grassyterrain");
+    else if (ab == "mistysurge")
+        setTerrain(st, "mistyterrain");
     else if (ab == "download" && !mirror.fainted()) {
         // Raises SpA when the foe's Def >= SpD, else Atk (boosted stats).
         const int def = battle::calc::boostMultiplier(mirror.c.boosts.def) * mirror.c.stats.def;
         const int spd = battle::calc::boostMultiplier(mirror.c.boosts.spd) * mirror.c.stats.spd;
-        if (def >= spd) m.c.boosts.spa = clampStage(m.c.boosts.spa + 1);
-        else m.c.boosts.atk = clampStage(m.c.boosts.atk + 1);
-    } else if (ab == "dauntlessshield") m.c.boosts.def = clampStage(m.c.boosts.def + 1);
-    else if (ab == "intrepidsword") m.c.boosts.atk = clampStage(m.c.boosts.atk + 1);
+        if (def >= spd)
+            m.c.boosts.spa = clampStage(m.c.boosts.spa + 1);
+        else
+            m.c.boosts.atk = clampStage(m.c.boosts.atk + 1);
+    } else if (ab == "dauntlessshield")
+        m.c.boosts.def = clampStage(m.c.boosts.def + 1);
+    else if (ab == "intrepidsword")
+        m.c.boosts.atk = clampStage(m.c.boosts.atk + 1);
     else if (ab == "screencleaner") {
         for (SimSide* s2 : {&side, &otherSide}) {
             s2->cond.reflect = s2->cond.lightScreen = s2->cond.auroraVeil = false;
@@ -1096,8 +1126,10 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng) {
     if (m.c.item == "leftovers") {
         m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
     } else if (m.c.item == "blacksludge") {
-        if (hasType(types, "Poison")) m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
-        else if (!magicGuard) m.c.hpPercent = std::max(0, m.c.hpPercent - 12);
+        if (hasType(types, "Poison"))
+            m.c.hpPercent = std::min(100, m.c.hpPercent + 6);
+        else if (!magicGuard)
+            m.c.hpPercent = std::max(0, m.c.hpPercent - 12);
     }
     if ((m.c.ability == "icebody" && st.weather == "Snow") ||
         ((m.c.ability == "raindish" || m.c.ability == "dryskin") && st.weather == "RainDance")) {
@@ -1189,9 +1221,9 @@ double protectChanceOf(const SimMon& mon, const Action& a) {
 
 // The one turn resolver. `rng` non-null = sampled dice; `oursF`/`theirsF`
 // non-null = the solver's pre-decided dice (forced mode); both null = EV.
-SimState runTurn(const SimState& s, const Action& ours, const Action& theirs,
-                 const data::Dex& dex, std::mt19937* rng, const ForcedClick* oursF,
-                 const ForcedClick* theirsF, bool themFirstOnTie) {
+SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, const data::Dex& dex,
+                 std::mt19937* rng, const ForcedClick* oursF, const ForcedClick* theirsF,
+                 bool themFirstOnTie) {
     SimState next = applyTurnPrelude(s, ours, theirs, dex);
     next.turn = s.turn + 1;  // policy prior's turn feature tracks sim depth
     const bool forced = oursF != nullptr;
@@ -1240,10 +1272,14 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs,
         double p = protectChanceOf(mon, a);
         if (p <= 0) continue;
         double act = 1.0;
-        if (mon.sleepTurns > 0) act = 0.0;
-        else if (mon.c.status == "slp") act = mon.c.ability == "earlybird" ? 0.65 : 0.45;
-        else if (mon.c.status == "frz") act = 0.20;
-        else if (mon.c.status == "par") act = 0.75;
+        if (mon.sleepTurns > 0)
+            act = 0.0;
+        else if (mon.c.status == "slp")
+            act = mon.c.ability == "earlybird" ? 0.65 : 0.45;
+        else if (mon.c.status == "frz")
+            act = 0.20;
+        else if (mon.c.status == "par")
+            act = 0.75;
         if (mon.flinched || mon.mustRecharge) act = 0.0;
         if (forced) {
             const ForcedClick* other = usSide ? theirsF : oursF;
@@ -1342,9 +1378,12 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs,
         const double p = protectP[i];
         // EV mode counts the click as a success while the chain is still
         // likely (>= 0.5) — the next click then reads 1/3, 1/9, ...
-        if (resolved && p >= 0.5) mon.protectCount += 1;
-        else if (resolved && !rng && !forced && p > 0) mon.protectCount += 1;
-        else mon.protectCount = 0;
+        if (resolved && p >= 0.5)
+            mon.protectCount += 1;
+        else if (resolved && !rng && !forced && p > 0)
+            mon.protectCount += 1;
+        else
+            mon.protectCount = 0;
     }
 
     endOfTurn(next, true, rng);
@@ -1355,10 +1394,9 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs,
     // Their stay streak, settled AFTER replaceFainted so a post-faint
     // replacement counts as a fresh mon: any change of their active — chosen
     // switch, drag, or replacement — restarts the count at 0.
-    next.themStayStreak =
-        (theirs.kind == Action::Switch || next.them.active != s.them.active)
-            ? 0
-            : s.themStayStreak + 1;
+    next.themStayStreak = (theirs.kind == Action::Switch || next.them.active != s.them.active)
+                              ? 0
+                              : s.themStayStreak + 1;
     return next;
 }
 
@@ -1385,12 +1423,11 @@ SimState applyTurnPrelude(const SimState& s, const Action& ours, const Action& t
         };
         const bool usIn = enterQuietly(true, ours);
         const bool themIn = enterQuietly(false, theirs);
-        const double usSpe = battle::calc::effectiveSpeed(next.us.mons[next.us.active].c,
-                                                          next.us.cond.tailwind, next.weather,
-                                                          next.terrain);
-        const double themSpe = battle::calc::effectiveSpeed(
-            next.them.mons[next.them.active].c, next.them.cond.tailwind, next.weather,
-            next.terrain);
+        const double usSpe = battle::calc::effectiveSpeed(
+            next.us.mons[next.us.active].c, next.us.cond.tailwind, next.weather, next.terrain);
+        const double themSpe =
+            battle::calc::effectiveSpeed(next.them.mons[next.them.active].c,
+                                         next.them.cond.tailwind, next.weather, next.terrain);
         const bool usFirst = usSpe >= themSpe;
         if (usFirst && usIn) entryEffects(next, true, dex);
         if (themIn) entryEffects(next, false, dex);

@@ -1,11 +1,11 @@
 // Feeds a scripted battle log through BattleState and checks what got tracked.
+#include "battle/battle_state.h"
+
 #include <cstdio>
 #include <string>
 
-#include "battle/battle_state.h"
-#include "protocol/message.h"
-
 #include "check.h"
+#include "protocol/message.h"
 
 int main() {
     const std::string frame =
@@ -89,8 +89,7 @@ int main() {
             }
             return st;
         };
-        battle::BattleState st =
-            feed("|move|p1a: Us|Volt Switch|p2a: Foe\n|-immune|p2a: Foe\n");
+        battle::BattleState st = feed("|move|p1a: Us|Volt Switch|p2a: Foe\n|-immune|p2a: Foe\n");
         CHECK(st.ourLastMoveFailed());
         CHECK(st.ourLastMove() == "voltswitch");
 
@@ -215,8 +214,7 @@ int main() {
         CHECK(!st.ourLastMoveFailed());
         CHECK(st.ourLastMoveFailTarget().empty());
         // Mutation control: without the |cant| the verdict is still standing.
-        st = feed(
-            "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n");
+        st = feed("|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n");
         CHECK(st.ourLastMoveFailed());
 
         // --- Delayed-move locks: our Future Sight click is illegal for the
@@ -286,9 +284,9 @@ int main() {
             "|-boost|p2a: Foe|atk|2\n|-boost|p2a: Foe|spe|2\n"
             "|-unboost|p2a: Foe|def|1\n"
             "|-clearnegativeboost|p2a: Foe\n");
-        CHECK(st.opponentBoosts().atk == 2);   // positives survive White Herb
+        CHECK(st.opponentBoosts().atk == 2);  // positives survive White Herb
         CHECK(st.opponentBoosts().spe == 2);
-        CHECK(st.opponentBoosts().def == 0);   // the negative is cleared
+        CHECK(st.opponentBoosts().def == 0);  // the negative is cleared
 
         st = feed(
             "|faint|p2a: Foe\n"
@@ -329,27 +327,27 @@ int main() {
             ">battle-gen9randombattle-3\n"
             "|player|p1|OurBot|169|\n"
             "|switch|p1a: Us|Pikachu, L93|100/100\n"
-            "|switch|p2a: A|Great Tusk, L77|100/100\n"      // their LEAD: NOT logged
-"|turn|1\n"
-            "|move|p1a: Us|Surf|p2a: A\n"                   // ours: never logged
-"|move|p2a: A|Headlong Rush|p1a: Us\n"          // 0: move
+            "|switch|p2a: A|Great Tusk, L77|100/100\n"  // their LEAD: NOT logged
+            "|turn|1\n"
+            "|move|p1a: Us|Surf|p2a: A\n"           // ours: never logged
+            "|move|p2a: A|Headlong Rush|p1a: Us\n"  // 0: move
             "|turn|2\n"
-            "|switch|p2a: B|Iron Valiant, L77|100/100\n"    // 1: voluntary (A stood)
-"|turn|3\n"
-            "|move|p2a: B|Swords Dance|p2a: B\n"            // 2: move
-"|turn|4\n"
-            "|switch|p2a: A|Great Tusk, L77|100/100\n"      // 3: voluntary (B stood)
-"|turn|5\n"
-            "|move|p2a: A|Knock Off|p1a: Us\n"              // 4: move
-"|faint|p2a: A\n"
-            "|switch|p2a: B|Iron Valiant, L77|100/100\n"    // 5: post-faint (forced)
-"|turn|6\n"
-            "|move|p2a: B|Moonblast|p1a: Us\n"              // 6: move
-"|faint|p2a: B\n"
-            "|switch|p2a: C|Skarmory, L80|100/100\n"        // 7: post-faint (forced)
-"|turn|7\n"
-            "|drag|p2a: D|Corviknight, L80|100/100\n"       // phazed in: NOT logged
-"|switch|p1a: Us|Blissey, L80|100/100\n";       // ours: never logged
+            "|switch|p2a: B|Iron Valiant, L77|100/100\n"  // 1: voluntary (A stood)
+            "|turn|3\n"
+            "|move|p2a: B|Swords Dance|p2a: B\n"  // 2: move
+            "|turn|4\n"
+            "|switch|p2a: A|Great Tusk, L77|100/100\n"  // 3: voluntary (B stood)
+            "|turn|5\n"
+            "|move|p2a: A|Knock Off|p1a: Us\n"  // 4: move
+            "|faint|p2a: A\n"
+            "|switch|p2a: B|Iron Valiant, L77|100/100\n"  // 5: post-faint (forced)
+            "|turn|6\n"
+            "|move|p2a: B|Moonblast|p1a: Us\n"  // 6: move
+            "|faint|p2a: B\n"
+            "|switch|p2a: C|Skarmory, L80|100/100\n"  // 7: post-faint (forced)
+            "|turn|7\n"
+            "|drag|p2a: D|Corviknight, L80|100/100\n"  // phazed in: NOT logged
+            "|switch|p1a: Us|Blissey, L80|100/100\n";  // ours: never logged
         battle::BattleState st;
         for (const auto& msg : protocol::parseFrame(script)) {
             st.observe(msg, "ourbot");
@@ -358,12 +356,15 @@ int main() {
         CHECK(log.size() == 8);  // 4 moves + 4 switches; lead, drag and ours absent
         int voluntary = 0, postFaint = 0, moves = 0;
         for (const auto& rec : log) {
-            if (!rec.isSwitch) ++moves;
-            else if (rec.afterOwnFaint) ++postFaint;
-            else ++voluntary;
+            if (!rec.isSwitch)
+                ++moves;
+            else if (rec.afterOwnFaint)
+                ++postFaint;
+            else
+                ++voluntary;
         }
         CHECK(moves == 4);
-        CHECK(voluntary == 2);   // the lead is no longer one of them
+        CHECK(voluntary == 2);  // the lead is no longer one of them
         CHECK(postFaint == 2);
         // Per-record flags and payloads, in decision order. The log OPENS on
         // their first real decision — a move, not the lead switch.
@@ -371,21 +372,19 @@ int main() {
         CHECK(log[1].isSwitch && !log[1].afterOwnFaint);
         CHECK(!log[2].isSwitch && log[2].moveId == "swordsdance");
         CHECK(log[3].isSwitch && !log[3].afterOwnFaint);
-        CHECK(log[5].isSwitch && log[5].afterOwnFaint);   // A fainted first
+        CHECK(log[5].isSwitch && log[5].afterOwnFaint);  // A fainted first
         CHECK(!log[6].isSwitch && log[6].moveId == "moonblast");
-        CHECK(log[7].isSwitch && log[7].afterOwnFaint);   // B fainted first
+        CHECK(log[7].isSwitch && log[7].afterOwnFaint);  // B fainted first
         // Decision context: both actives at record time. A switch records the
         // OUTGOING mon (the one that decided to leave); post-faint records
         // have no outgoing active (empty). Ours is tracked from our own
         // |switch| details throughout.
-        CHECK(log[0].ourActiveSpecies == "Pikachu" &&
-              log[0].theirActiveSpecies == "Great Tusk");
-        CHECK(log[1].theirActiveSpecies == "Great Tusk"); // A decided to leave
+        CHECK(log[0].ourActiveSpecies == "Pikachu" && log[0].theirActiveSpecies == "Great Tusk");
+        CHECK(log[1].theirActiveSpecies == "Great Tusk");  // A decided to leave
         CHECK(log[2].theirActiveSpecies == "Iron Valiant");
         CHECK(log[3].theirActiveSpecies == "Iron Valiant");
-        CHECK(log[5].theirActiveSpecies.empty());         // post-faint: no context
-        CHECK(log[6].ourActiveSpecies == "Pikachu" &&
-              log[6].theirActiveSpecies == "Iron Valiant");
+        CHECK(log[5].theirActiveSpecies.empty());  // post-faint: no context
+        CHECK(log[6].ourActiveSpecies == "Pikachu" && log[6].theirActiveSpecies == "Iron Valiant");
         CHECK(log[7].theirActiveSpecies.empty());
     }
 
@@ -408,12 +407,12 @@ int main() {
             "|turn|3\n"
             "|move|p2a: A|Body Press|p1a: Us\n"
             "|turn|4\n"
-            "|move|p2a: A|Roost|p2a: A|[from]Sleep Talk\n"   // called: no PP spent
-"|turn|5\n"
+            "|move|p2a: A|Roost|p2a: A|[from]Sleep Talk\n"  // called: no PP spent
+            "|turn|5\n"
             "|move|p2a: A|Outrage|p1a: Us|[from]lockedmove\n"  // continuation
-"|turn|6\n"
-            "|move|p2a: A|Struggle|p1a: Us\n"                  // never a real move
-"|turn|7\n"
+            "|turn|6\n"
+            "|move|p2a: A|Struggle|p1a: Us\n"  // never a real move
+            "|turn|7\n"
             // Our Stealth Rock bounced back by their ability: NOT their move.
             "|move|p2a: A|Stealth Rock|p1a: Us|[from] ability: Magic Bounce\n";
         battle::BattleState st;
@@ -431,10 +430,10 @@ int main() {
                 }
                 return -1;
             };
-            CHECK(usesOf("roost") == 2);       // 3rd Roost was Sleep Talk's
+            CHECK(usesOf("roost") == 2);  // 3rd Roost was Sleep Talk's
             CHECK(usesOf("bodypress") == 1);
-            CHECK(usesOf("outrage") == 0);     // revealed, but the click was locked
-            CHECK(usesOf("struggle") == -1);   // never recorded as a move at all
+            CHECK(usesOf("outrage") == 0);       // revealed, but the click was locked
+            CHECK(usesOf("struggle") == -1);     // never recorded as a move at all
             CHECK(usesOf("stealthrock") == -1);  // bounced: not revealed
             CHECK(a->lastMove == "struggle");    // the bounce didn't touch it
         }
@@ -444,8 +443,10 @@ int main() {
         CHECK(log.size() == 6);
         int real = 0, called = 0;
         for (const auto& rec : log) {
-            if (rec.called) ++called;
-            else ++real;
+            if (rec.called)
+                ++called;
+            else
+                ++real;
         }
         CHECK(real == 3);
         CHECK(called == 3);
@@ -462,18 +463,18 @@ int main() {
             "|-ability|p1a: Us|Pressure\n"
             "|switch|p2a: A|Skarmory, L80|100/100\n"
             "|turn|1\n"
-            "|move|p2a: A|Roost|p2a: A\n"                     // pressured (target decides later)
+            "|move|p2a: A|Roost|p2a: A\n"  // pressured (target decides later)
             "|turn|2\n"
-            "|move|p2a: A|Body Press|p1a: Us\n"               // pressured
+            "|move|p2a: A|Body Press|p1a: Us\n"  // pressured
             "|turn|3\n"
             "|move|p2a: A|Body Press|p1a: Us|[from]Sleep Talk\n"  // called: no PP at all
             "|turn|4\n"
-            "|switch|p1a: Us|Blissey, L80|100/100\n"          // Pressure gone
-            "|move|p2a: A|Body Press|p1a: Us\n"               // plain click
+            "|switch|p1a: Us|Blissey, L80|100/100\n"  // Pressure gone
+            "|move|p2a: A|Body Press|p1a: Us\n"       // plain click
             "|turn|5\n"
             "|switch|p1a: Us|Corviknight, L80|100/100\n"
-            "|-ability|p1a: Us|Pressure\n"                    // re-armed
-            "|move|p2a: A|Body Press|p1a: Us\n";              // pressured
+            "|-ability|p1a: Us|Pressure\n"        // re-armed
+            "|move|p2a: A|Body Press|p1a: Us\n";  // pressured
         battle::BattleState st;
         for (const auto& msg : protocol::parseFrame(script)) {
             st.observe(msg, "ourbot");
@@ -516,8 +517,7 @@ int main() {
             }
             return st;
         };
-        battle::BattleState st =
-            feed("|-start|p2a: Foe|typechange|Ice|[from] ability: Protean\n");
+        battle::BattleState st = feed("|-start|p2a: Foe|typechange|Ice|[from] ability: Protean\n");
         {
             const auto& ov = st.opponentTeam()[0].typesOverride;
             CHECK(ov.size() == 1 && ov[0] == "Ice");
@@ -579,8 +579,10 @@ int main() {
                     twice.observe(msg, "ourbot");
                 }
             }
-            CHECK(once.opponentTeam()[0].moveUses.size() == 1 && once.opponentTeam()[0].moveUses[0] == 2);
-            CHECK(twice.opponentTeam()[0].moveUses.size() == 1 && twice.opponentTeam()[0].moveUses[0] == 2);
+            CHECK(once.opponentTeam()[0].moveUses.size() == 1 &&
+                  once.opponentTeam()[0].moveUses[0] == 2);
+            CHECK(twice.opponentTeam()[0].moveUses.size() == 1 &&
+                  twice.opponentTeam()[0].moveUses[0] == 2);
             CHECK(twice.oppActionLog().size() == once.oppActionLog().size());
             CHECK(twice.ourConditions().spikes == 1);
             CHECK(twice.turn() == 3 && twice.ourActiveTurnsOnField() == 2);
@@ -778,8 +780,7 @@ int main() {
             "|switch|p2a: Other|Great Tusk, L77|100/100\n");
         CHECK(!st.oppActionLog().back().called);
         // A sim that tags the switch line itself names the OUTGOING mon.
-        st = feed(
-            "|switch|p2a: Other|Great Tusk, L77|100/100|[from] ability: Emergency Exit\n");
+        st = feed("|switch|p2a: Other|Great Tusk, L77|100/100|[from] ability: Emergency Exit\n");
         CHECK(st.oppActionLog().back().called);
         CHECK(st.opponentTeam()[0].ability == "emergencyexit");
         CHECK(st.opponentTeam()[1].ability.empty());

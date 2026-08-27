@@ -74,8 +74,7 @@ constexpr double kPopThreatPivotRate = 0.192;
 // separately in our wins (0.244 -> 0.031) and our losses (0.275 -> 0.037), so
 // it is not an echo of us winning. No policy-net feature captures it: the net
 // sees `turn`, never how long THIS mon has been out.
-constexpr double kStayStreakMult[8] = {0.711, 1.640, 1.356, 1.025,
-                                       0.702, 0.894, 0.657, 0.310};
+constexpr double kStayStreakMult[8] = {0.711, 1.640, 1.356, 1.025, 0.702, 0.894, 0.657, 0.310};
 
 double stayStreakMultiplier(int streak) {
     if (streak < 0) return 1.0;
@@ -87,8 +86,8 @@ double stayStreakMultiplier(int streak) {
 // the ratio to population, clamped — the profile may steer, never dominate.
 // rate < 0 = unknown: no reweight. The clamp widens with evidence only for
 // the threat-conditional caller (see opponentActionPriors).
-double tendencyMultiplier(double observed, double pop, int decisions,
-                          double lo = 0.5, double hi = 2.0) {
+double tendencyMultiplier(double observed, double pop, int decisions, double lo = 0.5,
+                          double hi = 2.0) {
     if (observed < 0) return 1.0;
     const double shrunk = (8.0 * pop + observed * decisions) / (8.0 + decisions);
     return std::clamp(shrunk / pop, lo, hi);
@@ -112,8 +111,7 @@ int aliveCount(const SimSide& side) {
 
 }  // namespace
 
-std::vector<double> opponentActionPriors(const SimState& s,
-                                         const std::vector<Action>& theirActions,
+std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Action>& theirActions,
                                          const data::Dex& dex) {
     const size_t n = theirActions.size();
     if (n == 0) return {};
@@ -190,14 +188,12 @@ std::vector<double> opponentActionPriors(const SimState& s,
     // switch mass below the v1 0.5 floor that kept us insuring against
     // pivots they never make. Non-threatened context, or no conditional
     // data: the v1 global-pivotRate path, unchanged.
-    const bool threatened =
-        speciesThreatens(opp.c.species, act.c.species, dex);
+    const bool threatened = speciesThreatens(opp.c.species, act.c.species, dex);
     double swMult;
     if (threatened && prof.threatPivotRate >= 0) {
         const bool strong = prof.threatDecisions >= 10;
-        swMult = tendencyMultiplier(prof.threatPivotRate, kPopThreatPivotRate,
-                                    prof.threatDecisions, strong ? 0.3 : 0.5,
-                                    strong ? 2.5 : 2.0);
+        swMult = tendencyMultiplier(prof.threatPivotRate, kPopThreatPivotRate, prof.threatDecisions,
+                                    strong ? 0.3 : 0.5, strong ? 2.5 : 2.0);
     } else {
         swMult = tendencyMultiplier(prof.pivotRate, kPopPivotRate, prof.decisions);
     }
@@ -213,8 +209,7 @@ std::vector<double> opponentActionPriors(const SimState& s,
     // built without it — older fixtures — falls back to the decision count).
     const int moveEvidence = prof.moveDecisions > 0 ? prof.moveDecisions : prof.decisions;
     const double setupMult = tendencyMultiplier(prof.setupRate, kPopSetupRate, moveEvidence);
-    const double statusMult =
-        tendencyMultiplier(prof.statusRate, kPopStatusRate, moveEvidence);
+    const double statusMult = tendencyMultiplier(prof.statusRate, kPopStatusRate, moveEvidence);
     double zr = 0.0;
     for (size_t i = 0; i < n; ++i) {
         const Action& a = theirActions[i];

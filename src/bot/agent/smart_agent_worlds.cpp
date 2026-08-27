@@ -1,13 +1,12 @@
 // SmartAgent: sampled opponent worlds for the MCTS.
 // Split from smart_agent.cpp; pure relocation.
 
-#include "bot/agent/smart_agent.h"
-
 #include <utility>
 
 #include "battle/opponent_model.h"
-#include "bot/search/search.h"
+#include "bot/agent/smart_agent.h"
 #include "bot/agent/smart_agent_internal.h"
+#include "bot/search/search.h"
 #include "util/ids.h"
 
 namespace bot {
@@ -15,8 +14,7 @@ namespace bot {
 search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
                                          const battle::BattleState& state, int w) {
     search::SimState world = sim;
-    for (size_t i = 0; i < world.them.mons.size() && i < state.opponentTeam().size();
-         ++i) {
+    for (size_t i = 0; i < world.them.mons.size() && i < state.opponentTeam().size(); ++i) {
         const auto& obs = state.opponentTeam()[i];
         // A transformed mon (Imposter Ditto) IS our copied mon: the root sim
         // already carries the copied moveset, stats and item override.
@@ -41,8 +39,8 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         // the K sampled worlds, on the active mon only, so their real
         // current typing dominates the aggregated policy (audit: a
         // speculative defensive tera flipped our move choice twice).
-        if (w == 0 && !world.them.teraUsed && i == world.them.active &&
-            obs.teraType.empty() && !p.possibleTeraTypes.empty()) {
+        if (w == 0 && !world.them.teraUsed && i == world.them.active && obs.teraType.empty() &&
+            !p.possibleTeraTypes.empty()) {
             mon.pendingTeraType = p.possibleTeraTypes[std::uniform_int_distribution<size_t>(
                 0, p.possibleTeraTypes.size() - 1)(rng_)];
             world.them.teraAvailable = true;
@@ -127,8 +125,8 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
     // the material now stands on the field, and the flat kHidden
     // placeholder is never consulted in a sampled world.
     if (world.them.hiddenCount > 0) {
-        const std::vector<battle::SampledOpponent> hidden = battle::sampleHiddenTeam(
-            revealedForBench, world.them.hiddenCount, dex_, rng_);
+        const std::vector<battle::SampledOpponent> hidden =
+            battle::sampleHiddenTeam(revealedForBench, world.them.hiddenCount, dex_, rng_);
         for (const auto& hm : hidden) {
             search::SimMon m;
             m.c.level = hm.level;

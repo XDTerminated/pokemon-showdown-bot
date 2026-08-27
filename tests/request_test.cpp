@@ -1,9 +1,9 @@
 // Request::parse: every |request| shape the server sends us, plus the
 // malformed ones it must survive (it runs on the websocket thread).
+#include "battle/request.h"
+
 #include <cstdio>
 #include <string>
-
-#include "battle/request.h"
 
 #include "check.h"
 
@@ -14,7 +14,8 @@ const char* kSide =
     "{\"ident\":\"p1: Pikachu\",\"details\":\"Pikachu, L93, M\",\"condition\":\"211/250 par\","
     "\"active\":true,\"stats\":{\"atk\":150,\"def\":120,\"spa\":140,\"spd\":130,\"spe\":210},"
     "\"moves\":[\"thunderbolt\",\"voltswitch\",\"surf\",\"nuzzle\"],\"baseAbility\":\"static\","
-    "\"item\":\"lightball\",\"ability\":\"static\",\"teraType\":\"Electric\",\"terastallized\":\"\"},"
+    "\"item\":\"lightball\",\"ability\":\"static\",\"teraType\":\"Electric\",\"terastallized\":"
+    "\"\"},"
     "{\"ident\":\"p1: Blissey\",\"details\":\"Blissey, L80, F\",\"condition\":\"0 fnt\","
     "\"active\":false,\"stats\":{\"atk\":50,\"def\":60,\"spa\":150,\"spd\":250,\"spe\":120},"
     "\"moves\":[\"softboiled\",\"seismictoss\",\"stealthrock\",\"toxic\"],"
@@ -82,8 +83,8 @@ int main() {
 
     // --- Struggle: the only move, no pp field, must read as usable. ---
     {
-        auto req = battle::Request::parse(withSide(
-            "\"active\":[{\"moves\":[{\"move\":\"Struggle\",\"id\":\"struggle\"}]}]"));
+        auto req = battle::Request::parse(
+            withSide("\"active\":[{\"moves\":[{\"move\":\"Struggle\",\"id\":\"struggle\"}]}]"));
         CHECK(req.has_value());
         CHECK(req->moves.size() == 1);
         CHECK(req->moves[0].id == "struggle");
@@ -123,8 +124,7 @@ int main() {
         CHECK(!battle::Request::parse("null").has_value());
         // Schema surprises: typed access on the wrong type must not throw.
         CHECK(!battle::Request::parse("{\"rqid\":1,\"forceSwitch\":[\"yes\"]}").has_value());
-        CHECK(!battle::Request::parse(
-                   "{\"rqid\":1,\"active\":[{\"moves\":[{\"id\":5}]}]}")
+        CHECK(!battle::Request::parse("{\"rqid\":1,\"active\":[{\"moves\":[{\"id\":5}]}]}")
                    .has_value());
     }
 

@@ -1,20 +1,20 @@
 // MCTS engine sanity: policy prefers the winning line, budget respected.
+#include "bot/search/mcts.h"
+
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <string>
 
-#include "bot/search/mcts.h"
-#include "data/dex.h"
-
 #include "check.h"
+#include "data/dex.h"
 #include "fixtures.h"
 
 using namespace bot;
 
 // Suite-local spelling of the shared builder (tests/fixtures.h).
 static search::SimMon makeMon(const data::Dex& dex, const std::string& species, int level,
-                      std::vector<std::string> moves) {
+                              std::vector<std::string> moves) {
     return fixtures::makeSimMon(dex, species, level, std::move(moves));
 }
 

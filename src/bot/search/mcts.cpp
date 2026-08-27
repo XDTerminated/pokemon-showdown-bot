@@ -1,9 +1,5 @@
 #include "bot/search/mcts.h"
 
-#include "bot/eval/leaf_eval.h"
-#include "bot/eval/policy_prior.h"
-#include "bot/search/search_internal.h"
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -15,14 +11,18 @@
 #include <random>
 #include <tuple>
 
+#include "bot/eval/leaf_eval.h"
+#include "bot/eval/policy_prior.h"
+#include "bot/search/search_internal.h"
+
 namespace bot::mcts {
 
 namespace {
 
 using search::Action;
-using search::SimState;
 using search::leafSigmoid;
 using search::sideAlive;
+using search::SimState;
 
 // Leaf value in eval units: the distilled net correction when the root opted
 // in (SimState::leafNet), the raw hand-crafted eval otherwise. Root and leaves
@@ -48,8 +48,7 @@ struct SideStats {
             if (visits[i] == 0) unvisited.push_back(i);
         }
         if (unvisited.empty()) return SIZE_MAX;
-        return unvisited[std::uniform_int_distribution<size_t>(
-            0, unvisited.size() - 1)(rng)];
+        return unvisited[std::uniform_int_distribution<size_t>(0, unvisited.size() - 1)(rng)];
     }
 
     size_t pickUcb(double parentVisits, std::mt19937& rng) const {
@@ -60,8 +59,7 @@ struct SideStats {
         size_t bestIdx = 0;
         const double logN = std::log(std::max(1.0, parentVisits));
         for (size_t i = 0; i < actions.size(); ++i) {
-            const double ucb =
-                total[i] / visits[i] + std::sqrt(2.0 * logN / visits[i]);
+            const double ucb = total[i] / visits[i] + std::sqrt(2.0 * logN / visits[i]);
             if (ucb > best) {
                 best = ucb;
                 bestIdx = i;
@@ -81,8 +79,7 @@ struct SideStats {
         const double flatP = 1.0 / static_cast<double>(actions.size());
         for (size_t i = 0; i < actions.size(); ++i) {
             const double p = priors.empty() ? flatP : priors[i];
-            const double puct =
-                total[i] / visits[i] + 1.25 * p * sqrtN / (1.0 + visits[i]);
+            const double puct = total[i] / visits[i] + 1.25 * p * sqrtN / (1.0 + visits[i]);
             if (puct > best) {
                 best = puct;
                 bestIdx = i;
@@ -138,8 +135,8 @@ void initNode(Node& node, const SimState& s, const data::Dex& dex) {
 
 // One MCTS iteration: descend by decoupled UCB1 / PUCT, expand, evaluate,
 // backprop. Returns the leaf value from OUR perspective in [0,1].
-double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootEval,
-               int depthLeft, std::mt19937& rng) {
+double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootEval, int depthLeft,
+               std::mt19937& rng) {
     // Terminal or depth cap.
     if (!sideAlive(s.us)) return 0.0;
     if (!sideAlive(s.them) && s.them.hiddenCount == 0) return 1.0;
@@ -152,8 +149,8 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootE
 
     // Re-simulate this joint action with sampled chance events — every visit
     // draws a fresh outcome (hit/miss, damage roll, full-turn status loss).
-    const SimState next = search::simulateTurn(s, node.us.actions[ui],
-                                               node.them.actions[ti], dex, &rng);
+    const SimState next =
+        search::simulateTurn(s, node.us.actions[ui], node.them.actions[ti], dex, &rng);
     const ChildKey key{ui, ti, next.us.active, next.them.active};
     double value;
     auto child = node.children.find(key);
@@ -183,8 +180,7 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, double rootE
 
 }  // namespace
 
-std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q,
-                                   int iterations) {
+std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q, int iterations) {
     const size_t m = q.size();
     if (m == 0) return {};
     const size_t n = q[0].size();
@@ -228,8 +224,7 @@ std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q,
     return avg;
 }
 
-std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
-                                   int timeBudgetMs) {
+std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex, int timeBudgetMs) {
     static thread_local std::mt19937 rng{std::random_device{}()};
     // Fresh damage memo per search (the memo is also size-capped; this just
     // keeps the CALC_PROFILE hit rate a clean per-search number).
@@ -257,8 +252,7 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
     }
     // Throughput instrumentation (benchmarks only; off in normal runs).
     if (std::getenv("MCTS_ITER_LOG")) {
-        std::fprintf(stderr, "[mcts] iterations=%d budget=%dms\n", iterations,
-                     timeBudgetMs);
+        std::fprintf(stderr, "[mcts] iterations=%d budget=%dms\n", iterations, timeBudgetMs);
     }
     // Damage-calc profile (benchmarks only): estimateDamage volume and memo
     // hit rate for THIS runSearch call.
@@ -287,9 +281,8 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
     }
     std::vector<std::vector<double>> q(m, std::vector<double>(n, 0.5));
     for (size_t i = 0; i < m; ++i) {
-        const double rowAvg = rootNode.us.visits[i] > 0
-                                  ? rootNode.us.total[i] / rootNode.us.visits[i]
-                                  : 0.5;
+        const double rowAvg =
+            rootNode.us.visits[i] > 0 ? rootNode.us.total[i] / rootNode.us.visits[i] : 0.5;
         for (size_t j = 0; j < n; ++j) {
             q[i][j] = pairN[i][j] > 0 ? pairSum[i][j] / pairN[i][j] : rowAvg;
         }
@@ -301,9 +294,7 @@ std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
         PolicyEntry e;
         e.action = rootNode.us.actions[i];
         e.weight = rootNode.us.visits[i];
-        e.avgScore = rootNode.us.visits[i] > 0
-                         ? rootNode.us.total[i] / rootNode.us.visits[i]
-                         : 0;
+        e.avgScore = rootNode.us.visits[i] > 0 ? rootNode.us.total[i] / rootNode.us.visits[i] : 0;
         e.mixProb = i < mix.size() ? mix[i] : 0.0;
         policy.push_back(e);
     }

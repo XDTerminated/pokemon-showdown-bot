@@ -14,23 +14,21 @@
 
 #include "battle/battle_state.h"
 #include "battle/calc.h"
-#include "bot/eval/leaf_eval.h"
-#include "bot/eval/leaf_net.h"
 #include "battle/opponent_model.h"
 #include "battle/request.h"
-#include "bot/decision_log.h"
-#include "bot/search/search.h"
 #include "bot/agent/smart_agent.h"
+#include "bot/decision_log.h"
+#include "bot/eval/leaf_eval.h"
+#include "bot/eval/leaf_net.h"
 #include "bot/eval/win_prob.h"
+#include "bot/search/search.h"
+#include "check.h"
 #include "data/dex.h"
+#include "fixtures.h"
 #include "protocol/message.h"
 
-#include "check.h"
-#include "fixtures.h"
-
-static battle::TeamSlot makeSlot(const data::Dex& dex, const std::string& species,
-                                 int level, std::vector<std::string> moves,
-                                 int hpPercent, bool active) {
+static battle::TeamSlot makeSlot(const data::Dex& dex, const std::string& species, int level,
+                                 std::vector<std::string> moves, int hpPercent, bool active) {
     battle::TeamSlot slot;
     slot.ident = "p1: " + species;
     slot.details = species + ", L" + std::to_string(level);
@@ -42,8 +40,7 @@ static battle::TeamSlot makeSlot(const data::Dex& dex, const std::string& specie
     const int maxHp = stats.hp > 0 ? stats.hp : 100;
     slot.condition = hpPercent <= 0
                          ? "0 fnt"
-                         : std::to_string(maxHp * hpPercent / 100) + "/" +
-                               std::to_string(maxHp);
+                         : std::to_string(maxHp * hpPercent / 100) + "/" + std::to_string(maxHp);
     slot.active = active;
     slot.moves = std::move(moves);
     return slot;
@@ -117,10 +114,10 @@ int main(int argc, char** argv) {
         }
         {  // EQ-immune Corviknight on their bench, EQ our only damaging move
            // (we'd be left helpless) -> fall through to search.
-            const battle::BattleState state = makeState(
-                base +
-                "|switch|p2a: Bird|Corviknight, L80|100/100\n"
-                "|switch|p2a: Foe|Magnezone, L80|100/100\n");
+            const battle::BattleState state =
+                makeState(base +
+                          "|switch|p2a: Bird|Corviknight, L80|100/100\n"
+                          "|switch|p2a: Foe|Magnezone, L80|100/100\n");
             bot::SmartAgent agent(dex, 2);
             agent.choose(req, state);
             CHECK(agent.lastDecision() != "guaranteed KO");
@@ -128,14 +125,14 @@ int main(int argc, char** argv) {
         {  // Same immune bench mon, but Stone Edge answers Corviknight: take
            // the free KO — if they switch the immune mon in, we hit it next
            // turn (the blanket guard suppressed real KOs).
-            const battle::BattleState state = makeState(
-                base +
-                "|switch|p2a: Bird|Corviknight, L80|100/100\n"
-                "|switch|p2a: Foe|Magnezone, L80|100/100\n");
+            const battle::BattleState state =
+                makeState(base +
+                          "|switch|p2a: Bird|Corviknight, L80|100/100\n"
+                          "|switch|p2a: Foe|Magnezone, L80|100/100\n");
             battle::Request reqWithAnswer = req;
             reqWithAnswer.moves.push_back({"stoneedge", "Stone Edge", 8, false});
-            reqWithAnswer.team[0] = makeSlot(dex, "Garchomp", 80,
-                                             {"earthquake", "stoneedge"}, 100, true);
+            reqWithAnswer.team[0] =
+                makeSlot(dex, "Garchomp", 80, {"earthquake", "stoneedge"}, 100, true);
             bot::SmartAgent agent(dex, 2);
             CHECK(agent.choose(reqWithAnswer, state) == "move 1");
             CHECK(agent.lastDecision() == "guaranteed KO");
@@ -222,7 +219,7 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 80, false));
         req.team.push_back(makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 40, false));
-        for (int i = 0; i < 5; ++i) {  // the sack is a deterministic argmin
+        for (int i = 0; i < 5; ++i) {       // the sack is a deterministic argmin
             bot::SmartAgent fresh(dex, 2);  // fresh sack memory each try
             CHECK(fresh.choose(req, state) == "switch 4");
             CHECK(fresh.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
@@ -277,11 +274,10 @@ int main(int argc, char** argv) {
     // and pinned pools collapsed world diversity). ---
     {
         // Diancie's two role pools, as ids.
-        const std::vector<std::string> bulkySetup = {"calmmind", "diamondstorm",
-                                                     "drainingkiss", "earthpower"};
-        const std::vector<std::string> bulkyAttacker = {"bodypress",  "diamondstorm",
-                                                        "earthpower", "moonblast",
-                                                        "rockpolish", "stealthrock"};
+        const std::vector<std::string> bulkySetup = {"calmmind", "diamondstorm", "drainingkiss",
+                                                     "earthpower"};
+        const std::vector<std::string> bulkyAttacker = {"bodypress", "diamondstorm", "earthpower",
+                                                        "moonblast", "rockpolish",   "stealthrock"};
         const auto subsetOf = [](const std::vector<std::string>& moves,
                                  const std::vector<std::string>& pool) {
             for (const auto& m : moves) {
@@ -311,8 +307,7 @@ int main(int argc, char** argv) {
         battle::ObservedPokemon attackerDiancie = diancie;
         attackerDiancie.moves = {"moonblast"};
         for (int i = 0; i < 30; ++i) {
-            const std::vector<std::string> moves =
-                battle::sampleMoveset(attackerDiancie, dex, rng);
+            const std::vector<std::string> moves = battle::sampleMoveset(attackerDiancie, dex, rng);
             CHECK(moves.size() == 4);
             CHECK(contains(moves, "moonblast"));  // revealed moves are seeded
             CHECK(subsetOf(moves, bulkyAttacker));
@@ -347,8 +342,7 @@ int main(int argc, char** argv) {
         req.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, false));
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled"}, 40, true));
-        req.team.push_back(
-            makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
+        req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
         const std::string choice = agent.choose(req, state);
         CHECK(choice.rfind("switch", 0) == 0);
     }
@@ -375,8 +369,7 @@ int main(int argc, char** argv) {
         // With a safe alternative, the lethal-recoil row must lose to it.
         battle::Request twoMoves = req;
         twoMoves.moves.push_back({"irondefense", "Iron Defense", 16, false});
-        twoMoves.team[0] =
-            makeSlot(dex, "Corviknight", 80, {"bravebird", "irondefense"}, 8, true);
+        twoMoves.team[0] = makeSlot(dex, "Corviknight", 80, {"bravebird", "irondefense"}, 8, true);
         CHECK(agent.choose(twoMoves, state) != "move 1");
 
         battle::Request healthy = req;  // at full HP the same click is fine
@@ -422,16 +415,15 @@ int main(int argc, char** argv) {
         battle::Request req;
         req.moves.push_back({"stealthrock", "Stealth Rock", 16, false});
         req.moves.push_back({"leechseed", "Leech Seed", 16, false});
-        req.team.push_back(
-            makeSlot(dex, "Garchomp", 80, {"stealthrock", "leechseed"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"stealthrock", "leechseed"}, 100, true));
 
         {  // Both no-ops (SR up, target seeded): the hard filters drop them,
            // then the empty-evals re-admission still picks a move itself
            // (a blind "default" logs nothing and cedes the pick).
-            const battle::BattleState state = makeState(
-                base +
-                "|-sidestart|p2: Opponent|move: Stealth Rock\n"
-                "|-start|p2a: Foe|move: Leech Seed\n");
+            const battle::BattleState state =
+                makeState(base +
+                          "|-sidestart|p2: Opponent|move: Stealth Rock\n"
+                          "|-start|p2a: Foe|move: Leech Seed\n");
             bot::SmartAgent agent(dex, 2);
             CHECK(agent.choose(req, state).rfind("move", 0) == 0);
         }
@@ -457,16 +449,13 @@ int main(int argc, char** argv) {
         bot::SmartAgent agent(dex, 2);
         // Torkoal: far slower than Corviknight, no priority, but Lava Plume
         // covers 18% and it survives the typical Brave Bird comfortably.
-        const battle::TeamSlot torkoal =
-            makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, false);
+        const battle::TeamSlot torkoal = makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, false);
         CHECK(agent.revengeBonus(torkoal, *opp, state) == 35);
         // Garchomp outspeeds and covers: the full 60, not the bulk tier.
-        const battle::TeamSlot chomp =
-            makeSlot(dex, "Garchomp", 80, {"stoneedge"}, 100, false);
+        const battle::TeamSlot chomp = makeSlot(dex, "Garchomp", 80, {"stoneedge"}, 100, false);
         CHECK(agent.revengeBonus(chomp, *opp, state) == 60);
         // The same Torkoal at 8% no longer survives the hit: no revenge credit.
-        const battle::TeamSlot frail =
-            makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 8, false);
+        const battle::TeamSlot frail = makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 8, false);
         CHECK(agent.revengeBonus(frail, *opp, state) == 0);
     }
 
@@ -484,8 +473,7 @@ int main(int argc, char** argv) {
         battle::Request req;
         req.moves.push_back({"lavaplume", "Lava Plume", 16, false});
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, true));
-        req.team.push_back(
-            makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
+        req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
         bot::SmartAgent agent(dex, 2);
         for (int i = 0; i < 5; ++i) {
             CHECK(agent.choose(req, state).rfind("move", 0) == 0);
@@ -581,8 +569,7 @@ int main(int argc, char** argv) {
         // Monotone in v, with the ±400 clip active.
         CHECK(bot::winProbability(200, 6, 6, 100, 100, 1, 5, 0, 0) > open);
         CHECK(std::abs(bot::winProbability(400, 6, 6, 100, 100, 1, 5, 0, 0) -
-                       bot::winProbability(1000, 6, 6, 100, 100, 1, 5, 0, 0)) <
-              1e-12);
+                       bot::winProbability(1000, 6, 6, 100, 100, 1, 5, 0, 0)) < 1e-12);
         // Material dominates late: up 2 mons is winning, down 2 is losing.
         CHECK(bot::winProbability(0, 4, 2, 80, 80, 20, 0, 0, 0) > 0.6);
         CHECK(bot::winProbability(0, 2, 4, 80, 80, 20, 0, 0, 0) < 0.3);
@@ -751,9 +738,9 @@ int main(int argc, char** argv) {
         s.rootHidden = 3;
         double f[bot::leafnet::kFeatures];
         bot::leafeval::buildFeatures(s, dex, f);
-        CHECK(std::abs(f[13] - 3.0 / 6.0) < 1e-12);          // rootHidden rides through
-        CHECK(std::abs(f[16] - 8.0 / 40.0) < 1e-12);         // turn
-        CHECK(std::abs(f[19] - 4.0 / 4.0) < 1e-12);          // Ground into Heatran: 4x
+        CHECK(std::abs(f[13] - 3.0 / 6.0) < 1e-12);   // rootHidden rides through
+        CHECK(std::abs(f[16] - 8.0 / 40.0) < 1e-12);  // turn
+        CHECK(std::abs(f[19] - 4.0 / 4.0) < 1e-12);   // Ground into Heatran: 4x
         // The net's leaf value is a real correction, not a passthrough of the
         // eval feature (they may agree in sign but must not be identical).
         const double ev = bot::search::evaluate(s, dex);
@@ -779,11 +766,10 @@ int main(int argc, char** argv) {
         req.moves.push_back({"stealthrock", "Stealth Rock", 16, false});
         req.moves.push_back({"toxic", "Toxic", 16, false});
         req.moves.push_back({"dragonclaw", "Dragon Claw", 16, false});
-        req.team.push_back(makeSlot(dex, "Garchomp", 80,
-                                    {"stealthrock", "toxic", "dragonclaw"}, 100, true));
-        req.team[0].condition += " slp";  // dodge the gKO shortcut
         req.team.push_back(
-            makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
+            makeSlot(dex, "Garchomp", 80, {"stealthrock", "toxic", "dragonclaw"}, 100, true));
+        req.team[0].condition += " slp";  // dodge the gKO shortcut
+        req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
         bot::SmartAgent agent(dex, 2);
         for (int i = 0; i < 5; ++i) {
             CHECK(agent.choose(req, state) == "move 3");
@@ -894,8 +880,7 @@ int main(int argc, char** argv) {
         first.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, true));
         first.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 40, false));
         first.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 80, false));
-        first.team.push_back(
-            makeSlot(dex, "Hippowdon", 80, {"earthquake"}, 95, false));
+        first.team.push_back(makeSlot(dex, "Hippowdon", 80, {"earthquake"}, 95, false));
         CHECK(agent.choose(first, state) == "switch 2");  // sack 1: Torkoal
         CHECK(agent.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
 
@@ -903,8 +888,7 @@ int main(int argc, char** argv) {
         second.forceSwitch = true;
         second.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 0, true));
         second.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 80, false));
-        second.team.push_back(
-            makeSlot(dex, "Hippowdon", 80, {"earthquake"}, 95, false));
+        second.team.push_back(makeSlot(dex, "Hippowdon", 80, {"earthquake"}, 95, false));
         CHECK(agent.choose(second, state) == "switch 2");  // sack 2: Slowbro earns
         CHECK(agent.lastDecision() == "switch-sack lowest-hp chipper vs sweeper");
 
@@ -912,8 +896,7 @@ int main(int argc, char** argv) {
         third.forceSwitch = true;
         third.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 0, true));
         third.team.push_back(makeSlot(dex, "Heatran", 80, {"lavaplume"}, 35, false));
-        third.team.push_back(
-            makeSlot(dex, "Hippowdon", 80, {"earthquake"}, 95, false));
+        third.team.push_back(makeSlot(dex, "Hippowdon", 80, {"earthquake"}, 95, false));
         CHECK(agent.choose(third, state) == "switch 3");  // capped: hold, no feed
         CHECK(agent.lastDecision().rfind("switch-pick", 0) == 0);
 
@@ -949,14 +932,15 @@ int main(int argc, char** argv) {
                    "|switch|p2a: Foe|Corviknight, L80|100/100\n"
                    "|move|p2a: Foe|Roost|p2a: Foe\n"
                    "|move|p1a: Us|Seismic Toss|p2a: Foe\n"
-                   "|turn|" + std::to_string(turn) + "\n";
+                   "|turn|" +
+                   std::to_string(turn) + "\n";
         };
         const auto reqAt = [&](int hpPercent) {
             battle::Request req;
             req.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
             req.moves.push_back({"thunderwave", "Thunder Wave", 16, false});
-            req.team.push_back(makeSlot(dex, "Blissey", 80,
-                                        {"seismictoss", "thunderwave"}, hpPercent, true));
+            req.team.push_back(
+                makeSlot(dex, "Blissey", 80, {"seismictoss", "thunderwave"}, hpPercent, true));
             req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
             return req;
         };
@@ -997,8 +981,7 @@ int main(int argc, char** argv) {
         req.forceSwitch = true;
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, true));
         req.team.push_back(makeSlot(dex, "Dragapult", 80, {"dragondarts"}, 70, false));
-        req.team.push_back(
-            makeSlot(dex, "Landorus-Therian", 80, {"earthquake"}, 40, false));
+        req.team.push_back(makeSlot(dex, "Landorus-Therian", 80, {"earthquake"}, 40, false));
         bot::SmartAgent agent(dex, 2);
         for (int i = 0; i < 3; ++i) {
             bot::SmartAgent fresh(dex, 2);  // fresh sack memory each try
@@ -1070,8 +1053,8 @@ int main(int argc, char** argv) {
         battle::Request req;
         req.moves.push_back({"flashcannon", "Flash Cannon", 16, false});
         req.moves.push_back({"thunderbolt", "Thunderbolt", 16, false});
-        req.team.push_back(makeSlot(dex, "Magnezone", 80,
-                                    {"flashcannon", "thunderbolt"}, 100, true));
+        req.team.push_back(
+            makeSlot(dex, "Magnezone", 80, {"flashcannon", "thunderbolt"}, 100, true));
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
         bot::SmartAgent agent(dex, 2);
         agent.choose(req, makeState(frameAt(3, 1)));  // record 1: +1
@@ -1090,9 +1073,12 @@ int main(int argc, char** argv) {
                    "|player|p1|OurBot|169|\n"
                    "|switch|p1a: Us|Magnezone, L80|100/100\n"
                    "|switch|p2a: Foe|Corviknight, L80|100/100\n"
-                   "|-damage|p2a: Foe|" + std::to_string(hp) + "/100\n"
+                   "|-damage|p2a: Foe|" +
+                   std::to_string(hp) +
+                   "/100\n"
                    "|move|p1a: Us|Thunderbolt|p2a: Foe\n"
-                   "|turn|" + std::to_string(turn) + "\n";
+                   "|turn|" +
+                   std::to_string(turn) + "\n";
         };
         bot::SmartAgent agent2(dex, 2);
         agent2.choose(req, makeState(frameHp(3, 60)));
@@ -1250,8 +1236,7 @@ int main(int argc, char** argv) {
         }
 
         battle::Request breakable = req;
-        breakable.team.push_back(
-            makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
+        breakable.team.push_back(makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
         for (int i = 0; i < 3; ++i) {
             bot::SmartAgent fresh(dex, 2);
             fresh.choose(breakable, state);
@@ -1263,8 +1248,7 @@ int main(int argc, char** argv) {
     // with the position snapshot, one result line per battle. ---
     {
         namespace fs = std::filesystem;
-        const fs::path logPath =
-            fs::temp_directory_path() / "showdown-decision-log-test.jsonl";
+        const fs::path logPath = fs::temp_directory_path() / "showdown-decision-log-test.jsonl";
         std::error_code ec;
         fs::remove(logPath, ec);
         {
@@ -1279,8 +1263,8 @@ int main(int argc, char** argv) {
             req.moves.push_back({"earthquake", "Earthquake", 16, false});
             req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
             req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 55, false));
-            log.logDecision("battle-gen9randombattle-18", req, state, "move 1",
-                            "guaranteed KO", 42.5, -3.5, /*teraProposed=*/true,
+            log.logDecision("battle-gen9randombattle-18", req, state, "move 1", "guaranteed KO",
+                            42.5, -3.5, /*teraProposed=*/true,
                             /*teraClause=*/"alreadyKO", /*threatTypical=*/12.5,
                             /*threatMax=*/40.0);
             log.logResult("battle-gen9randombattle-18", "W");
@@ -1336,15 +1320,12 @@ int main(int argc, char** argv) {
             "|switch|p1a: Us|Rotom-Heat, L84|100/100\n"
             "|switch|p2a: Foe|Garchomp, L80|100/100\n"
             "|turn|1\n";
-        const std::string fail1 =
-            "|move|p1a: Us|Will-O-Wisp|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n";
-        const std::string fail2 =
-            "|move|p1a: Us|Will-O-Wisp|p2a: Foe\n|-fail|p1a: Us\n|turn|3\n";
+        const std::string fail1 = "|move|p1a: Us|Will-O-Wisp|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n";
+        const std::string fail2 = "|move|p1a: Us|Will-O-Wisp|p2a: Foe\n|-fail|p1a: Us\n|turn|3\n";
         battle::Request req;
         req.moves.push_back({"willowisp", "Will-O-Wisp", 16, false});
         req.moves.push_back({"splash", "Splash", 16, false});
-        req.team.push_back(
-            makeSlot(dex, "Rotom-Heat", 84, {"willowisp", "splash"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Rotom-Heat", 84, {"willowisp", "splash"}, 100, true));
 
         bot::SmartAgent agent(dex, 2);
         agent.choose(req, makeState(base + fail1));  // fail #1 counted
@@ -1375,12 +1356,11 @@ int main(int argc, char** argv) {
         battle::Request req;
         req.moves.push_back({"earthquake", "Earthquake", 16, false});
         req.moves.push_back({"splash", "Splash", 16, false});
-        req.team.push_back(
-            makeSlot(dex, "Garchomp", 80, {"earthquake", "splash"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake", "splash"}, 100, true));
 
         bot::SmartAgent agent(dex, 2);
         agent.choose(req, makeState(base + immune1));  // immunity #1 counted
-        for (int i = 0; i < 5; ++i) {  // #2: vetoed against THIS target only
+        for (int i = 0; i < 5; ++i) {                  // #2: vetoed against THIS target only
             CHECK(agent.choose(req, makeState(base + immune1 + immune2)) == "move 2");
         }
         // A GROUNDED target in front of us: the per-target key is clean and
@@ -1392,12 +1372,11 @@ int main(int argc, char** argv) {
         // stalemate detector (3 flat-HP turns of one move) out of the way.
         bool pickedEq = false;
         for (int t = 4; t <= 8; ++t) {
-            const battle::BattleState grounded =
-                makeState(base + immune1 + immune2 +
-                          "|switch|p2a: Ground|Great Tusk, L77|100/100\n|-damage|p2a: "
-                          "Ground|" +
-                          std::to_string(100 - 10 * (t - 4)) + "/100\n|turn|" +
-                          std::to_string(t) + "\n");
+            const battle::BattleState grounded = makeState(
+                base + immune1 + immune2 +
+                "|switch|p2a: Ground|Great Tusk, L77|100/100\n|-damage|p2a: "
+                "Ground|" +
+                std::to_string(100 - 10 * (t - 4)) + "/100\n|turn|" + std::to_string(t) + "\n");
             const std::string choice = agent.choose(req, grounded);
             if (t >= 6) pickedEq = pickedEq || choice == "move 1";
         }
@@ -1421,8 +1400,7 @@ int main(int argc, char** argv) {
             "|move|p1a: Us|Earthquake|p2a: Air\n|-immune|p2a: Air\n"
             "|move|p2a: Air|U-turn|p1a: Us\n|-damage|p1a: Us|80/100\n"
             "|switch|p2a: Ground|Great Tusk, L77|100/100\n|turn|2\n";
-        const std::string back =
-            "|switch|p2a: Air|Corviknight, L80|100/100\n|turn|3\n";
+        const std::string back = "|switch|p2a: Air|Corviknight, L80|100/100\n|turn|3\n";
         const std::string pivot2 =
             "|move|p1a: Us|Earthquake|p2a: Air\n|-immune|p2a: Air\n"
             "|move|p2a: Air|U-turn|p1a: Us\n|-damage|p1a: Us|60/100\n"
@@ -1430,8 +1408,7 @@ int main(int argc, char** argv) {
         battle::Request req;
         req.moves.push_back({"earthquake", "Earthquake", 16, false});
         req.moves.push_back({"splash", "Splash", 16, false});
-        req.team.push_back(
-            makeSlot(dex, "Garchomp", 80, {"earthquake", "splash"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake", "splash"}, 100, true));
 
         bot::SmartAgent agent(dex, 2);
         agent.choose(req, makeState(base + pivot1));                  // charges Corviknight
@@ -1439,9 +1416,8 @@ int main(int argc, char** argv) {
         // Two immunities vs Corviknight: the row is dead against IT. (Weak on
         // its own — a Ground move reads as 0 damage into a Flying mon whether
         // the row is vetoed or not; the load-bearing half is below.)
-        const battle::BattleState theyReturn =
-            makeState(base + pivot1 + back + pivot2 +
-                      "|switch|p2a: Air|Corviknight, L80|100/100\n|turn|5\n");
+        const battle::BattleState theyReturn = makeState(
+            base + pivot1 + back + pivot2 + "|switch|p2a: Air|Corviknight, L80|100/100\n|turn|5\n");
         for (int i = 0; i < 2; ++i) {
             CHECK(agent.choose(req, theyReturn) == "move 2");
         }
@@ -1449,12 +1425,11 @@ int main(int argc, char** argv) {
         // requests was never charged, however many turns we spend facing it.
         bool pickedEq = false;
         for (int t = 6; t <= 10; ++t) {
-            const battle::BattleState tuskOut =
-                makeState(base + pivot1 + back + pivot2 +
-                          "|switch|p2a: Ground|Great Tusk, L77|100/100\n|-damage|p2a: "
-                          "Ground|" +
-                          std::to_string(100 - 10 * (t - 6)) + "/100\n|turn|" +
-                          std::to_string(t) + "\n");
+            const battle::BattleState tuskOut = makeState(
+                base + pivot1 + back + pivot2 +
+                "|switch|p2a: Ground|Great Tusk, L77|100/100\n|-damage|p2a: "
+                "Ground|" +
+                std::to_string(100 - 10 * (t - 6)) + "/100\n|turn|" + std::to_string(t) + "\n");
             const std::string choice = agent.choose(req, tuskOut);
             if (t >= 8) pickedEq = pickedEq || choice == "move 1";
         }
@@ -1488,8 +1463,8 @@ int main(int argc, char** argv) {
         const auto& them = agent.lastRootSim().them.mons;
         CHECK(them.size() == 1);
         const std::vector<std::string> ice{"Ice"};
-        CHECK(them[0].c.types == ice);                    // the live typing
-        CHECK(them[0].proteanUsed);                       // the change is burned
+        CHECK(them[0].c.types == ice);                               // the live typing
+        CHECK(them[0].proteanUsed);                                  // the change is burned
         CHECK(them[0].baseTypes == dex.species("Greninja")->types);  // ...and revertible
     }
 
@@ -1502,15 +1477,12 @@ int main(int argc, char** argv) {
             "|switch|p1a: Us|Kingambit, L76|100/100\n"
             "|switch|p2a: Foe|Slowking, L82|100/100\n"
             "|turn|1\n";
-        const std::string fail1 =
-            "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n";
-        const std::string fail2 =
-            "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|3\n";
+        const std::string fail1 = "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n";
+        const std::string fail2 = "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|3\n";
         battle::Request req;
         req.moves.push_back({"suckerpunch", "Sucker Punch", 8, false});
         req.moves.push_back({"splash", "Splash", 16, false});
-        req.team.push_back(
-            makeSlot(dex, "Kingambit", 76, {"suckerpunch", "splash"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Kingambit", 76, {"suckerpunch", "splash"}, 100, true));
 
         bot::SmartAgent agent(dex, 2);
         agent.choose(req, makeState(base + fail1));
@@ -1521,8 +1493,7 @@ int main(int argc, char** argv) {
         // again — it stands in the root sim's move list (the two rows tie in
         // value, so the pick itself is a coin flip; the claim is the row).
         const battle::BattleState fresh = makeState(
-            base + fail1 + fail2 +
-            "|switch|p2a: Other|Hydreigon, L79|100/100\n|turn|4\n");
+            base + fail1 + fail2 + "|switch|p2a: Other|Hydreigon, L79|100/100\n|turn|4\n");
         agent.choose(req, fresh);
         const auto& active = agent.lastRootSim().us.mons[agent.lastRootSim().us.active];
         CHECK(contains(active.moves, "suckerpunch"));
@@ -1541,8 +1512,7 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Hydreigon, L79|100/100\n"
             "|turn|1\n";
         // A genuine fail against Hydreigon: one countable strike on its key.
-        const std::string real =
-            "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n";
+        const std::string real = "|move|p1a: Us|Sucker Punch|p2a: Foe\n|-fail|p1a: Us\n|turn|2\n";
         // Their Slowking pivots in, blows itself up, and only THEN does our
         // Sucker Punch resolve into an empty slot; Hydreigon comes back after.
         const std::string phantom =
@@ -1556,8 +1526,7 @@ int main(int argc, char** argv) {
         battle::Request req;
         req.moves.push_back({"suckerpunch", "Sucker Punch", 8, false});
         req.moves.push_back({"splash", "Splash", 16, false});
-        req.team.push_back(
-            makeSlot(dex, "Kingambit", 76, {"suckerpunch", "splash"}, 60, true));
+        req.team.push_back(makeSlot(dex, "Kingambit", 76, {"suckerpunch", "splash"}, 60, true));
 
         const battle::BattleState afterReal = makeState(base + real);
         CHECK(afterReal.ourLastMoveFailTarget() == "Hydreigon");
@@ -1589,14 +1558,12 @@ int main(int argc, char** argv) {
             "|turn|1\n";
         battle::Request req;
         req.moves.push_back({"seismictoss", "Seismic Toss", 16, false});
-        req.team.push_back(
-            makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
 
         bot::SmartAgent agent(dex, 2);
         std::string frame = base;
         for (int t = 2; t <= 5; ++t) {
-            frame += "|move|p1a: Us|Seismic Toss|p2a: Foe\n|turn|" +
-                     std::to_string(t) + "\n";
+            frame += "|move|p1a: Us|Seismic Toss|p2a: Foe\n|turn|" + std::to_string(t) + "\n";
             const battle::BattleState st = makeState(frame);
             if (t == 3 || t == 4) {  // <= 3 records: no 3-attack delta yet
                 CHECK(!agent.unbreakableWall(*st.opponentActive(), req, st));
@@ -1625,8 +1592,7 @@ int main(int argc, char** argv) {
         const battle::BattleState calm = makeState(base);
         CHECK(!agent.unbreakableWall(*calm.opponentActive(), req, calm));
 
-        const battle::BattleState boosted =
-            makeState(base + "|-boost|p2a: Foe|spa|2\n");
+        const battle::BattleState boosted = makeState(base + "|-boost|p2a: Foe|spa|2\n");
         CHECK(agent.unbreakableWall(*boosted.opponentActive(), req, boosted));
     }
 
@@ -1735,13 +1701,11 @@ int main(int argc, char** argv) {
         // Their whole team revealed, five fainted, leaving one alive: a 1v1
         // endgame. Neither side has a guaranteed KO from the root, so no
         // gKO/priority shortcut answers before the solve.
-        const char* deadFoes[5] = {"Heatran", "Toxapex", "Corviknight", "Azumarill",
-                                   "Mienshao"};
+        const char* deadFoes[5] = {"Heatran", "Toxapex", "Corviknight", "Azumarill", "Mienshao"};
         const auto endgameFrame = [&](const std::string& room, const std::string& ourMon,
                                       const std::string& theirLastMon) {
-            std::string frame = ">battle-gen9randombattle-" + room +
-                                "\n|player|p1|OurBot|169|\n" + "|switch|p1a: Us|" + ourMon +
-                                ", L80|100/100\n";
+            std::string frame = ">battle-gen9randombattle-" + room + "\n|player|p1|OurBot|169|\n" +
+                                "|switch|p1a: Us|" + ourMon + ", L80|100/100\n";
             for (int i = 0; i < 5; ++i) {
                 const std::string nick = "p2a: D" + std::to_string(i);
                 frame += "|switch|" + nick + "|" + deadFoes[i] + ", L80|100/100\n";
@@ -1756,8 +1720,7 @@ int main(int argc, char** argv) {
         battle::Request req;
         req.moves.push_back({"swordsdance", "Swords Dance", 16, false});
         req.moves.push_back({"earthquake", "Earthquake", 16, false});
-        req.team.push_back(
-            makeSlot(dex, "Garchomp", 80, {"swordsdance", "earthquake"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"swordsdance", "earthquake"}, 100, true));
 
         {  // Qualifying, winning 1v1: the exact solver decides. Retried like
            // the other sampled-world checks — the two drawn worlds give the
@@ -1806,15 +1769,12 @@ int main(int argc, char** argv) {
             lostReq.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
             lostReq.team.push_back(
                 makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
-            lostReq.team.push_back(
-                makeSlot(dex, "Chansey", 80, {"seismictoss"}, 100, false));
-            std::string frame2 =
-                ">battle-gen9randombattle-eg-lost2\n|player|p1|OurBot|169|\n";
+            lostReq.team.push_back(makeSlot(dex, "Chansey", 80, {"seismictoss"}, 100, false));
+            std::string frame2 = ">battle-gen9randombattle-eg-lost2\n|player|p1|OurBot|169|\n";
             frame2 += "|switch|p1a: Us|Blissey, L80|100/100\n";
             for (int i = 0; i < 4; ++i) {
                 const std::string nick = "p2a: D" + std::to_string(i);
-                frame2 += "|switch|" + nick + "|" + std::string(deadFoes[i]) +
-                          ", L80|100/100\n";
+                frame2 += "|switch|" + nick + "|" + std::string(deadFoes[i]) + ", L80|100/100\n";
                 frame2 += "|faint|" + nick + "\n";
             }
             frame2 += "|switch|p2a: Foe2|Dragonite, L80|100/100\n";
@@ -1889,7 +1849,6 @@ int main(int argc, char** argv) {
         CHECK(bot::SmartAgent::pickEndgameRow({}, sim, dex, /*onlyMoves=*/false) == -1);
     }
 
-
     // ======================================================================
     // Audit 2026-08-26: decision-pipeline guards and the opponent model.
     // ======================================================================
@@ -1901,13 +1860,20 @@ int main(int argc, char** argv) {
     // veto cannot mask the sash one; +2 Atk makes the KO otherwise certain. ---
     {
         const battle::BattleState state = makeState(
-            ">battle-gen9randombattle-sash" "\n"
-            "|player|p1|OurBot|169|" "\n"
-            "|switch|p1a: Us|Garchomp, L80|100/100" "\n"
-            "|switch|p2a: Foe|Dugtrio, L84|100/100" "\n"
-            "|-terastallize|p2a: Foe|Ground" "\n"
-            "|-boost|p1a: Us|atk|2" "\n"
-            "|turn|1" "\n");
+            ">battle-gen9randombattle-sash"
+            "\n"
+            "|player|p1|OurBot|169|"
+            "\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100"
+            "\n"
+            "|switch|p2a: Foe|Dugtrio, L84|100/100"
+            "\n"
+            "|-terastallize|p2a: Foe|Ground"
+            "\n"
+            "|-boost|p1a: Us|atk|2"
+            "\n"
+            "|turn|1"
+            "\n");
         battle::Request req;
         req.moves.push_back({"earthquake", "Earthquake", 16, false});
         req.moves.push_back({"protect", "Protect", 16, false});
@@ -1918,14 +1884,22 @@ int main(int argc, char** argv) {
         CHECK(agent.lastDecision().find("guaranteed KO") == std::string::npos);
         // Same target at 90%: no sash can save it, the shortcut fires.
         const battle::BattleState chipped = makeState(
-            ">battle-gen9randombattle-sash2" "\n"
-            "|player|p1|OurBot|169|" "\n"
-            "|switch|p1a: Us|Garchomp, L80|100/100" "\n"
-            "|switch|p2a: Foe|Dugtrio, L84|100/100" "\n"
-            "|-terastallize|p2a: Foe|Ground" "\n"
-            "|-boost|p1a: Us|atk|2" "\n"
-            "|-damage|p2a: Foe|90/100" "\n"
-            "|turn|1" "\n");
+            ">battle-gen9randombattle-sash2"
+            "\n"
+            "|player|p1|OurBot|169|"
+            "\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100"
+            "\n"
+            "|switch|p2a: Foe|Dugtrio, L84|100/100"
+            "\n"
+            "|-terastallize|p2a: Foe|Ground"
+            "\n"
+            "|-boost|p1a: Us|atk|2"
+            "\n"
+            "|-damage|p2a: Foe|90/100"
+            "\n"
+            "|turn|1"
+            "\n");
         bot::SmartAgent agent2(dex, 2);
         agent2.choose(req, chipped);
         CHECK(agent2.lastDecision() == "guaranteed KO");
@@ -1936,40 +1910,59 @@ int main(int argc, char** argv) {
     // priority beats ours. Great Tusk: faster, Water-weak, no priority. ---
     {
         const std::string base =
-            ">battle-gen9randombattle-fin" "\n"
-            "|player|p1|OurBot|169|" "\n"
-            "|switch|p1a: Us|Azumarill, L80|100/100" "\n"
-            "|switch|p2a: Foe|Great Tusk, L77|100/100" "\n"
-            "|-damage|p1a: Us|10/100" "\n"
-            "|-damage|p2a: Foe|10/100" "\n";
+            ">battle-gen9randombattle-fin"
+            "\n"
+            "|player|p1|OurBot|169|"
+            "\n"
+            "|switch|p1a: Us|Azumarill, L80|100/100"
+            "\n"
+            "|switch|p2a: Foe|Great Tusk, L77|100/100"
+            "\n"
+            "|-damage|p1a: Us|10/100"
+            "\n"
+            "|-damage|p2a: Foe|10/100"
+            "\n";
         battle::Request req;
         req.moves.push_back({"aquajet", "Aqua Jet", 32, false});
         req.moves.push_back({"playrough", "Play Rough", 16, false});
         req.team.push_back(makeSlot(dex, "Azumarill", 80, {"aquajet", "playrough"}, 10, true));
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled"}, 100, false));
         bot::SmartAgent awake(dex, 2);
-        awake.choose(req, makeState(base + "|turn|1" "\n"));
+        awake.choose(req, makeState(base + "|turn|1"
+                                           "\n"));
         CHECK(awake.lastDecision() == "priority finisher");
         // Our own status rides on the request slot's condition, not the log.
         battle::Request sleeping = req;
         sleeping.team[0].condition += " slp";
         bot::SmartAgent asleep(dex, 2);
-        asleep.choose(sleeping, makeState(base + "|turn|1" "\n"));
+        asleep.choose(sleeping, makeState(base + "|turn|1"
+                                                 "\n"));
         CHECK(asleep.lastDecision() != "priority finisher");
         bot::SmartAgent subbed(dex, 2);
-        subbed.choose(req, makeState(base + "|-start|p2a: Foe|Substitute" "\n" "|turn|1" "\n"));
+        subbed.choose(req, makeState(base + "|-start|p2a: Foe|Substitute"
+                                            "\n"
+                                            "|turn|1"
+                                            "\n"));
         CHECK(subbed.lastDecision() != "priority finisher");
         // Their revealed +2 Extreme Speed KOs us first: our +1 is no finisher
         // (Arcanine is Water-weak too — without the priority rule it fires).
         const battle::BattleState espeed = makeState(
-            ">battle-gen9randombattle-fin2" "\n"
-            "|player|p1|OurBot|169|" "\n"
-            "|switch|p1a: Us|Azumarill, L80|100/100" "\n"
-            "|switch|p2a: Foe|Arcanine, L84|100/100" "\n"
-            "|move|p2a: Foe|Extreme Speed|p1a: Us" "\n"
-            "|-damage|p1a: Us|10/100" "\n"
-            "|-damage|p2a: Foe|10/100" "\n"
-            "|turn|2" "\n");
+            ">battle-gen9randombattle-fin2"
+            "\n"
+            "|player|p1|OurBot|169|"
+            "\n"
+            "|switch|p1a: Us|Azumarill, L80|100/100"
+            "\n"
+            "|switch|p2a: Foe|Arcanine, L84|100/100"
+            "\n"
+            "|move|p2a: Foe|Extreme Speed|p1a: Us"
+            "\n"
+            "|-damage|p1a: Us|10/100"
+            "\n"
+            "|-damage|p2a: Foe|10/100"
+            "\n"
+            "|turn|2"
+            "\n");
         bot::SmartAgent outsped(dex, 2);
         outsped.choose(req, espeed);
         CHECK(outsped.lastDecision() != "priority finisher");
@@ -1979,11 +1972,16 @@ int main(int argc, char** argv) {
     // bench), and a trapped mon with one usable move is forced outright. ---
     {
         const battle::BattleState state = makeState(
-            ">battle-gen9randombattle-trap" "\n"
-            "|player|p1|OurBot|169|" "\n"
-            "|switch|p1a: Us|Blissey, L80|100/100" "\n"
-            "|switch|p2a: Foe|Dugtrio, L80|100/100" "\n"
-            "|turn|1" "\n");
+            ">battle-gen9randombattle-trap"
+            "\n"
+            "|player|p1|OurBot|169|"
+            "\n"
+            "|switch|p1a: Us|Blissey, L80|100/100"
+            "\n"
+            "|switch|p2a: Foe|Dugtrio, L80|100/100"
+            "\n"
+            "|turn|1"
+            "\n");
         battle::Request req;
         req.trapped = true;
         req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
@@ -2006,12 +2004,18 @@ int main(int argc, char** argv) {
     // a setup mon makes with its free turn. ---
     {
         const battle::BattleState state = makeState(
-            ">battle-gen9randombattle-rev" "\n"
-            "|player|p1|OurBot|169|" "\n"
-            "|switch|p1a: Us|Blissey, L80|100/100" "\n"
-            "|switch|p2a: Foe|Volcarona, L80|100/100" "\n"
-            "|-damage|p2a: Foe|20/100" "\n"
-            "|turn|1" "\n");
+            ">battle-gen9randombattle-rev"
+            "\n"
+            "|player|p1|OurBot|169|"
+            "\n"
+            "|switch|p1a: Us|Blissey, L80|100/100"
+            "\n"
+            "|switch|p2a: Foe|Volcarona, L80|100/100"
+            "\n"
+            "|-damage|p2a: Foe|20/100"
+            "\n"
+            "|turn|1"
+            "\n");
         const battle::TeamSlot kingambit =
             makeSlot(dex, "Kingambit", 76, {"suckerpunch"}, 100, false);
         bot::SmartAgent agent(dex, 2);
@@ -2025,20 +2029,34 @@ int main(int argc, char** argv) {
     // the field, Trick Room, a popped Booster Energy. ---
     {
         const battle::BattleState state = makeState(
-            ">battle-gen9randombattle-imp" "\n"
-            "|player|p1|OurBot|169|" "\n"
-            "|switch|p1a: Us|Blissey, L80|100/100" "\n"
-            "|switch|p2a: Foe|Great Tusk, L77|100/100" "\n"
-            "|-enditem|p2a: Foe|Booster Energy" "\n"
-            "|-ability|p2a: Foe|Protosynthesis" "\n"
-            "|turn|1" "\n"
-            "|move|p2a: Foe|Headlong Rush|p1a: Us" "\n"
-            "|-damage|p1a: Us|60/100" "\n"
-            "|-fieldstart|move: Trick Room|[of] p1a: Us" "\n"
-            "|turn|2" "\n"
-            "|move|p2a: Foe|Headlong Rush|p1a: Us" "\n"
-            "|-damage|p1a: Us|30/100" "\n"
-            "|turn|3" "\n");
+            ">battle-gen9randombattle-imp"
+            "\n"
+            "|player|p1|OurBot|169|"
+            "\n"
+            "|switch|p1a: Us|Blissey, L80|100/100"
+            "\n"
+            "|switch|p2a: Foe|Great Tusk, L77|100/100"
+            "\n"
+            "|-enditem|p2a: Foe|Booster Energy"
+            "\n"
+            "|-ability|p2a: Foe|Protosynthesis"
+            "\n"
+            "|turn|1"
+            "\n"
+            "|move|p2a: Foe|Headlong Rush|p1a: Us"
+            "\n"
+            "|-damage|p1a: Us|60/100"
+            "\n"
+            "|-fieldstart|move: Trick Room|[of] p1a: Us"
+            "\n"
+            "|turn|2"
+            "\n"
+            "|move|p2a: Foe|Headlong Rush|p1a: Us"
+            "\n"
+            "|-damage|p1a: Us|30/100"
+            "\n"
+            "|turn|3"
+            "\n");
         battle::Request req;
         req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
         req.moves.push_back({"softboiled", "Soft-Boiled", 16, false});
@@ -2057,14 +2075,22 @@ int main(int argc, char** argv) {
         CHECK(!sim.us.mons.empty() && sim.us.mons[0].turnsOnField >= 1);
         // A revealed Choice item + a last move = a lock in every world.
         const battle::BattleState locked = makeState(
-            ">battle-gen9randombattle-lock" "\n"
-            "|player|p1|OurBot|169|" "\n"
-            "|switch|p1a: Us|Blissey, L80|100/100" "\n"
-            "|switch|p2a: Foe|Gengar, L81|100/100" "\n"
-            "|-item|p2a: Foe|Choice Specs" "\n"
-            "|turn|1" "\n"
-            "|move|p2a: Foe|Shadow Ball|p1a: Us" "\n"
-            "|turn|2" "\n");
+            ">battle-gen9randombattle-lock"
+            "\n"
+            "|player|p1|OurBot|169|"
+            "\n"
+            "|switch|p1a: Us|Blissey, L80|100/100"
+            "\n"
+            "|switch|p2a: Foe|Gengar, L81|100/100"
+            "\n"
+            "|-item|p2a: Foe|Choice Specs"
+            "\n"
+            "|turn|1"
+            "\n"
+            "|move|p2a: Foe|Shadow Ball|p1a: Us"
+            "\n"
+            "|turn|2"
+            "\n");
         bot::SmartAgent agent2(dex, 2);
         agent2.choose(req, locked);
         const auto& them = agent2.lastRootSim().them.mons;
@@ -2075,14 +2101,22 @@ int main(int argc, char** argv) {
     // terastallized-Flying bench mon floats over Spikes. ---
     {
         const battle::BattleState state = makeState(
-            ">battle-gen9randombattle-haz" "\n"
-            "|player|p1|OurBot|169|" "\n"
-            "|switch|p1a: Us|Blissey, L80|100/100" "\n"
-            "|switch|p2a: Foe|Garchomp, L80|100/100" "\n"
-            "|-sidestart|p1: OurBot|Spikes" "\n"
-            "|-sidestart|p1: OurBot|Spikes" "\n"
-            "|-sidestart|p1: OurBot|Spikes" "\n"
-            "|turn|1" "\n");
+            ">battle-gen9randombattle-haz"
+            "\n"
+            "|player|p1|OurBot|169|"
+            "\n"
+            "|switch|p1a: Us|Blissey, L80|100/100"
+            "\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100"
+            "\n"
+            "|-sidestart|p1: OurBot|Spikes"
+            "\n"
+            "|-sidestart|p1: OurBot|Spikes"
+            "\n"
+            "|-sidestart|p1: OurBot|Spikes"
+            "\n"
+            "|turn|1"
+            "\n");
         battle::Request req;
         req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
@@ -2106,11 +2140,14 @@ int main(int argc, char** argv) {
     {
         CHECK(!bot::search::isSetupMoveId("rapidspin"));
         CHECK(dex.move("rapidspin")->selfBoostSum == 1);
-        CHECK(bot::search::isSetupMoveId("swordsdance") && bot::search::isSetupMoveId("bellydrum") &&
-              bot::search::isSetupMoveId("curse") && bot::search::isSetupMoveId("flamecharge"));
+        CHECK(bot::search::isSetupMoveId("swordsdance") &&
+              bot::search::isSetupMoveId("bellydrum") && bot::search::isSetupMoveId("curse") &&
+              bot::search::isSetupMoveId("flamecharge"));
         CHECK(!bot::search::isSetupMoveId("superpower"));
-        CHECK(bot::search::isGeneratorRecoveryId("roost") && !bot::search::isGeneratorRecoveryId("rest") &&
-              !bot::search::isGeneratorRecoveryId("gigadrain") && !bot::search::isGeneratorRecoveryId("wish"));
+        CHECK(bot::search::isGeneratorRecoveryId("roost") &&
+              !bot::search::isGeneratorRecoveryId("rest") &&
+              !bot::search::isGeneratorRecoveryId("gigadrain") &&
+              !bot::search::isGeneratorRecoveryId("wish"));
     }
 
     // --- Opponent model: item evidence for role filtering is the ORIGINAL
@@ -2175,22 +2212,37 @@ int main(int argc, char** argv) {
     // an Earthquake user is provably not a Zoroark. ---
     {
         const std::string base =
-            ">battle-gen9randombattle-zoro" "\n"
-            "|player|p1|OurBot|169|" "\n"
-            "|switch|p1a: Us|Blissey, L80|100/100" "\n";
+            ">battle-gen9randombattle-zoro"
+            "\n"
+            "|player|p1|OurBot|169|"
+            "\n"
+            "|switch|p1a: Us|Blissey, L80|100/100"
+            "\n";
         battle::Request req;
         req.moves.push_back({"seismictoss", "Seismic Toss", 32, false});
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
         bot::SmartAgent agent(dex, 2, true, 200, 2);
-        const battle::BattleState eq = makeState(
-            base + "|switch|p2a: Foe|Great Tusk, L77|100/100" "\n"
-                   "|turn|1" "\n" "|move|p2a: Foe|Earthquake|p1a: Us" "\n" "|turn|2" "\n");
+        const battle::BattleState eq = makeState(base +
+                                                 "|switch|p2a: Foe|Great Tusk, L77|100/100"
+                                                 "\n"
+                                                 "|turn|1"
+                                                 "\n"
+                                                 "|move|p2a: Foe|Earthquake|p1a: Us"
+                                                 "\n"
+                                                 "|turn|2"
+                                                 "\n");
         agent.choose(req, eq);
         const bot::search::SimState zw = agent.sampleWorld(agent.lastRootSim(), eq, 1);
         CHECK(zw.them.mons[zw.them.active].c.species == "Great Tusk");
-        const battle::BattleState fb = makeState(
-            base + "|switch|p2a: Foe|Great Tusk, L77|100/100" "\n"
-                   "|turn|1" "\n" "|move|p2a: Foe|Focus Blast|p1a: Us" "\n" "|turn|2" "\n");
+        const battle::BattleState fb = makeState(base +
+                                                 "|switch|p2a: Foe|Great Tusk, L77|100/100"
+                                                 "\n"
+                                                 "|turn|1"
+                                                 "\n"
+                                                 "|move|p2a: Foe|Focus Blast|p1a: Us"
+                                                 "\n"
+                                                 "|turn|2"
+                                                 "\n");
         agent.choose(req, fb);
         const bot::search::SimState zw2 = agent.sampleWorld(agent.lastRootSim(), fb, 1);
         CHECK(zw2.them.mons[zw2.them.active].c.species.rfind("Zoroark", 0) == 0);

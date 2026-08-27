@@ -1,18 +1,16 @@
 #include "bot/agent/smart_agent.h"
 
-#include "bot/agent/smart_agent_internal.h"
-
 #include <algorithm>
 #include <cmath>
-
 #include <map>
 
-#include "bot/search/endgame.h"
+#include "bot/agent/smart_agent_internal.h"
 #include "bot/eval/leaf_eval.h"
-#include "bot/search/mcts.h"
 #include "bot/eval/policy_prior.h"
-#include "bot/search/search.h"
 #include "bot/eval/win_prob.h"
+#include "bot/search/endgame.h"
+#include "bot/search/mcts.h"
+#include "bot/search/search.h"
 #include "util/ids.h"
 
 // Heuristic thresholds and weights come from the strategy research (see
@@ -21,8 +19,8 @@
 
 namespace bot {
 
-SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts,
-                       int searchTimeMs, int sampleWorlds, bool leafNet)
+SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts, int searchTimeMs,
+                       int sampleWorlds, bool leafNet)
     : dex_(dex),
       rng_(std::random_device{}()),
       searchDepth_(searchDepth),
@@ -31,12 +29,12 @@ SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts,
       sampleWorlds_(std::max(1, sampleWorlds)),
       leafNet_(leafNet) {}
 
-Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot,
-                                   const battle::BattleState& state, bool active) const {
+Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::BattleState& state,
+                                   bool active) const {
     Combatant c;
     c.level = slot.level();
     c.species = slot.speciesName();
-    c.stats = {slot.maxHp(), slot.stats.atk, slot.stats.def,
+    c.stats = {slot.maxHp(),   slot.stats.atk, slot.stats.def,
                slot.stats.spa, slot.stats.spd, slot.stats.spe};
     if (const data::Species* s = dex_.species(slot.speciesName())) {
         c.types = s->types;
@@ -49,9 +47,8 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot,
     // Ceil with a floor of 1 while alive: integer truncation turned 2/262 HP
     // into hpPercent 0, which read as "fainted" downstream — the recoil veto
     // then dropped EVERY move and the bot played blind server-picked turns.
-    c.hpPercent = slot.fainted()
-                      ? 0
-                      : std::max(1, static_cast<int>(std::ceil(slotHpPercent(slot))));
+    c.hpPercent =
+        slot.fainted() ? 0 : std::max(1, static_cast<int>(std::ceil(slotHpPercent(slot))));
     c.ability = slot.ability;
     c.item = slot.item;
     // Our own side is exact: the request lists the item, so empty really is
@@ -79,10 +76,10 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     c.status = mon.status;
     c.hpPercent = mon.hpPercent();
     // Known for sure, or pinned down to a single possibility.
-    c.ability = !mon.ability.empty()
-                    ? mon.ability
-                    : (predicted.possibleAbilities.size() == 1 ? predicted.possibleAbilities[0]
-                                                               : "");
+    c.ability =
+        !mon.ability.empty()
+            ? mon.ability
+            : (predicted.possibleAbilities.size() == 1 ? predicted.possibleAbilities[0] : "");
     c.item = !mon.item.empty()
                  ? mon.item
                  : (predicted.possibleItems.size() == 1 ? predicted.possibleItems[0] : "");
@@ -118,15 +115,13 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     return c;
 }
 
-
 // The logistic calibration, kept for COUNTERFACTUAL deltas: gates that
 // compare P(win|v) against P(win|v - penalty) need a curve that responds
 // smoothly and monotonically to v alone. The net spreads its weight across
 // 17 features, so a pure v-shift barely moves it — swapping it into the
 // delta gates silently disarmed the sack/churn/sweep thresholds (14 agent
 // checks caught it). Absolute reads use the net (contextPWin below).
-double SmartAgent::contextPWinLogistic(const battle::Request& req,
-                                       const battle::BattleState& state,
+double SmartAgent::contextPWinLogistic(const battle::Request& req, const battle::BattleState& state,
                                        double v) const {
     int ourAlive = 0;
     double ourHp = 0;
@@ -153,8 +148,8 @@ double SmartAgent::contextPWinLogistic(const battle::Request& req,
                           hazardScore(state.opponentConditions()));
 }
 
-double SmartAgent::contextPWin(const battle::Request& req,
-                               const battle::BattleState& state, double v) const {
+double SmartAgent::contextPWin(const battle::Request& req, const battle::BattleState& state,
+                               double v) const {
     // Value-head v1 REVERTED (2026-08-04): its headline win over the logistic
     // (AUC 0.741 vs 0.624) was an artifact — pre-S21 rows never logged pwin,
     // so the baseline feature defaulted to 0.5 on ~15k of 26.6k rows. With
@@ -165,10 +160,8 @@ double SmartAgent::contextPWin(const battle::Request& req,
     return contextPWinLogistic(req, state, v);
 }
 
-
 int SmartAgent::pickEndgameRow(const std::vector<std::pair<search::Action, double>>& rows,
-                               const search::SimState& sim, const data::Dex& dex,
-                               bool onlyMoves) {
+                               const search::SimState& sim, const data::Dex& dex, bool onlyMoves) {
     // The opponent's reply is not what separates tied rows — what OUR action
     // leaves behind is — so the tie eval runs our row against their no-action
     // filler (the same one the maximin uses for a side with no usable action).
@@ -291,15 +284,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // Moltres Roosted to 236 while switches stayed vetoed). Same-mon only:
     // comparing HP across their switch would read a fresh switch-in as an
     // out-heal and suppress finish discipline on a nearly-dead target.
-    const bool oppOutHealedUs = !recentTurns_.empty() &&
-                                oppHp > recentTurns_.back().oppHp &&
+    const bool oppOutHealedUs = !recentTurns_.empty() && oppHp > recentTurns_.back().oppHp &&
                                 recentTurns_.back().oppSpecies == util::toId(opp->species);
     const battle::Boosts& oppBoostsNow = state.opponentBoosts();
     const int oppBoostSum = std::max(0, oppBoostsNow.atk) + std::max(0, oppBoostsNow.def) +
                             std::max(0, oppBoostsNow.spa) + std::max(0, oppBoostsNow.spd) +
                             std::max(0, oppBoostsNow.spe);
-    recentTurns_.push_back({state.ourLastMove(), oppHp, static_cast<int>(ourHp),
-                            oppBoostSum, util::toId(opp->species)});
+    recentTurns_.push_back({state.ourLastMove(), oppHp, static_cast<int>(ourHp), oppBoostSum,
+                            util::toId(opp->species)});
     while (recentTurns_.size() > 4) recentTurns_.pop_front();
     bool noProgress = false;
     std::string stuckMove;
@@ -307,13 +299,13 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         const TurnRecord& oldest = recentTurns_[recentTurns_.size() - 3];
         const TurnRecord& middle = recentTurns_[recentTurns_.size() - 2];
         const TurnRecord& newest = recentTurns_.back();
-        if (!newest.move.empty() && newest.move == middle.move &&
-            middle.move == oldest.move && newest.oppHp >= oldest.oppHp) {
+        if (!newest.move.empty() && newest.move == middle.move && middle.move == oldest.move &&
+            newest.oppHp >= oldest.oppHp) {
             const bool weBleed = newest.ourHp < oldest.ourHp;
-            const bool sameOppMon = newest.oppSpecies == oldest.oppSpecies &&
-                                    newest.oppSpecies == middle.oppSpecies;
-            const bool theyGain = sameOppMon && (newest.oppBoosts > oldest.oppBoosts ||
-                                                 newest.oppHp > oldest.oppHp);
+            const bool sameOppMon =
+                newest.oppSpecies == oldest.oppSpecies && newest.oppSpecies == middle.oppSpecies;
+            const bool theyGain =
+                sameOppMon && (newest.oppBoosts > oldest.oppBoosts || newest.oppHp > oldest.oppHp);
             // Net-zero stalemate: the same DAMAGING move three times into the
             // same mon whose HP never net-dropped is no progress even when
             // nobody is bleeding — the out-heal loop the gain/bleed tests
@@ -321,8 +313,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // 0.53->0.05 with no single-turn alarm while our HP stayed full).
             // Status clicks are excluded: repeating setup is not a stall.
             const data::MoveData* clickMd = dex_.move(newest.move);
-            const bool stalemate = sameOppMon && clickMd &&
-                                   clickMd->category != data::MoveCategory::Status;
+            const bool stalemate =
+                sameOppMon && clickMd && clickMd->category != data::MoveCategory::Status;
             if (weBleed || theyGain || stalemate) {
                 noProgress = true;
                 stuckMove = newest.move;
@@ -346,8 +338,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // post-faint replacement), and charging the immunity to the arrival —
         // typically the grounded mon our Earthquake OHKOs — is exactly the
         // misattribution the per-target key exists to prevent.
-        const bool perTarget =
-            state.ourLastMove() == "suckerpunch" || state.ourLastMoveImmune();
+        const bool perTarget = state.ourLastMove() == "suckerpunch" || state.ourLastMoveImmune();
         const auto keyFor = [&](const std::string& species) {
             return perTarget ? state.ourLastMove() + "|" + util::toId(species)
                              : state.ourLastMove();
@@ -389,8 +380,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
         // Consecutive Protect very likely fails; a pending Wish makes a second
         // Wish fail outright (observed -fail losing a mon).
-        if ((option.id == "protect" || option.id == "wish") &&
-            state.ourLastMove() == option.id) {
+        if ((option.id == "protect" || option.id == "wish") && state.ourLastMove() == option.id) {
             continue;
         }
         // Hard no-op filters: clicks that provably do nothing from this
@@ -417,8 +407,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 const auto fit = moveFailCounts_.find(key);
                 return fit != moveFailCounts_.end() && fit->second >= 2;
             };
-            if (vetoed(option.id) ||
-                vetoed(option.id + "|" + util::toId(opp->species))) {
+            if (vetoed(option.id) || vetoed(option.id + "|" + util::toId(opp->species))) {
                 continue;
             }
         }
@@ -437,11 +426,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             double selfPct = 0;
             if (m->recoilFraction > 0) {
                 const double oppMaxHp = std::max(1, them.stats.hp);
-                const double expectedRaw =
-                    std::min((e.damage.minDamage + e.damage.maxDamage) / 2.0,
-                             oppMaxHp * oppHp / 100.0);
-                selfPct = expectedRaw * m->recoilFraction * 100.0 /
-                          std::max(1, us.stats.hp);
+                const double expectedRaw = std::min((e.damage.minDamage + e.damage.maxDamage) / 2.0,
+                                                    oppMaxHp * oppHp / 100.0);
+                selfPct = expectedRaw * m->recoilFraction * 100.0 / std::max(1, us.stats.hp);
             } else if (m->hasCrashDamage) {
                 selfPct = (1.0 - m->accuracyFraction()) * 50.0;  // miss = half max HP
             }
@@ -514,8 +501,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // tera type, so a +1 Spe or tera'd attacker is priced as such.
     const double ourSpe = battle::calc::effectiveSpeed(us, state.ourConditions().tailwind,
                                                        state.weather(), state.terrain());
-    const double oppSpe = battle::calc::effectiveSpeed(
-        them, state.opponentConditions().tailwind, state.weather(), state.terrain());
+    const double oppSpe = battle::calc::effectiveSpeed(them, state.opponentConditions().tailwind,
+                                                       state.weather(), state.terrain());
     // Trick Room inverts the race for both shortcut gates.
     const bool outspeedMaybe = state.trickRoom() ? ourSpe < oppSpe : ourSpe > oppSpe;
     const bool theyCanKOUs = threat.maxPercent >= ourHp;
@@ -588,14 +575,13 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             if (!md || md->category == data::MoveCategory::Status) continue;
             Combatant inAttacker = them;
             applyProteanType(inAttacker, *opp, *md);  // incoming click STABs too
-            incNow = std::max(incNow,
-                              battle::calc::estimateDamage(inAttacker, us, *md, dex_, inCtx)
-                                      .expected() *
-                                  md->accuracyFraction());
+            incNow = std::max(
+                incNow, battle::calc::estimateDamage(inAttacker, us, *md, dex_, inCtx).expected() *
+                            md->accuracyFraction());
             incTera = std::max(
-                incTera, battle::calc::estimateDamage(inAttacker, teraUs, *md, dex_, inCtx)
-                                 .expected() *
-                             md->accuracyFraction());
+                incTera,
+                battle::calc::estimateDamage(inAttacker, teraUs, *md, dex_, inCtx).expected() *
+                    md->accuracyFraction());
         }
         teraBreaks2HKO = 2.0 * incNow >= ourHp && 3.0 * incTera < ourHp;
     }
@@ -623,8 +609,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         Combatant teraUs = us;
         teraUs.teraType = req.teraType;
         const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
-        if (teraDiscipline(*e.data, e.damage, teraDmg, oppHp, teraFlipsDefense,
-                           teraBreaks2HKO, sweepDenial, /*gateBlocked=*/false)) {
+        if (teraDiscipline(*e.data, e.damage, teraDmg, oppHp, teraFlipsDefense, teraBreaks2HKO,
+                           sweepDenial, /*gateBlocked=*/false)) {
             choice += " terastallize";
         }
         return choice;
@@ -697,8 +683,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // setup turns (audit: a locked Outrage gave a Lapras a free Dragon
         // Dance and the game). Unrevealed mons count as possible setup.
         const auto isLockMove = [](const std::string& id) {
-            return id == "outrage" || id == "ragingfury" || id == "thrash" ||
-                   id == "petaldance";
+            return id == "outrage" || id == "ragingfury" || id == "thrash" || id == "petaldance";
         };
         int oppAlive = 6;
         bool benchSetupRisk = state.opponentTeam().size() < 6;
@@ -811,8 +796,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 }
                 bool haveAnswer = false;
                 for (const auto& e : evals) {
-                    if (battle::calc::estimateDamage(us, bench, *e.data, dex_, benchCtx)
-                            .maxDamage > 0) {
+                    if (battle::calc::estimateDamage(us, bench, *e.data, dex_, benchCtx).maxDamage >
+                        0) {
                         haveAnswer = true;
                         break;
                     }
@@ -837,8 +822,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // tera Veluza it under-read OHKO'd the "safe" clicker first (S25
         // seq230). Being wrong while slower is a free death.
         if (bestKO.e && !immuneSwitchIn &&
-            ((outspeedMaybe && !theyCanPriorityKOUs) ||
-             threat.maxPercent < ourHp - 15)) {
+            ((outspeedMaybe && !theyCanPriorityKOUs) || threat.maxPercent < ourHp - 15)) {
             lastDecision_ = "guaranteed KO";
             return withTera(*bestKO.e);
         }
@@ -958,8 +942,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         const bool sackCapped = sackIt != sacksAgainst_.end() && sackIt->second >= 2;
         if (anySafe) {
             for (const auto& d : doomed) sim.us.mons[d.index].rootSwitchVeto = true;
-        } else if (!doomed.empty() && !sackCapped &&
-                   sweepCostsPWin(*opp, req, state, 0.0) &&
+        } else if (!doomed.empty() && !sackCapped && sweepCostsPWin(*opp, req, state, 0.0) &&
                    !unbreakableWall(*opp, req, state)) {
             // (The unbreakable-wall case — no living mon out-chips the
             // threat's per-turn recovery — skips this scored-sack branch
@@ -980,7 +963,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 size_t index;
                 bool isActive;
                 double hp;
-                double chip;      // best expected attack into their active
+                double chip;  // best expected attack into their active
                 int revenge;
                 bool outspeeds;
                 bool fourXWeak = false;  // 4x weak to their revealed STAB
@@ -1005,16 +988,14 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 return false;
             };
             std::vector<SackCand> sc;
-            sc.push_back({activeIdx, true, ourHp,
-                          bestAttackFrom(*activeSlot, *opp, state, &req),
-                          revengeBonus(*activeSlot, *opp, state),
-                          outspeedsOpp(*activeSlot), fourXWeakTo(*activeSlot)});
+            sc.push_back({activeIdx, true, ourHp, bestAttackFrom(*activeSlot, *opp, state, &req),
+                          revengeBonus(*activeSlot, *opp, state), outspeedsOpp(*activeSlot),
+                          fourXWeakTo(*activeSlot)});
             for (const auto& d : doomed) {
                 const auto& slot = req.team[d.index];
                 sc.push_back({d.index, false, slotHpPercent(slot),
-                              bestAttackFrom(slot, *opp, state),
-                              revengeBonus(slot, *opp, state), outspeedsOpp(slot),
-                              fourXWeakTo(slot)});
+                              bestAttackFrom(slot, *opp, state), revengeBonus(slot, *opp, state),
+                              outspeedsOpp(slot), fourXWeakTo(slot)});
             }
             // Mirrors pickSwitch's sack ordering: never feed a 4x-weak mon or
             // a healthy one while an alternative exists; a chipper must
@@ -1150,8 +1131,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // its predicted set ({transform}). Matched by species off our team.
         if (!mon.transformedInto.empty()) {
             for (const auto& slot : req.team) {
-                const std::string slotSpecies =
-                    slot.details.substr(0, slot.details.find(','));
+                const std::string slotSpecies = slot.details.substr(0, slot.details.find(','));
                 if (slotSpecies == mon.transformedInto) {
                     m.moves = slot.moves;
                     break;
@@ -1164,13 +1144,11 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // Drain-as-recovery: their ACTIVE's live boosts make union drain
         // moves Roost-pace recovery (the evaluator re-checks concrete sets
         // per sim state; this flag covers worlds that sample the drain out).
-        const battle::Boosts liveBoosts =
-            mon.active ? state.opponentBoosts() : battle::Boosts{};
-        const int liveOffStages =
-            std::max(0, liveBoosts.atk) + std::max(0, liveBoosts.spa);
+        const battle::Boosts liveBoosts = mon.active ? state.opponentBoosts() : battle::Boosts{};
+        const int liveOffStages = std::max(0, liveBoosts.atk) + std::max(0, liveBoosts.spa);
         for (const auto& mid : p.possibleMoves) {
             if (search::isPhazeMove(mid)) m.phazeThreat = true;  // boost stacking stays vetoed
-            if (mid == "painsplit") m.painSplitThreat = true;  // race term's 25-pt proxy
+            if (mid == "painsplit") m.painSplitThreat = true;    // race term's 25-pt proxy
             // No-progress term sees union recovery — allowlist (sustained:
             // Wish counts), not md->heals (drain moves are damage, not
             // recovery) — plus drain moves once the user is >=2 stages up.
@@ -1257,8 +1235,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 // speciesThreatens definition the prior's threatened-context
                 // check uses — type pressure only, HP was never logged.
                 if (!rec.ourActiveSpecies.empty() && !rec.theirActiveSpecies.empty() &&
-                    policy::speciesThreatens(rec.ourActiveSpecies,
-                                             rec.theirActiveSpecies, dex_)) {
+                    policy::speciesThreatens(rec.ourActiveSpecies, rec.theirActiveSpecies, dex_)) {
                     ++threatDecisions;
                     if (rec.isSwitch && !rec.afterOwnFaint) ++threatPivots;
                 }
@@ -1269,8 +1246,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 ++moveCount;
                 const data::MoveData* md = dex_.move(rec.moveId);
                 if (!md) continue;
-                if (search::isSetupMoveId(rec.moveId)) ++setupMoves;
-                else if (md->category == data::MoveCategory::Status) ++statusMoves;
+                if (search::isSetupMoveId(rec.moveId))
+                    ++setupMoves;
+                else if (md->category == data::MoveCategory::Status)
+                    ++statusMoves;
             }
             sim.themProfile.decisions = decisions;
             sim.themProfile.moveDecisions = moveCount;
@@ -1281,8 +1260,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // decisions before the prior may condition on it.
             if (threatDecisions >= 3) {
                 sim.themProfile.threatDecisions = threatDecisions;
-                sim.themProfile.threatPivotRate =
-                    threatPivots / double(threatDecisions);
+                sim.themProfile.threatPivotRate = threatPivots / double(threatDecisions);
             }
         }
     }
@@ -1371,8 +1349,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 const int movePick = pickEndgameRow(rows, sim, dex_, /*onlyMoves=*/true);
                 if (pick >= 0) {
                     best.action = rows[pick].first;
-                    best.value =
-                        rootEval + (rows[pick].second / solvedWorlds - 0.5) * 400.0;
+                    best.value = rootEval + (rows[pick].second / solvedWorlds - 0.5) * 400.0;
                     if (movePick >= 0) {
                         best.hasBestMove = true;
                         best.bestMove = rows[movePick].first;
@@ -1469,13 +1446,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // downstream eval-unit consumer (pwin, tera gates, anti-churn) by
             // the two evaluators' disagreement — the fix10 scale-mixing, one
             // call site over from where the leafEval helper guards it.
-            rootEvalSum += world.leafNet ? leafeval::leafNetValue(world, dex_)
-                                         : search::evaluate(world, dex_);
+            rootEvalSum +=
+                world.leafNet ? leafeval::leafNetValue(world, dex_) : search::evaluate(world, dex_);
             for (const auto& e : mcts::runSearch(world, dex_, budget)) {
-                const std::string key =
-                    e.action.kind == search::Action::Switch
-                        ? "s" + std::to_string(e.action.switchTo)
-                        : "m" + e.action.moveId + (e.action.tera ? "T" : "");
+                const std::string key = e.action.kind == search::Action::Switch
+                                            ? "s" + std::to_string(e.action.switchTo)
+                                            : "m" + e.action.moveId + (e.action.tera ? "T" : "");
                 auto& slot = agg[key];
                 slot.weight += e.weight;
                 slot.scoreSum += e.avgScore * e.weight;
@@ -1568,9 +1544,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             if (bestMovePick) {
                 best.hasBestMove = true;
                 best.bestMove = bestMovePick->action;
-                const double mAvg = bestMovePick->weight > 0
-                                        ? bestMovePick->scoreSum / bestMovePick->weight
-                                        : 0.5;
+                const double mAvg =
+                    bestMovePick->weight > 0 ? bestMovePick->scoreSum / bestMovePick->weight : 0.5;
                 best.bestMoveValue = rootEval + (mAvg - 0.5) * 400.0;
             }
         }
@@ -1590,10 +1565,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // 2 audited losses. A detected no-progress loop also unblocks it: the
         // loop IS the churn.
         const bool clearEdge =
-            best.hasBestMove &&
-            contextPWinLogistic(req, state, best.value) -
-                    contextPWinLogistic(req, state, best.bestMoveValue) >
-                0.04;
+            best.hasBestMove && contextPWinLogistic(req, state, best.value) -
+                                        contextPWinLogistic(req, state, best.bestMoveValue) >
+                                    0.04;
         const bool stayingLethal = threat.maxPercent >= ourHp;
         // Never voluntarily withdraw the ONLY mon whose best attack covers
         // >=90% of a live enemy win-condition's HP — unless staying is lethal
@@ -1618,12 +1592,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 doomedIdx.end()) {
                 ++sacksAgainst_[util::toId(opp->species)];
             }
-            lastDecision_ = decisionTag + " switch v=" +
-                            std::to_string(static_cast<int>(best.value)) +
+            lastDecision_ = decisionTag +
+                            " switch v=" + std::to_string(static_cast<int>(best.value)) +
                             " d=" + std::to_string(static_cast<int>(best.value - rootEval));
             if (best.action.switchTo < req.team.size()) {
-                const Threat swThreat = opponentThreat(
-                    *opp, req.team[best.action.switchTo], state, /*targetSwitchingIn=*/true);
+                const Threat swThreat = opponentThreat(*opp, req.team[best.action.switchTo], state,
+                                                       /*targetSwitchingIn=*/true);
                 lastThreatTypical_ = swThreat.typicalPercent;
                 lastThreatMax_ = swThreat.maxPercent;
             }
@@ -1631,9 +1605,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
         // Blocked: play the search's best NON-SWITCH row instead of the raw
         // max-damage fallback (they disagree exactly when it matters).
-        fallbackReason = req.trapped        ? "switch while trapped"
-                         : withdrawBlocked  ? "switch would give up the only answer"
-                                            : "switch churn";
+        fallbackReason = req.trapped       ? "switch while trapped"
+                         : withdrawBlocked ? "switch would give up the only answer"
+                                           : "switch churn";
         if (best.hasBestMove) {
             best.action = best.bestMove;
             best.value = best.bestMoveValue;
@@ -1662,21 +1636,17 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 bool tera = (best.action.tera || sweepDenial) && teraAvailable;
                 if (tera) lastTeraProposed_ = true;
                 if (tera) {
-                    const bool gateBlocked =
-                        teraGateBlocks(contextPWin(req, state, best.value),
-                                       state.opponentTeam().size(), lastMon);
+                    const bool gateBlocked = teraGateBlocks(contextPWin(req, state, best.value),
+                                                            state.opponentTeam().size(), lastMon);
                     Combatant teraUs = us;
                     teraUs.teraType = req.teraType;
-                    const DamageEstimate teraDmg =
-                        ourDamage(teraUs, *opp, state, *e.data);
-                    tera = teraDiscipline(*e.data, e.damage, teraDmg, oppHp,
-                                          teraFlipsDefense, teraBreaks2HKO,
-                                          sweepDenial, gateBlocked);
+                    const DamageEstimate teraDmg = ourDamage(teraUs, *opp, state, *e.data);
+                    tera = teraDiscipline(*e.data, e.damage, teraDmg, oppHp, teraFlipsDefense,
+                                          teraBreaks2HKO, sweepDenial, gateBlocked);
                 }
                 std::string choice = "move " + std::to_string(e.index + 1);
                 if (tera) choice += " terastallize";
-                lastDecision_ = decisionTag + " v=" +
-                                std::to_string(static_cast<int>(best.value)) +
+                lastDecision_ = decisionTag + " v=" + std::to_string(static_cast<int>(best.value)) +
                                 " d=" + std::to_string(delta) + (tera ? " +tera" : "");
                 return choice;
             }

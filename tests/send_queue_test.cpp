@@ -1,4 +1,6 @@
 // SendQueue: outbound spacing under the server throttle and /choose priority.
+#include "net/send_queue.h"
+
 #include <chrono>
 #include <cstdio>
 #include <mutex>
@@ -7,10 +9,8 @@
 #include <utility>
 #include <vector>
 
-#include "net/login_retry.h"
-#include "net/send_queue.h"
-
 #include "check.h"
+#include "net/login_retry.h"
 
 static void testLoginRetry() {
     net::LoginRetry r;

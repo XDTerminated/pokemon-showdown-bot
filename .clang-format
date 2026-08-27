@@ -1,0 +1,22 @@
+# Master plan Step 0 (2026-08-26): Google style, 100 columns, 4-space indent
+# (the tree's existing indent), includes regrouped system / third-party /
+# project. Run: clang-format -i over src/ tests/ tools/*.cpp.
+BasedOnStyle: Google
+ColumnLimit: 100
+IndentWidth: 4
+AccessModifierOffset: -4
+DerivePointerAlignment: false
+PointerAlignment: Left
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: true
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex: '^<(ixwebsocket|nlohmann)/'
+    Priority: 2
+  - Regex: '^<.*\.h>'
+    Priority: 1
+  - Regex: '^<'
+    Priority: 1
+  - Regex: '^"'
+    Priority: 3

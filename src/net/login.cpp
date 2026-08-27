@@ -72,18 +72,19 @@ std::optional<std::string> fetchAssertion(const Config& cfg, const std::string& 
         params["challstr"] = challstr;
         auto response = http.post(cfg.login_url, params, ix::HttpFormDataParameters{}, args);
         if (response->statusCode != 200) {
-            std::cerr << "[login] Login request failed (HTTP " << response->statusCode << "): "
-                      << response->errorMsg << "\n";
+            std::cerr << "[login] Login request failed (HTTP " << response->statusCode
+                      << "): " << response->errorMsg << "\n";
             return std::nullopt;
         }
         assertion = assertionFromLoginJson(response->body);
     } else {
-        std::string url = std::string(kActionUrl) + "?act=getassertion&userid=" +
-                          urlEncode(toUserId(cfg.username)) + "&challstr=" + urlEncode(challstr);
+        std::string url = std::string(kActionUrl) +
+                          "?act=getassertion&userid=" + urlEncode(toUserId(cfg.username)) +
+                          "&challstr=" + urlEncode(challstr);
         auto response = http.get(url, args);
         if (response->statusCode != 200) {
-            std::cerr << "[login] getassertion failed (HTTP " << response->statusCode << "): "
-                      << response->errorMsg << "\n";
+            std::cerr << "[login] getassertion failed (HTTP " << response->statusCode
+                      << "): " << response->errorMsg << "\n";
             return std::nullopt;
         }
         assertion = response->body;

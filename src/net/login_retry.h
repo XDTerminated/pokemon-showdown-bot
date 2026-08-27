@@ -17,10 +17,10 @@ namespace net {
 // the server's message text. A namelock ("locked") is NOT permanent -- it
 // expires on its own -- so it goes through the backoff like a ghost session.
 struct LoginRetry {
-    int maxAttempts = 24;   // 24 attempts at the schedule below spans ~3.5h
+    int maxAttempts = 24;  // 24 attempts at the schedule below spans ~3.5h
     int baseSeconds = 60;
     int capSeconds = 600;
-    int attempts = 0;       // rejections seen since the last successful login
+    int attempts = 0;  // rejections seen since the last successful login
 
     // Delay before the next retry, or -1 when the attempt budget is spent.
     // Consumes one attempt.
@@ -37,7 +37,8 @@ struct LoginRetry {
     static bool isPermanentRejection(const std::string& message) {
         std::string lower;
         lower.reserve(message.size());
-        for (char c : message) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (char c : message)
+            lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         return lower.find("registered") != std::string::npos ||
                lower.find("banned") != std::string::npos;
     }

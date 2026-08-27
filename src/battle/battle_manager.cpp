@@ -18,8 +18,7 @@
 
 namespace battle {
 
-BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg,
-                             const data::Dex& dex)
+BattleManager::BattleManager(net::ShowdownClient& client, const Config& cfg, const data::Dex& dex)
     : dex_(dex),
       client_(client),
       userId_(net::toUserId(cfg.username)),
@@ -95,8 +94,8 @@ std::shared_ptr<bot::SmartAgent> BattleManager::agentFor(const std::string& room
     if (it == smartAgents_.end()) {
         it = smartAgents_
                  .emplace(room, std::make_shared<bot::SmartAgent>(
-                                    dex_, searchDepth_, agentName_ == "mcts",
-                                    searchTimeMs_, sampleWorlds_, leafNet_))
+                                    dex_, searchDepth_, agentName_ == "mcts", searchTimeMs_,
+                                    sampleWorlds_, leafNet_))
                  .first;
     }
     return it->second;
@@ -145,16 +144,14 @@ void BattleManager::handleMessageLocked(const protocol::Message& msg) {
         // the server describing the state BEFORE our search reached it (the
         // login-time and game-end updates): acting on it re-issued the
         // search and drew an "already searching" popup.
-        const bool staleEmpty =
-            !searching &&
-            std::chrono::steady_clock::now() - lastSearchSent_ < std::chrono::seconds(2);
+        const bool staleEmpty = !searching && std::chrono::steady_clock::now() - lastSearchSent_ <
+                                                  std::chrono::seconds(2);
         if (pendingSearch_ && !searching && !staleEmpty) {
             pendingSearch_ = false;
             queueNext();
         }
     } else if (msg.type == "popup" ||
-               (msg.type == "pm" && msg.args.size() > 2 &&
-                msg.args[2].rfind("/error", 0) == 0)) {
+               (msg.type == "pm" && msg.args.size() > 2 && msg.args[2].rfind("/error", 0) == 0)) {
         // The per-IP battle rate limit ("...limited to 12 battles every 3
         // minutes") rejects a /search with a popup and NO updatesearch — the
         // guard above never fires and pendingSearch_ strands true forever.
@@ -180,8 +177,7 @@ void BattleManager::handleMessageLocked(const protocol::Message& msg) {
         if (pendingChallenge_ && pendingChallengeAt_ == std::chrono::steady_clock::time_point{}) {
             pendingChallengeAt_ = std::chrono::steady_clock::now();
         }
-    } else if (msg.type == "raw" &&
-               msg.raw.find("message-throttle-notice") != std::string::npos) {
+    } else if (msg.type == "raw" && msg.raw.find("message-throttle-notice") != std::string::npos) {
         // The throttle notice arrives with an EMPTY room, so it must be
         // handled here — an in-room check never fires. It's the only trace of
         // a silently-dropped message. The victim is whatever we sent just
@@ -233,8 +229,7 @@ void BattleManager::handleMessageLocked(const protocol::Message& msg) {
             client_.sendGlobal("/accept " + challenger);
         } else {
             std::cout << "[battle] Rejecting challenge from " << challenger << " ("
-                      << (format == format_ ? "busy or not accepting" : "wrong format")
-                      << ")\n";
+                      << (format == format_ ? "busy or not accepting" : "wrong format") << ")\n";
             client_.sendGlobal("/reject " + challenger);
         }
     }
@@ -280,7 +275,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
             pendingSearch_ = false;     // the ladder search was consumed by this game
             pendingChallenge_ = false;  // ...or the outgoing challenge was
             pendingChallengeAt_ = {};
-            queueNext();                // top back up to the concurrency target
+            queueNext();  // top back up to the concurrency target
         }
         std::cout << "[battle] Started: " << msg.room << "\n";
         if (setTimer_) {
@@ -374,8 +369,7 @@ void BattleManager::tick() {
     const auto now = std::chrono::steady_clock::now();
     // Delayed re-challenge after a rejection (see handleChallenges): fires at
     // most once per rejection, and queueNext() re-applies all the gates.
-    if (challengeRetryAt_ != std::chrono::steady_clock::time_point{} &&
-        now >= challengeRetryAt_) {
+    if (challengeRetryAt_ != std::chrono::steady_clock::time_point{} && now >= challengeRetryAt_) {
         challengeRetryAt_ = {};
         queueNext();
     }
@@ -420,8 +414,7 @@ void BattleManager::observeTurnOrder(ActiveBattle& state, const protocol::Messag
         state.turnTainted = false;
         return;
     }
-    if (msg.type == "switch" || msg.type == "drag" || msg.type == "cant" ||
-        msg.type == "replace") {
+    if (msg.type == "switch" || msg.type == "drag" || msg.type == "cant" || msg.type == "replace") {
         state.turnTainted = true;
         return;
     }
@@ -438,8 +431,8 @@ void BattleManager::observeTurnOrder(ActiveBattle& state, const protocol::Messag
     // The read requires opp-then-US: two consecutive opponent |move| lines
     // (Sleep Talk caller + callee, Dancer) prove nothing about speed and
     // were pinning phantom Scarves on Rest-Talk mons.
-    if (state.movesThisTurn != 2 || state.turnTainted || !state.firstMoverWasOpp ||
-        isOpp || state.ourEffSpeed <= 0) {
+    if (state.movesThisTurn != 2 || state.turnTainted || !state.firstMoverWasOpp || isOpp ||
+        state.ourEffSpeed <= 0) {
         return;
     }
 
@@ -500,8 +493,8 @@ void BattleManager::handleRequest(ActiveBattle& state, const std::string& room,
         c.boosts = state.state.ourBoosts();
         c.status = slot.statusToken();
         c.item = slot.item;
-        state.ourEffSpeed = battle::calc::effectiveSpeed(
-            c, state.state.ourConditions().tailwind, state.state.weather());
+        state.ourEffSpeed = battle::calc::effectiveSpeed(c, state.state.ourConditions().tailwind,
+                                                         state.state.weather());
     }
 
     // The cheap agents answer inline (microseconds). The search agents run for
@@ -615,9 +608,8 @@ void BattleManager::workerLoop() {
             lock.unlock();
             std::cout << "[decide] " << room << ": " << choice << " (" << reason << ")\n";
             // Bank the decision for future ML: one JSONL line per choose().
-            decisionLog_.logDecision(room, req, snapshot, choice, reason, searchValue,
-                                     searchDelta, teraProposed, teraClause, threatTypical,
-                                     threatMax, pwin);
+            decisionLog_.logDecision(room, req, snapshot, choice, reason, searchValue, searchDelta,
+                                     teraProposed, teraClause, threatTypical, threatMax, pwin);
             lock.lock();
         }
     }
@@ -673,9 +665,7 @@ void BattleManager::battleFinished(const std::string& room, const std::string& r
     std::cout << "[battle] " << result << " " << room << " (" << wins_.load() << "/" << played
               << " won, target " << maxBattles_ << ")\n";
     if (agentName_ != "random" && agentName_ != "effective") {
-        decisionLog_.logResult(room, result == "WON"   ? "W"
-                                     : result == "TIED" ? "T"
-                                                        : "L");
+        decisionLog_.logResult(room, result == "WON" ? "W" : result == "TIED" ? "T" : "L");
     }
     client_.sendRoom(room, "/savereplay");  // permanent record for post-game review
     client_.sendRoom(room, "/leave");
@@ -699,8 +689,8 @@ void BattleManager::queueNext() {
             finished_.load() + live_.load() >= maxBattles_) {
             return;
         }
-        std::cout << "[battle] Challenging " << challengeUser_ << " again... ("
-                  << live_.load() << " live)\n";
+        std::cout << "[battle] Challenging " << challengeUser_ << " again... (" << live_.load()
+                  << " live)\n";
         client_.sendGlobal("/challenge " + challengeUser_ + ", " + format_);
         pendingChallenge_ = true;
         pendingChallengeAt_ = std::chrono::steady_clock::now();
@@ -712,19 +702,16 @@ void BattleManager::queueNext() {
             // queue wait rarely reaches 3 minutes, and the worst case of a
             // false positive is one duplicate /search ("already searching" —
             // filtered from the retry armer).
-            if (std::chrono::steady_clock::now() - lastSearchSent_ <
-                std::chrono::seconds(180)) {
+            if (std::chrono::steady_clock::now() - lastSearchSent_ < std::chrono::seconds(180)) {
                 return;
             }
             std::cout << "[battle] Pending search stale (3 min); re-searching...\n";
             pendingSearch_ = false;
         }
-        if (live_.load() >= concurrent_ ||
-            finished_.load() + live_.load() >= maxBattles_) {
+        if (live_.load() >= concurrent_ || finished_.load() + live_.load() >= maxBattles_) {
             return;
         }
-        std::cout << "[battle] Searching for the next battle... (" << live_.load()
-                  << " live)\n";
+        std::cout << "[battle] Searching for the next battle... (" << live_.load() << " live)\n";
         client_.sendGlobal("/search " + format_);
         pendingSearch_ = true;
         lastSearchSent_ = std::chrono::steady_clock::now();

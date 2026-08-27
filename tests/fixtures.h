@@ -17,8 +17,7 @@ namespace fixtures {
 
 // A calc Combatant at the randbats stat estimate for `level`, with the
 // species' typing, NFE flag and weight. Unknown species leaves defaults.
-inline battle::calc::Combatant makeCombatant(const data::Dex& dex,
-                                             const std::string& species,
+inline battle::calc::Combatant makeCombatant(const data::Dex& dex, const std::string& species,
                                              int level) {
     battle::calc::Combatant c;
     c.level = level;
@@ -33,8 +32,8 @@ inline battle::calc::Combatant makeCombatant(const data::Dex& dex,
 }
 
 // One mon inside a hand-built SimState: the Combatant above plus its moves.
-inline bot::search::SimMon makeSimMon(const data::Dex& dex, const std::string& species,
-                                      int level, std::vector<std::string> moves) {
+inline bot::search::SimMon makeSimMon(const data::Dex& dex, const std::string& species, int level,
+                                      std::vector<std::string> moves) {
     bot::search::SimMon m;
     m.c = makeCombatant(dex, species, level);
     m.moves = std::move(moves);

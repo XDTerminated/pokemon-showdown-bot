@@ -116,9 +116,9 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
     }
 
     battle::BattleState state[2];
-    int rating[2] = {0, 0};       // from |player|pX|name|avatar|rating
-    int teamSize[2] = {6, 6};     // from |teamsize|; randbats default 6
-    int sideToPlayer[2] = {0, 1}; // p1 -> player index, p2 -> player index
+    int rating[2] = {0, 0};        // from |player|pX|name|avatar|rating
+    int teamSize[2] = {6, 6};      // from |teamsize|; randbats default 6
+    int sideToPlayer[2] = {0, 1};  // p1 -> player index, p2 -> player index
     int winner = -1;
 
     struct PendingRow {
@@ -178,15 +178,17 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
         } else if (msg.type == "win") {
             if (!args.empty()) {
                 const std::string uid = util::toId(args[0]);
-                if (uid == userIds[0]) winner = 0;
-                else if (uid == userIds[1]) winner = 1;
+                if (uid == userIds[0])
+                    winner = 0;
+                else if (uid == userIds[1])
+                    winner = 1;
             }
         }
 
         // Emit the snapshot BEFORE this action's message mutates the states.
-        const bool isAction = (msg.type == "move" || msg.type == "switch") &&
-                              args.size() > 1 && args[0].size() >= 2 &&
-                              args[0][0] == 'p' && (args[0][1] == '1' || args[0][1] == '2');
+        const bool isAction = (msg.type == "move" || msg.type == "switch") && args.size() > 1 &&
+                              args[0].size() >= 2 && args[0][0] == 'p' &&
+                              (args[0][1] == '1' || args[0][1] == '2');
         if (isAction) {
             const int a = sideToPlayer[args[0][1] == '1' ? 0 : 1];  // actor
             const int o = 1 - a;
@@ -203,8 +205,7 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
                     // Same forced-click definition the live BattleState uses.
                     if (protocol::fromTag(args, 2) != nullptr) action["forced"] = true;
                 } else {
-                    action = {{"kind", "switch"},
-                              {"id", util::toId(speciesFromDetails(args[1]))}};
+                    action = {{"kind", "switch"}, {"id", util::toId(speciesFromDetails(args[1]))}};
                     if (awaitingReplacement[args[0][1] == '1' ? 0 : 1]) {
                         action["forced"] = true;
                     }
@@ -231,8 +232,7 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
                 for (const std::string& sp : roster[aSide]) {
                     if (accounted.count(sp) != 0) continue;
                     ourBench.push_back(sp);
-                    ourBenchDetail.push_back(
-                        {{"species", sp}, {"hpPct", 100}, {"status", ""}});
+                    ourBenchDetail.push_back({{"species", sp}, {"hpPct", 100}, {"status", ""}});
                 }
                 json oppRevealed = json::array();
                 json oppRevealedDetail = json::array();
@@ -281,8 +281,8 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
         // Cleared AFTER the row is emitted, so the replacement switch itself is
         // still flagged forced. |drag| and |replace| never satisfy a pending
         // faint: only a real |switch| does.
-        if (msg.type == "switch" && !args.empty() && args[0].size() >= 2 &&
-            args[0][0] == 'p' && (args[0][1] == '1' || args[0][1] == '2')) {
+        if (msg.type == "switch" && !args.empty() && args[0].size() >= 2 && args[0][0] == 'p' &&
+            (args[0][1] == '1' || args[0][1] == '2')) {
             awaitingReplacement[args[0][1] == '1' ? 0 : 1] = false;
         }
 
@@ -304,8 +304,10 @@ long processFile(const fs::path& path, std::ostream& out, Totals& tot) {
         ++emitted;
         ++tot.rows;
         const std::string kind = pr.row["action"]["kind"].get<std::string>();
-        if (kind == "move") ++tot.moveRows;
-        else ++tot.switchRows;
+        if (kind == "move")
+            ++tot.moveRows;
+        else
+            ++tot.switchRows;
         if (pr.row["action"].contains("forced")) ++tot.forcedRows;
         if (r > 0) {
             tot.ratingSum += r;
@@ -372,8 +374,7 @@ int main(int argc, char** argv) {
             }
         } catch (const std::exception& e) {
             ++tot.failed;
-            std::fprintf(stderr, "PARSE FAIL %s: %s\n", f.filename().string().c_str(),
-                         e.what());
+            std::fprintf(stderr, "PARSE FAIL %s: %s\n", f.filename().string().c_str(), e.what());
         }
     }
 

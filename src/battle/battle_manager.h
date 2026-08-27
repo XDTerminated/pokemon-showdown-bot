@@ -16,10 +16,10 @@
 
 #include "battle/battle_state.h"
 #include "battle/request.h"
-#include "bot/decision_log.h"
 #include "bot/agent/effective_agent.h"
 #include "bot/agent/random_agent.h"
 #include "bot/agent/smart_agent.h"
+#include "bot/decision_log.h"
 #include "data/dex.h"
 #include "net/showdown_client.h"
 #include "protocol/message.h"
@@ -60,7 +60,7 @@ private:
         int defaultedRqid = -1;  // rqid we already fell back to /choose default for
         bool started = false;    // saw |init| (guards double-count on reconnect re-join)
         bool over = false;
-        BattleState state;       // everything observed about this battle
+        BattleState state;  // everything observed about this battle
 
         // Last "/choose ...|rqid" sent and still unanswered. Cleared by the
         // next |request| or |turn|; resent by tick() after prolonged room
@@ -76,11 +76,11 @@ private:
         int resentRqid = -1;
 
         // Turn-order observation for Choice Scarf inference.
-        double ourEffSpeed = 0;      // our active's effective speed (from the request)
-        int movesThisTurn = 0;       // 0/1/2 |move| lines seen this turn
+        double ourEffSpeed = 0;  // our active's effective speed (from the request)
+        int movesThisTurn = 0;   // 0/1/2 |move| lines seen this turn
         bool firstMoverWasOpp = false;
-        std::string firstMoveId;     // the first mover's move (priority check)
-        bool turnTainted = false;    // switch/|cant| this turn invalidates the read
+        std::string firstMoveId;   // the first mover's move (priority check)
+        bool turnTainted = false;  // switch/|cant| this turn invalidates the read
 
         // Worker-pool bookkeeping (guarded by mutex_). `choosing` is true from
         // the moment the room is queued for a worker until the worker finishes
@@ -100,8 +100,8 @@ private:
     std::shared_ptr<bot::SmartAgent> agentFor(const std::string& room);
     void handleRequest(ActiveBattle& state, const std::string& room, const std::string& json);
     // Record + send "/choose CHOICE|rqid" for `room`. Caller must hold mutex_.
-    void sendChoiceLocked(ActiveBattle& state, const std::string& room,
-                          const std::string& choice, int rqid);
+    void sendChoiceLocked(ActiveBattle& state, const std::string& room, const std::string& choice,
+                          int rqid);
     // Choice worker: pops a room, snapshots its state, runs the (seconds-long)
     // search OUTSIDE the lock, then sends the result if it is still current.
     void workerLoop();
@@ -154,17 +154,17 @@ private:
     net::ShowdownClient& client_;
     std::string userId_;
     std::string format_;
-    std::string challengeUser_;  // if set, challenge this user instead of laddering
+    std::string challengeUser_;            // if set, challenge this user instead of laddering
     std::vector<std::string> acceptFrom_;  // if non-empty, only these userids may challenge
     int maxBattles_;
     int concurrent_;  // target number of simultaneous ladder games
     bool ladder_;
-    bool setTimer_;  // send /timer on at battle start (off for friendlies)
+    bool setTimer_;          // send /timer on at battle start (off for friendlies)
     std::string agentName_;  // "mcts" (default), "smart", "effective", "random"
     int searchDepth_;        // SmartAgent ctor args, kept for per-room creation
     int searchTimeMs_;
     int sampleWorlds_;
-    bool leafNet_;           // distilled leaf-eval net at MCTS leaves
+    bool leafNet_;  // distilled leaf-eval net at MCTS leaves
 
     bot::RandomAgent randomAgent_;
     bot::EffectiveAgent effectiveAgent_;
@@ -178,7 +178,7 @@ private:
     // exactly as `over` used to ignore it (never re-processed on a fresh entry).
     std::unordered_set<std::string> closedRooms_;
     std::atomic<int> finished_{0};
-    std::atomic<int> live_{0};   // battles started but not yet over
+    std::atomic<int> live_{0};    // battles started but not yet over
     bool pendingAccept_ = false;  // accepted a challenge whose room hasn't opened yet
     // When the /accept went out. A challenger who cancels before the room
     // opens leaves no |init| and no updatechallenges signal for OUR side, so

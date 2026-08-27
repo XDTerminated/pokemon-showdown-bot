@@ -1,9 +1,9 @@
 // Sanity checks for the Dex data loader. The data directory comes from
 // argv[1] (CMake passes the repo's data/) or ./data.
+#include "data/dex.h"
+
 #include <cstdio>
 #include <string>
-
-#include "data/dex.h"
 
 #include "check.h"
 

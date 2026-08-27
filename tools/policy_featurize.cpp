@@ -101,7 +101,7 @@ struct Row {
 
 // Train-split count tables (pass 1 output).
 class TrainTables final : public policy::PriorTables {
-  public:
+public:
     std::unordered_map<std::string, int> spAct;  // thresholded at kThreshold
     std::unordered_map<std::string, int> spTotM, swPopM, mvPopM;
     static constexpr int kThreshold = 5;
@@ -109,8 +109,7 @@ class TrainTables final : public policy::PriorTables {
     static std::string key(const std::string& sp, const std::string& act, bool sw) {
         return sp + (sw ? "|s|" : "|m|") + act;
     }
-    int spActCount(const std::string& sp, const std::string& act,
-                   bool sw) const override {
+    int spActCount(const std::string& sp, const std::string& act, bool sw) const override {
         auto it = spAct.find(key(sp, act, sw));
         return it == spAct.end() ? 0 : it->second;
     }
@@ -131,15 +130,14 @@ class TrainTables final : public policy::PriorTables {
 // Leave-one-out view of the train tables for ONE train row: subtracts the
 // row's own contribution from every count it incremented, clamped at 0.
 class LooTables final : public policy::PriorTables {
-  public:
+public:
     LooTables(const TrainTables& base, const Row& row)
         : base_(base),
           sp_(util::toId(row.view.actSpecies)),
           act_(row.chosenId),
           isSw_(row.chosenIsSwitch) {}
 
-    int spActCount(const std::string& sp, const std::string& act,
-                   bool sw) const override {
+    int spActCount(const std::string& sp, const std::string& act, bool sw) const override {
         int c = base_.spActCount(sp, act, sw);
         if (sp == sp_ && sw == isSw_ && act == act_) --c;
         return c < 0 ? 0 : c;
@@ -160,15 +158,15 @@ class LooTables final : public policy::PriorTables {
         return c < 0 ? 0 : c;
     }
 
-  private:
+private:
     const TrainTables& base_;
     std::string sp_, act_;
     bool isSw_;
 };
 
 struct Drops {
-    long forced = 0, noActive = 0, noRandbats = 0, moveNotInPool = 0,
-         switchNotInBench = 0, badSchema = 0;
+    long forced = 0, noActive = 0, noRandbats = 0, moveNotInPool = 0, switchNotInBench = 0,
+         badSchema = 0;
 };
 
 }  // namespace
@@ -185,11 +183,16 @@ int main(int argc, char** argv) {
             }
             return argv[++i];
         };
-        if (arg == "--rows") rowsPath = next("--rows");
-        else if (arg == "--data-dir") dataDir = next("--data-dir");
-        else if (arg == "-o") outPath = next("-o");
-        else if (arg == "--tables") tablesPath = next("--tables");
-        else if (arg == "--train-pct") trainPct = std::atoi(next("--train-pct").c_str());
+        if (arg == "--rows")
+            rowsPath = next("--rows");
+        else if (arg == "--data-dir")
+            dataDir = next("--data-dir");
+        else if (arg == "-o")
+            outPath = next("-o");
+        else if (arg == "--tables")
+            tablesPath = next("--tables");
+        else if (arg == "--train-pct")
+            trainPct = std::atoi(next("--train-pct").c_str());
         else {
             std::fprintf(stderr, "unknown arg %s\n", arg.c_str());
             std::exit(2);
@@ -249,8 +252,7 @@ int main(int argc, char** argv) {
         Row r;
         r.replay = j.value("replay", "");
         r.rating = j.value("rating", 0);
-        r.train = fnv1a64(r.replay) % 100 <
-                  static_cast<uint64_t>(trainPct);
+        r.train = fnv1a64(r.replay) % 100 < static_cast<uint64_t>(trainPct);
 
         const json& oppA = st.at("oppActive");
         r.view.actSpecies = actSpecies;
@@ -317,8 +319,10 @@ int main(int argc, char** argv) {
             const std::string sp = util::toId(r.view.actSpecies);
             ++rawSpAct[TrainTables::key(sp, r.chosenId, r.chosenIsSwitch)];
             ++tables.spTotM[sp];
-            if (r.chosenIsSwitch) ++tables.swPopM[r.chosenId];
-            else ++tables.mvPopM[r.chosenId];
+            if (r.chosenIsSwitch)
+                ++tables.swPopM[r.chosenId];
+            else
+                ++tables.mvPopM[r.chosenId];
         }
         pairsTotal = static_cast<long>(rawSpAct.size());
         for (const auto& [k, c] : rawSpAct) {
@@ -339,15 +343,13 @@ int main(int argc, char** argv) {
     for (const Row& r : rows) {
         const policy::DecisionContext ctx = policy::makeDecisionContext(r.view, dex);
         const LooTables loo(tables, r);
-        const policy::PriorTables& t =
-            r.train ? static_cast<const policy::PriorTables&>(loo)
-                    : static_cast<const policy::PriorTables&>(tables);
+        const policy::PriorTables& t = r.train ? static_cast<const policy::PriorTables&>(loo)
+                                               : static_cast<const policy::PriorTables&>(tables);
 
         buf.clear();
         buf += "{\"replay\":";
         buf += json(r.replay).dump();
-        std::snprintf(head, sizeof head,
-                      ",\"rating\":%d,\"split\":\"%s\",\"chosen\":%d", r.rating,
+        std::snprintf(head, sizeof head, ",\"rating\":%d,\"split\":\"%s\",\"chosen\":%d", r.rating,
                       r.train ? "train" : "test", r.chosenIdx);
         buf += head;
         buf += ",\"cands\":[";
@@ -425,9 +427,8 @@ int main(int argc, char** argv) {
                  "moveNotInPool=%ld switchNotInBench=%ld badSchema=%ld\n"
                  "sp_act pairs: %zu kept of %ld (>= %d)\n",
                  total, static_cast<long>(rows.size()), trainRows,
-                 static_cast<long>(rows.size()) - trainRows,
-                 drops.forced, drops.noActive, drops.noRandbats,
-                 drops.moveNotInPool, drops.switchNotInBench, drops.badSchema,
+                 static_cast<long>(rows.size()) - trainRows, drops.forced, drops.noActive,
+                 drops.noRandbats, drops.moveNotInPool, drops.switchNotInBench, drops.badSchema,
                  tables.spAct.size(), pairsTotal, TrainTables::kThreshold);
     return 0;
 }

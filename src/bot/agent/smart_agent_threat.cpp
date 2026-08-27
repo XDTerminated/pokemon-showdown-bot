@@ -1,12 +1,11 @@
 // SmartAgent: threat sizing, tera discipline, sweep/wall analysis.
 // Split from smart_agent.cpp; pure relocation.
 
-#include "bot/agent/smart_agent.h"
-
 #include <algorithm>
 
-#include "bot/search/search.h"
+#include "bot/agent/smart_agent.h"
 #include "bot/agent/smart_agent_internal.h"
+#include "bot/search/search.h"
 #include "util/ids.h"
 
 namespace bot {
@@ -46,8 +45,7 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
     }
     const double pUnrevealed =
         unrevealedUnion > 0
-            ? std::min(1.0, std::max(0, 4 - revealedCount) /
-                                static_cast<double>(unrevealedUnion))
+            ? std::min(1.0, std::max(0, 4 - revealedCount) / static_cast<double>(unrevealedUnion))
             : 0.0;
 
     Threat threat;
@@ -77,8 +75,8 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
         const DamageEstimate typical =
             battle::calc::estimateDamage(typicalAttacker, defender, *move, dex_, ctx);
         const double weight = contains(opp.moves, moveId) ? 1.0 : pUnrevealed;
-        threat.typicalPercent = std::max(
-            threat.typicalPercent, typical.expected() * move->accuracyFraction() * weight);
+        threat.typicalPercent =
+            std::max(threat.typicalPercent, typical.expected() * move->accuracyFraction() * weight);
     }
     if (predicted.possibleMoves.empty()) {
         threat.maxPercent = 30;
@@ -93,8 +91,7 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
     return threat;
 }
 
-DamageEstimate SmartAgent::ourDamage(const Combatant& attacker,
-                                     const battle::ObservedPokemon& opp,
+DamageEstimate SmartAgent::ourDamage(const Combatant& attacker, const battle::ObservedPokemon& opp,
                                      const battle::BattleState& state,
                                      const data::MoveData& move) const {
     const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
@@ -139,8 +136,7 @@ DamageEstimate SmartAgent::ourDamage(const Combatant& attacker,
     return worst;
 }
 
-double SmartAgent::bestAttackFrom(const battle::TeamSlot& slot,
-                                  const battle::ObservedPokemon& opp,
+double SmartAgent::bestAttackFrom(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
                                   const battle::BattleState& state,
                                   const battle::Request* req) const {
     const Combatant attacker = ourCombatant(slot, state, slot.active);
@@ -163,8 +159,7 @@ double SmartAgent::bestAttackFrom(const battle::TeamSlot& slot,
     return best;
 }
 
-int SmartAgent::revengeBonus(const battle::TeamSlot& slot,
-                             const battle::ObservedPokemon& opp,
+int SmartAgent::revengeBonus(const battle::TeamSlot& slot, const battle::ObservedPokemon& opp,
                              const battle::BattleState& state) const {
     const int oppHp = opp.hpPercent();
     const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
@@ -172,11 +167,10 @@ int SmartAgent::revengeBonus(const battle::TeamSlot& slot,
     // Revenge candidates are bench mons: they arrive through our hazards.
     if (!slot.active) applyStickyWebOnEntry(cand, state.ourConditions());
     const Combatant oppC = opponentCombatant(opp, state, predicted);
-    const bool outspeeds =
-        battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind, state.weather(),
-                                     state.terrain()) >
-        battle::calc::effectiveSpeed(oppC, state.opponentConditions().tailwind,
-                                     state.weather(), state.terrain());
+    const bool outspeeds = battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind,
+                                                        state.weather(), state.terrain()) >
+                           battle::calc::effectiveSpeed(oppC, state.opponentConditions().tailwind,
+                                                        state.weather(), state.terrain());
     const double bestAttack = bestAttackFrom(slot, opp, state);
     if (outspeeds && bestAttack >= oppHp) return 60;
     for (const auto& moveId : slot.moves) {
@@ -210,11 +204,9 @@ int SmartAgent::revengeBonus(const battle::TeamSlot& slot,
 // No cap, no soft-saturation: sweeps are charged against real material.
 double SmartAgent::sweepPenalty(const battle::ObservedPokemon& opp,
                                 const std::vector<battle::TeamSlot>& team,
-                                const battle::BattleState& state,
-                                int extraOffStages) const {
+                                const battle::BattleState& state, int extraOffStages) const {
     const battle::PredictedSet predicted = battle::predictSet(opp, dex_);
-    const battle::Boosts boosts =
-        opp.active ? state.opponentBoosts() : battle::Boosts{};
+    const battle::Boosts boosts = opp.active ? state.opponentBoosts() : battle::Boosts{};
     int offStages = std::max(boosts.atk, boosts.spa);
     if (contains(predicted.possibleMoves, "bodypress")) {
         offStages = std::max(offStages, boosts.def);
@@ -232,8 +224,10 @@ double SmartAgent::sweepPenalty(const battle::ObservedPokemon& opp,
         const double stake = 30.0 + hp;  // the evaluator's kAlive + HP
         teamStake += stake;
         ourBest = std::max(ourBest, bestAttackFrom(slot, opp, state));
-        if (t.typicalPercent >= hp) penalty += stake;
-        else if (2 * t.typicalPercent >= hp) penalty += 0.45 * stake;
+        if (t.typicalPercent >= hp)
+            penalty += stake;
+        else if (2 * t.typicalPercent >= hp)
+            penalty += 0.45 * stake;
     }
     const double scale = std::clamp(0.45 + 0.15 * offStages, 0.45, 1.0);
     const double survival = std::clamp(opp.hpPercent() / 60.0, 0.15, 1.0);
@@ -252,8 +246,10 @@ double SmartAgent::sweepPenalty(const battle::ObservedPokemon& opp,
             oppHeals = true;
         }
         if (!search::isSustainedRecoveryId(mid)) continue;
-        if (mid == "painsplit") oppPainSplit = true;
-        else oppHeals = true;
+        if (mid == "painsplit")
+            oppPainSplit = true;
+        else
+            oppHeals = true;
     }
     // True heal move, else Pain Split proxy, else Leftovers pace.
     const double recovery = oppHeals ? 50.0 : oppPainSplit ? 25.0 : 6.0;
@@ -277,8 +273,7 @@ bool SmartAgent::teraFlipsDefenseFor(const battle::ObservedPokemon& opp,
     return false;
 }
 
-bool SmartAgent::teraSweepDenial(const battle::ObservedPokemon& opp,
-                                 const battle::Request& req,
+bool SmartAgent::teraSweepDenial(const battle::ObservedPokemon& opp, const battle::Request& req,
                                  const battle::BattleState& state) const {
     if (req.teraType.empty() || !opp.active) return false;
     // Offensive stages, same shape as the sweep census: best of Atk/SpA
@@ -303,11 +298,10 @@ bool SmartAgent::teraSweepDenial(const battle::ObservedPokemon& opp,
     return beaten >= 2;
 }
 
-bool SmartAgent::teraDiscipline(const data::MoveData& md,
-                                const battle::calc::DamageEstimate& dmg,
-                                const battle::calc::DamageEstimate& teraDmg,
-                                int oppHp, bool flipsDefense, bool breaks2HKO,
-                                bool sweepDenial, bool gateBlocked) {
+bool SmartAgent::teraDiscipline(const data::MoveData& md, const battle::calc::DamageEstimate& dmg,
+                                const battle::calc::DamageEstimate& teraDmg, int oppHp,
+                                bool flipsDefense, bool breaks2HKO, bool sweepDenial,
+                                bool gateBlocked) {
     const bool damaging = md.category != data::MoveCategory::Status;
     // Never spend tera on a move that already guarantees the KO — the extra
     // damage is wasted and the resource is gone (audited: tera burned on
@@ -334,9 +328,7 @@ bool SmartAgent::teraDiscipline(const data::MoveData& md,
     }
     const bool convertsKO = teraDmg.guaranteedKO(oppHp);
     if (convertsKO || flipsDefense || breaks2HKO) {
-        lastTeraClause_ = convertsKO      ? "convertsKO"
-                          : flipsDefense  ? "flipsDefense"
-                                          : "breaks2HKO";
+        lastTeraClause_ = convertsKO ? "convertsKO" : flipsDefense ? "flipsDefense" : "breaks2HKO";
         return true;
     }
     lastTeraClause_ = "noBenefit";
@@ -361,8 +353,8 @@ double SmartAgent::hazardEntryCost(const battle::TeamSlot& slot,
     if (grounded && sc.spikes > 0 && !magicGuard) cost += search::spikesDamage(sc.spikes);
     // Toxic Spikes: poison on entry (Boots already returned 0 above; a grounded
     // Poison-type absorbs them instead; an already-statused mon is immune).
-    if (grounded && sc.toxicSpikes > 0 && !hasType(types, "Poison") &&
-        !hasType(types, "Steel") && slot.statusToken().empty()) {
+    if (grounded && sc.toxicSpikes > 0 && !hasType(types, "Poison") && !hasType(types, "Steel") &&
+        slot.statusToken().empty()) {
         cost += sc.toxicSpikes == 1 ? 20.0 : 45.0;
     }
     // Sticky Web: the -1 Spe on entry isn't HP, but losing the speed tier is
@@ -371,18 +363,16 @@ double SmartAgent::hazardEntryCost(const battle::TeamSlot& slot,
     return cost;
 }
 
-bool SmartAgent::sweepCostsPWin(const battle::ObservedPokemon& opp,
-                                const battle::Request& req,
+bool SmartAgent::sweepCostsPWin(const battle::ObservedPokemon& opp, const battle::Request& req,
                                 const battle::BattleState& state, double v) const {
     const double pen = sweepPenalty(opp, req.team, state);
     if (pen <= 0) return false;
-    const double deltaP = contextPWinLogistic(req, state, v) -
-                          contextPWinLogistic(req, state, v - pen);
+    const double deltaP =
+        contextPWinLogistic(req, state, v) - contextPWinLogistic(req, state, v - pen);
     return deltaP > 0.08;
 }
 
-bool SmartAgent::unbreakableWall(const battle::ObservedPokemon& opp,
-                                 const battle::Request& req,
+bool SmartAgent::unbreakableWall(const battle::ObservedPokemon& opp, const battle::Request& req,
                                  const battle::BattleState& state) const {
     double bestChip = 0;
     for (const auto& slot : req.team) {
@@ -404,8 +394,7 @@ bool SmartAgent::unbreakableWall(const battle::ObservedPokemon& opp,
         for (size_t i = recentTurns_.size() - 3; i < recentTurns_.size(); ++i) {
             const TurnRecord& r = recentTurns_[i];
             const data::MoveData* md = r.move.empty() ? nullptr : dex_.move(r.move);
-            if (!md || md->category == data::MoveCategory::Status ||
-                r.oppSpecies != oppId) {
+            if (!md || md->category == data::MoveCategory::Status || r.oppSpecies != oppId) {
                 observedWall = false;
                 break;
             }
@@ -415,8 +404,7 @@ bool SmartAgent::unbreakableWall(const battle::ObservedPokemon& opp,
         // the baseline (same mon required) — comparing against the 3rd-last
         // record spanned only 2 resolutions and fired one attack early.
         const TurnRecord& base = recentTurns_[recentTurns_.size() - 4];
-        if (observedWall && base.oppSpecies == oppId &&
-            recentTurns_.back().oppHp >= base.oppHp) {
+        if (observedWall && base.oppSpecies == oppId && recentTurns_.back().oppHp >= base.oppHp) {
             return true;
         }
     }
@@ -428,16 +416,16 @@ bool SmartAgent::unbreakableWall(const battle::ObservedPokemon& opp,
     // offset (Alomomola/Umbreon-class walls were priced at Leftovers pace).
     // Drain moves DO count once the threat carries >=2 offensive stages —
     // a boosted Draining Kiss heals Roost-class amounts every turn.
-    const battle::Boosts wallBoosts =
-        opp.active ? state.opponentBoosts() : battle::Boosts{};
-    const int wallOffStages =
-        std::max(0, wallBoosts.atk) + std::max(0, wallBoosts.spa);
+    const battle::Boosts wallBoosts = opp.active ? state.opponentBoosts() : battle::Boosts{};
+    const int wallOffStages = std::max(0, wallBoosts.atk) + std::max(0, wallBoosts.spa);
     bool heal = false, painSplit = false;
     for (const auto& mid : p.possibleMoves) {
         if (search::isDrainSustainedRecovery(dex_.move(mid), wallOffStages)) heal = true;
         if (!search::isSustainedRecoveryId(mid)) continue;
-        if (mid == "painsplit") painSplit = true;
-        else heal = true;
+        if (mid == "painsplit")
+            painSplit = true;
+        else
+            heal = true;
     }
     double recovery = 0;
     if (heal) recovery += 50.0;

@@ -12,7 +12,7 @@ namespace battle {
 // What an opponent's mon could be running, inferred by filtering its
 // randbats roles against everything it has revealed so far.
 struct PredictedSet {
-    std::vector<std::string> possibleMoves;      // union of compatible roles' moves
+    std::vector<std::string> possibleMoves;  // union of compatible roles' moves
     // Intersection across compatible roles, counting only roles whose pool is
     // exactly 4 (a bigger pool is drawn from, so nothing in it is certain);
     // empty whenever ANY compatible role has a pool != 4.
@@ -53,7 +53,7 @@ std::vector<std::string> sampleMoveset(const ObservedPokemon& mon, const data::D
 // One fully-specified hidden opponent drawn by the world sampler, following
 // the generator's order species -> role -> tera -> moves -> ability -> item.
 struct SampledOpponent {
-    std::string species;             // display name ("Great Tusk")
+    std::string species;  // display name ("Great Tusk")
     int level = 80;
     std::string role;                // randbats role name ("Bulky Support", ...)
     std::string teraType;            // what it would tera into

@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
     // |nametaken| retry: the handler runs on the socket thread, so it only
     // schedules; the main loop performs the re-login (blocking HTTP is fine
     // there -- nothing else is happening while we are not logged in).
-    std::mutex retryMutex;     // guards retry + lastChallstr
+    std::mutex retryMutex;  // guards retry + lastChallstr
     net::LoginRetry retry;
     retry.maxAttempts = cfg.login_retry_max;
     retry.baseSeconds = cfg.login_retry_base_s;
@@ -117,8 +117,7 @@ int main(int argc, char** argv) {
         if (msg.type == "popup") {
             // Server-side rejections (bad challenge, rate limit, ...) arrive as popups.
             std::cerr << "[server] " << protocol::joinArgs(msg.args) << "\n";
-        } else if (msg.type == "pm" && msg.args.size() > 2 &&
-                   msg.args[2].rfind("/error", 0) == 0) {
+        } else if (msg.type == "pm" && msg.args.size() > 2 && msg.args[2].rfind("/error", 0) == 0) {
             // Command failures are delivered as PMs from the server user (~).
             std::cerr << "[server] " << protocol::joinArgs(msg.args, 2) << "\n";
         }

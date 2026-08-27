@@ -69,8 +69,7 @@ struct Sample {
     std::string move, attacker, defender;
 };
 
-battle::calc::Combatant toCombatant(const battle::ObservedPokemon& p,
-                                    const battle::Boosts& boosts,
+battle::calc::Combatant toCombatant(const battle::ObservedPokemon& p, const battle::Boosts& boosts,
                                     const data::Dex& dex) {
     battle::calc::Combatant c;
     c.level = p.level();
@@ -159,8 +158,7 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
             for (const auto& a : m.args) {
                 if (a.find("Trick") != std::string::npos ||
                     a.find("Switcheroo") != std::string::npos ||
-                    a.find("Thief") != std::string::npos ||
-                    a.find("Covet") != std::string::npos ||
+                    a.find("Thief") != std::string::npos || a.find("Covet") != std::string::npos ||
                     a.find("Magician") != std::string::npos ||
                     a.find("Pickpocket") != std::string::npos ||
                     a.find("Bestow") != std::string::npos) {
@@ -188,7 +186,7 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
         bool live = false;
         std::string defIdent;
         double hpBefore = 0;
-        double hpNow = 0;   // running, so multi-hit moves accumulate their hits
+        double hpNow = 0;  // running, so multi-hit moves accumulate their hits
         bool sawDamage = false;
         bool crit = false;  // a crit is 1.5x by design, outside any honest range
         Sample s;
@@ -200,10 +198,19 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
     auto flush = [&]() {
         if (!pending.live) return;
         pending.live = false;
-        if (!pending.sawDamage) { ++skipped; return; }
-        if (pending.crit) { ++crits; return; }
+        if (!pending.sawDamage) {
+            ++skipped;
+            return;
+        }
+        if (pending.crit) {
+            ++crits;
+            return;
+        }
         const double actual = pending.hpBefore - pending.hpNow;
-        if (actual <= 0.01) { ++skipped; return; }
+        if (actual <= 0.01) {
+            ++skipped;
+            return;
+        }
         // A KO CLIPS the observed damage at whatever HP was left, while the
         // prediction is uncapped: a 150%-of-max hit into a mon on 40% records
         // as 40 and scores as a 110pp over-prediction. That artifact alone
@@ -211,7 +218,10 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
         // (Earthquake, Fire Blast, Brave Bird, Close Combat, Body Press) while
         // the overall MEDIAN signed error stays near zero. Damage into a
         // fainted target carries no information about calc accuracy.
-        if (pending.hpNow <= 0.0) { ++kos; return; }
+        if (pending.hpNow <= 0.0) {
+            ++kos;
+            return;
+        }
         pending.s.actual = actual;
         pending.s.contained =
             actual >= pending.s.predMin - 0.75 && actual <= pending.s.predMax + 0.75;
@@ -283,10 +293,8 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                     const auto* def = dView.opponentActive();
                     if (atk != nullptr && def != nullptr && !atk->species.empty() &&
                         !def->species.empty() && !def->substitute) {
-                        battle::calc::Combatant A =
-                            toCombatant(*atk, aView.opponentBoosts(), dex);
-                        battle::calc::Combatant D =
-                            toCombatant(*def, dView.opponentBoosts(), dex);
+                        battle::calc::Combatant A = toCombatant(*atk, aView.opponentBoosts(), dex);
+                        battle::calc::Combatant D = toCombatant(*def, dView.opponentBoosts(), dex);
                         battle::calc::DamageContext ctx;
                         ctx.weather = state[0].weather();
                         ctx.terrain = state[0].terrain();
@@ -306,10 +314,13 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                         // the true one - it never flatters the model.
                         const battle::PredictedSet pa = battle::predictSet(*atk, dex);
                         const battle::PredictedSet pd = battle::predictSet(*def, dex);
-                        auto opts = [](const std::vector<std::string>& v,
-                                       const std::string& known, size_t cap) {
+                        auto opts = [](const std::vector<std::string>& v, const std::string& known,
+                                       size_t cap) {
                             std::vector<std::string> o;
-                            if (!known.empty()) { o.push_back(known); return o; }
+                            if (!known.empty()) {
+                                o.push_back(known);
+                                return o;
+                            }
                             for (const auto& x : v) {
                                 if (o.size() >= cap) break;
                                 o.push_back(x);
@@ -355,10 +366,8 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                             pending.s.oraExp = ora.expected();
                             pending.s.envMin = eLo;
                             pending.s.envMax = eHi;
-                            pending.s.nPossItems =
-                                static_cast<int>(pd.possibleItems.size());
-                            pending.s.nPossAbils =
-                                static_cast<int>(pd.possibleAbilities.size());
+                            pending.s.nPossItems = static_cast<int>(pd.possibleItems.size());
+                            pending.s.nPossAbils = static_cast<int>(pd.possibleAbilities.size());
                             // Only meaningful while the real value is still
                             // hidden: once revealed, predictSet trivially
                             // contains it.
@@ -367,10 +376,8 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                                 if (def->item.empty() && !oit->second.first.empty()) {
                                     pending.s.oracleItemTested = true;
                                     pending.s.oracleItemInSet =
-                                        std::find(pd.possibleItems.begin(),
-                                                  pd.possibleItems.end(),
-                                                  oit->second.first) !=
-                                        pd.possibleItems.end();
+                                        std::find(pd.possibleItems.begin(), pd.possibleItems.end(),
+                                                  oit->second.first) != pd.possibleItems.end();
                                     if (!pending.s.oracleItemInSet) {
                                         pending.s.missedItem = oit->second.first;
                                         pending.s.missedSpecies = def->species;
@@ -395,8 +402,7 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
                                     pending.s.oracleAbilInSet =
                                         std::find(pd.possibleAbilities.begin(),
                                                   pd.possibleAbilities.end(),
-                                                  oit->second.second) !=
-                                        pd.possibleAbilities.end();
+                                                  oit->second.second) != pd.possibleAbilities.end();
                                 }
                             }
                             pending.s.attackerItemKnown = !atk->item.empty();
@@ -439,10 +445,11 @@ void report(const std::string& label, const std::vector<Sample>& s) {
         sgnErr.push_back(x.predExp - x.actual);
         envWidth.push_back(x.envMax - x.envMin);
     }
-    std::printf("  %-30s n=%-6zu point: contain=%.3f |err|med=%.1f p90=%.1f  ||  "
-                "ENVELOPE: contain=%.3f width med=%.1fpp\n",
-                label.c_str(), s.size(), double(contained) / s.size(), pct(absErr, 0.5),
-                pct(absErr, 0.9), double(containedEnv) / s.size(), pct(envWidth, 0.5));
+    std::printf(
+        "  %-30s n=%-6zu point: contain=%.3f |err|med=%.1f p90=%.1f  ||  "
+        "ENVELOPE: contain=%.3f width med=%.1fpp\n",
+        label.c_str(), s.size(), double(contained) / s.size(), pct(absErr, 0.5), pct(absErr, 0.9),
+        double(containedEnv) / s.size(), pct(envWidth, 0.5));
 }
 
 }  // namespace
@@ -486,9 +493,10 @@ int main(int argc, char** argv) {
     }
 
     std::printf("replays parsed=%ld failed=%ld\n", parsed, failed);
-    std::printf("damaging moves seen=%ld  resolved samples=%zu  unresolved=%ld  "
-                "crits excluded=%ld  KOs excluded=%ld\n\n",
-                moveCount, samples.size(), skipped, crits, kos);
+    std::printf(
+        "damaging moves seen=%ld  resolved samples=%zu  unresolved=%ld  "
+        "crits excluded=%ld  KOs excluded=%ld\n\n",
+        moveCount, samples.size(), skipped, crits, kos);
 
     std::printf("CONTAINMENT = actual damage fell inside the predicted min..max roll\n");
     std::printf("(a correct calc with correct inputs should be ~1.000)\n\n");
@@ -526,7 +534,10 @@ int main(int argc, char** argv) {
     report("ALL except Knock Off", noKnock);
 
     // Worst systematic offenders: which moves miss containment most often.
-    struct Agg { long n = 0, miss = 0; double sgn = 0; };
+    struct Agg {
+        long n = 0, miss = 0;
+        double sgn = 0;
+    };
     std::vector<std::pair<std::string, Agg>> byMove;
     for (const auto& x : samples) {
         auto it = std::find_if(byMove.begin(), byMove.end(),
@@ -551,8 +562,8 @@ int main(int argc, char** argv) {
     int shown = 0;
     for (const auto& [name, g] : byMove) {
         if (g.n < 100 || shown >= 20) continue;
-        std::printf("  %-22s %6ld %8.3f %+9.1fpp %+9.0f\n", name.c_str(), g.n,
-                    double(g.miss) / g.n, g.sgn / g.n, g.sgn);
+        std::printf("  %-22s %6ld %8.3f %+9.1fpp %+9.0f\n", name.c_str(), g.n, double(g.miss) / g.n,
+                    g.sgn / g.n, g.sgn);
         ++shown;
     }
 
@@ -577,12 +588,12 @@ int main(int argc, char** argv) {
     std::printf("  possible abilities median=%.0f  p90=%.0f\n", pct(possAbils, 0.5),
                 pct(possAbils, 0.9));
     if (itemTested > 0) {
-        std::printf("  later-revealed ITEM was in the candidate list:    %ld/%ld = %.3f\n",
-                    itemIn, itemTested, double(itemIn) / itemTested);
+        std::printf("  later-revealed ITEM was in the candidate list:    %ld/%ld = %.3f\n", itemIn,
+                    itemTested, double(itemIn) / itemTested);
     }
     if (abilTested > 0) {
-        std::printf("  later-revealed ABILITY was in the candidate list: %ld/%ld = %.3f\n",
-                    abilIn, abilTested, double(abilIn) / abilTested);
+        std::printf("  later-revealed ABILITY was in the candidate list: %ld/%ld = %.3f\n", abilIn,
+                    abilTested, double(abilIn) / abilTested);
     }
     // What is still missing, so the next rules to port pick themselves.
     std::vector<std::pair<std::string, long>> missed;
@@ -604,18 +615,24 @@ int main(int argc, char** argv) {
     for (const auto& [item, n] : missed) {
         std::string eg;
         for (const auto& e : examples) {
-            if (e.first == item) { eg = e.second; break; }
+            if (e.first == item) {
+                eg = e.second;
+                break;
+            }
         }
         std::printf("    %-20s %4ld   e.g. %s\n", item.c_str(), n, eg.c_str());
     }
     long noRole = 0, someRole = 0;
     for (const auto& x : samples) {
         if (x.missedItem.empty()) continue;
-        if (x.missedRolesCompatible == 0) ++noRole;
-        else ++someRole;
+        if (x.missedRolesCompatible == 0)
+            ++noRole;
+        else
+            ++someRole;
     }
-    std::printf("  of those misses: %ld had NO compatible role left (our set data "
-                "disagrees with what was played), %ld had one (rule approximation)\n",
-                noRole, someRole);
+    std::printf(
+        "  of those misses: %ld had NO compatible role left (our set data "
+        "disagrees with what was played), %ld had one (rule approximation)\n",
+        noRole, someRole);
     return 0;
 }
