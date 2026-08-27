@@ -70,6 +70,18 @@ const std::string& symName(int ns, uint32_t h) {
 void symIntern(int ns, uint32_t h, std::string_view s) {
     Table& t = table();
     const uint64_t key = keyOf(ns, h);
+    // Fast path (the common case: a spelling the dex already interned): a
+    // lock-free probe, no writer mutex.
+    for (size_t i = firstProbe(key), n = 0; n < kSlots; i = (i + 1) & (kSlots - 1), ++n) {
+        const uint64_t k = t.slots[i].key.load(std::memory_order_acquire);
+        if (k == kEmpty) break;
+        if (k == key) {
+            const std::string& have = *t.slots[i].value.load(std::memory_order_acquire);
+            if (have == s) return;
+            throw std::runtime_error("symbol hash collision: '" + have + "' vs '" + std::string(s) +
+                                     "'");
+        }
+    }
     const std::lock_guard<std::mutex> lock(t.writeMutex);
     for (size_t i = firstProbe(key), n = 0; n < kSlots; i = (i + 1) & (kSlots - 1), ++n) {
         const uint64_t k = t.slots[i].key.load(std::memory_order_acquire);

@@ -122,12 +122,12 @@ std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Ac
     const SimMon& opp = s.us.mons[s.us.active];
 
     DecisionView view;
-    view.actSpecies = act.c.species;
+    view.actSpecies = act.c.species.str();
     view.actHpPct = act.c.hpPercent;
     view.actStatus = std::string(data::statusName(act.c.status));
     view.actBoostSum = positiveBoostSum(act.c.boosts);
     view.actLastMove = act.lastMove.str();
-    view.oppSpecies = opp.c.species;
+    view.oppSpecies = opp.c.species.str();
     view.oppHpPct = opp.c.hpPercent;
     view.oppBoostSum = positiveBoostSum(opp.c.boosts);
     view.oppLastMove = opp.lastMove.str();
@@ -150,7 +150,7 @@ std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Ac
         } else {
             const SimMon& tgt = s.them.mons[a.switchTo];
             cand.isSwitch = true;
-            cand.tgtSpecies = tgt.c.species;
+            cand.tgtSpecies = tgt.c.species.str();
             cand.tgtHpPct = tgt.c.hpPercent;
             cand.tgtStatus = std::string(data::statusName(tgt.c.status));
         }
@@ -187,7 +187,7 @@ std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Ac
     // switch mass below the v1 0.5 floor that kept us insuring against
     // pivots they never make. Non-threatened context, or no conditional
     // data: the v1 global-pivotRate path, unchanged.
-    const bool threatened = speciesThreatens(opp.c.species, act.c.species, dex);
+    const bool threatened = speciesThreatens(opp.c.species.str(), act.c.species.str(), dex);
     double swMult;
     if (threatened && prof.threatPivotRate >= 0) {
         const bool strong = prof.threatDecisions >= 10;

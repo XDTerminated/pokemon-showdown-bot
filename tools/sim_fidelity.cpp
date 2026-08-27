@@ -192,7 +192,7 @@ void processReplay(const json& replay, const data::Dex& dex, std::vector<Sample>
         }
     }
     auto applyOracle = [&](battle::calc::Combatant& c, int player) {
-        const auto it = oracle[player].find(c.species);
+        const auto it = oracle[player].find(c.species.str());
         if (it == oracle[player].end()) return;
         if (c.item.empty()) c.item = it->second.first;
         if (c.ability.empty()) c.ability = it->second.second;

@@ -412,6 +412,14 @@ void Dex::indexSymbols() {
         movesBySym_[MoveId::intern(id).h] = &m;
         movesBySym_.emplace(MoveId::intern(m.name).h, &m);
     }
+    for (const auto& [id, sp] : species_) {
+        // Same answer species(id) gives: a typed entry is itself, a typeless
+        // forme resolves to its memoized base (or stays itself without one).
+        const Species* resolved = species(id);
+        if (!resolved) continue;
+        speciesBySym_[SpeciesId::intern(id).h] = resolved;
+        speciesBySym_.emplace(SpeciesId::intern(sp.name).h, resolved);
+    }
     for (auto& [id, it] : items_) {
         itemsBySym_[ItemId::intern(id).h] = &it;
         itemsBySym_.emplace(ItemId::intern(it.name).h, &it);

@@ -148,7 +148,7 @@ struct Fnv1a {
 // NOTE: update when Combatant grows a field (see the memo contract above).
 void hashCombatant(Fnv1a& k, const Combatant& c) {
     k.num(c.level);
-    k.str(c.species);
+    k.num(c.species.h);
     k.num(c.stats.hp);
     k.num(c.stats.atk);
     k.num(c.stats.def);
@@ -381,8 +381,9 @@ double stabMultiplier(const Combatant& attacker, const data::MoveData& move, dat
 data::Type resolveMoveType(const data::MoveData& move, const Combatant& attacker,
                            data::Weather weather) {
     using data::Type;
+    const std::string& speciesName = attacker.species.str();
     const auto speciesHas = [&](const char* fragment) {
-        return attacker.species.find(fragment) != std::string::npos;
+        return data::containsStr(speciesName, fragment);
     };
     if (move.name == "Ivy Cudgel") {
         if (speciesHas("Wellspring")) return Type::Water;
@@ -572,8 +573,8 @@ bool itemUnremovableImpl(const Combatant& d) {
     if (d.ability == "stickyhold") return true;
     const data::ItemId it = heldItem(d);
     if (it.empty()) return false;
-    if (data::isPlateItem(it) && d.species.rfind("Arceus", 0) == 0) return true;
-    if (data::isMaskItem(it) && d.species.rfind("Ogerpon", 0) == 0) return true;
+    if (data::isPlateItem(it) && data::startsWith(d.species.str(), "Arceus")) return true;
+    if (data::isMaskItem(it) && data::startsWith(d.species.str(), "Ogerpon")) return true;
     if (it == "rustedsword" || it == "rustedshield") return true;
     if (it == "adamantcrystal" || it == "lustrousglobe" || it == "griseouscore") return true;
     if (it == "boosterenergy") return true;  // only Paradox mons hold it
@@ -867,8 +868,8 @@ int finalBasePower(const data::MoveData& move, const Combatant& attacker, const 
     // move), Soul Dew (Latias/Latios Psychic + Dragon), the Origin-forme orbs.
     {
         const data::Type boosted = itemBoostedType(heldItem(attacker));
-        const bool mask =
-            data::isMaskItem(heldItem(attacker)) && attacker.species.rfind("Ogerpon", 0) == 0;
+        const bool mask = data::isMaskItem(heldItem(attacker)) &&
+                          data::startsWith(attacker.species.str(), "Ogerpon");
         const bool soulDew = heldItem(attacker) == "souldew" &&
                              (moveType == data::Type::Psychic || moveType == data::Type::Dragon);
         const bool originOrb =
@@ -1213,10 +1214,11 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     // nothing at all; special hits land and leave the face intact. Both
     // shields are `breakable` (Mold Breaker Iron Head into Eiscue 168-198).
     // `defender.ability` is already blank when the attacker breaks it.
-    const bool disguise = defender.species.rfind("Mimikyu", 0) == 0 &&
+    const std::string& defSpecies = defender.species.str();
+    const bool disguise = data::startsWith(defSpecies, "Mimikyu") &&
                           (defender.ability.empty() || defender.ability == "disguise");
-    const bool iceFace = physical && defender.species.rfind("Eiscue", 0) == 0 &&
-                         defender.species.find("Noice") == std::string::npos &&
+    const bool iceFace = physical && data::startsWith(defSpecies, "Eiscue") &&
+                         !data::containsStr(defSpecies, "Noice") &&
                          (defender.ability.empty() || defender.ability == "iceface");
     if (!defender.disguiseBusted && (disguise || iceFace) &&
         !abilityBroken(attacker, move, "disguise", dex)) {

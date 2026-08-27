@@ -30,7 +30,7 @@ double boostMultiplier(int stage);
 // One side of a damage calculation.
 struct Combatant {
     int level = 100;
-    std::string species;                     // display name; form-dependent move types (Ivy Cudgel)
+    data::SpeciesId species;                 // display name; form-dependent move types (Ivy Cudgel)
     Stats stats;                             // exact (ours) or estimated (theirs)
     data::TypeList types;                    // original typing
     data::Type teraType = data::Type::None;  // set once terastallized

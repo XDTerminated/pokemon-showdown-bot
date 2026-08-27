@@ -552,7 +552,7 @@ private:
                 if (a >= team.size() || a >= s.mons.size()) continue;
                 const battle::ObservedPokemon& real = team[a];
                 const SimMon& sim = s.mons[a];
-                const std::string who = sim.c.species + " (" +
+                const std::string who = sim.c.species.str() + " (" +
                                         (sim.c.item.empty() ? "-" : sim.c.item.str()) + "/" +
                                         (sim.c.ability.empty() ? "-" : sim.c.ability.str()) + ")";
                 const int realHp = real.fainted ? 0 : real.hpPercent();

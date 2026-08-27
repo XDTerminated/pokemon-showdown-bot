@@ -54,8 +54,8 @@ struct Hasher {
 // SideConditions must be added here too. The sizes are this toolchain's
 // (msys2 ucrt64 g++, libstdc++, x64); update them WITH the hash.
 #if defined(__GLIBCXX__) && defined(_WIN64)
-static_assert(sizeof(battle::calc::Combatant) == 136, "Combatant changed: update hashSide");
-static_assert(sizeof(SimMon) == 544, "SimMon changed: update hashSide");
+static_assert(sizeof(battle::calc::Combatant) == 104, "Combatant changed: update hashSide");
+static_assert(sizeof(SimMon) == 512, "SimMon changed: update hashSide");
 static_assert(sizeof(SimSide) == 112, "SimSide changed: update hashSide");
 static_assert(sizeof(battle::SideConditions) == 44, "SideConditions changed: update hashSide");
 #endif

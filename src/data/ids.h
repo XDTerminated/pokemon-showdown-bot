@@ -56,7 +56,12 @@ struct Sym {
     constexpr Sym() = default;
     constexpr Sym(std::string_view s) : h(symHash(s)) {}               // NOLINT: implicit by design
     constexpr Sym(const char* s) : h(symHash(std::string_view(s))) {}  // NOLINT
-    Sym(const std::string& s) : h(symHash(s)) {}                       // NOLINT
+    // A RUNTIME string is boundary input (a protocol name, a sampled set, a
+    // test fixture): intern it so str() can print it and the dex can walk
+    // it. Costs one lock-free probe when the spelling is already known.
+    Sym(const std::string& s) : h(symHash(s)) {  // NOLINT
+        if (h != 0) detail::symIntern(Tag::kNamespace, h, s);
+    }
 
     // Construct AND remember the spelling so str() can print it back.
     static Sym intern(std::string_view s) {
@@ -290,6 +295,13 @@ constexpr size_t kMaxMoveUnion = 24;
 using MoveList = FixedVec<MoveId, kMaxMoveUnion>;
 // Our-side-only lists that never exceed a real move set.
 using MoveList4 = FixedVec<MoveId, 4>;
+
+inline bool startsWith(const std::string& s, const char* prefix) {
+    return s.rfind(prefix, 0) == 0;
+}
+inline bool containsStr(const std::string& s, const char* fragment) {
+    return s.find(fragment) != std::string::npos;
+}
 
 // Item classes the old string code tested by suffix ("...plate", "...mask",
 // "...berry"): the data's members, so the calc needs no dex or string.

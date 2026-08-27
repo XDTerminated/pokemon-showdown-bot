@@ -1001,7 +1001,7 @@ bool applyMove(SimState& st, bool ours, data::MoveId moveId, const data::Dex& de
     // damage. Eiscue's Ice Face breaks on the first PHYSICAL hit that
     // connects — which the calc prices at zero, so it cannot key on dmg —
     // and special hits leave it intact.
-    if (defender.c.species.rfind("Eiscue", 0) == 0) {
+    if (data::startsWith(defender.c.species.str(), "Eiscue")) {
         if (connected && move->category == data::MoveCategory::Physical) {
             defender.c.disguiseBusted = true;
         }
@@ -2053,14 +2053,14 @@ SimState applyTurnPrelude(const SimState& s, const Action& ours, const Action& t
                 side.teraAvailable = false;
                 // Embody Aspect: Ogerpon's mask boosts +1 on terastallizing
                 // (Teal Spe, Wellspring SpD, Hearthflame Atk, Cornerstone Def).
-                const std::string& sp = m.c.species;
-                if (sp.rfind("Ogerpon", 0) == 0) {
+                const std::string& sp = m.c.species.str();
+                if (data::startsWith(sp, "Ogerpon")) {
                     auto& b = m.c.boosts;
-                    if (sp.find("Wellspring") != std::string::npos)
+                    if (data::containsStr(sp, "Wellspring"))
                         b.spd = clampStage(b.spd + 1);
-                    else if (sp.find("Hearthflame") != std::string::npos)
+                    else if (data::containsStr(sp, "Hearthflame"))
                         b.atk = clampStage(b.atk + 1);
-                    else if (sp.find("Cornerstone") != std::string::npos)
+                    else if (data::containsStr(sp, "Cornerstone"))
                         b.def = clampStage(b.def + 1);
                     else
                         b.spe = clampStage(b.spe + 1);

@@ -2212,11 +2212,11 @@ int main(int argc, char** argv) {
                                                  "\n");
         agent.choose(req, fb);
         const bot::search::SimState zw2 = agent.sampleWorld(agent.buildRootSim(req, fb), fb, 1);
-        CHECK(zw2.them.mons[zw2.them.active].c.species.rfind("Zoroark", 0) == 0);
+        CHECK(zw2.them.mons[zw2.them.active].c.species.str().rfind("Zoroark", 0) == 0);
         // ...and the phantom bench never adds a second Zoroark.
         for (size_t i = 0; i < zw2.them.mons.size(); ++i) {
             if (i == zw2.them.active) continue;
-            CHECK(zw2.them.mons[i].c.species.rfind("Zoroark", 0) != 0);
+            CHECK(zw2.them.mons[i].c.species.str().rfind("Zoroark", 0) != 0);
         }
     }
 
@@ -2882,7 +2882,7 @@ int main(int argc, char** argv) {
         agent.choose(req, fresh);
         const bot::search::SimState zw =
             agent.sampleWorld(agent.buildRootSim(req, fresh), fresh, 1);
-        CHECK(zw.them.mons[zw.them.active].c.species.rfind("Zoroark", 0) == 0);
+        CHECK(zw.them.mons[zw.them.active].c.species.str().rfind("Zoroark", 0) == 0);
         bool tuskOnBench = false;
         for (size_t i = 0; i < zw.them.mons.size(); ++i) {
             if (i != zw.them.active && zw.them.mons[i].c.species == "Great Tusk")

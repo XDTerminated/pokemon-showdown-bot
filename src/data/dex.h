@@ -178,6 +178,14 @@ public:
     static Dex load(const std::string& dataDir);
 
     const Species* species(const std::string& nameOrId) const;
+    const Species* species(const char* nameOrId) const { return species(std::string(nameOrId)); }
+    // By symbol: the display name's and the id's hashes resolve (typeless
+    // formes to their typed base, as species() does); an unknown hash takes
+    // the string path (prefix walk) through the interned spelling.
+    const Species* species(SpeciesId id) const {
+        const auto it = speciesBySym_.find(id.h);
+        return it != speciesBySym_.end() ? it->second : (id.empty() ? nullptr : species(id.str()));
+    }
     const MoveData* move(const std::string& nameOrId) const;
     const MoveData* move(const char* nameOrId) const { return move(std::string(nameOrId)); }
     // By interned symbol (the sim's path): the id's hash and the display
@@ -254,6 +262,7 @@ private:
     std::unordered_map<std::string, Species> species_;
     std::unordered_map<std::string, MoveData> moves_;
     std::unordered_map<uint32_t, const MoveData*> movesBySym_;  // id + name hashes
+    std::unordered_map<uint32_t, const Species*> speciesBySym_;
     std::unordered_map<uint32_t, const ItemData*> itemsBySym_;
     std::unordered_map<uint32_t, const AbilityData*> abilitiesBySym_;
     std::unordered_map<std::string, RandbatsSet> randbats_;

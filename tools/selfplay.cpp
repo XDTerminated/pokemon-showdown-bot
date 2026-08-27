@@ -376,14 +376,15 @@ private:
         return side == 0 ? s.us : s.them;
     }
     std::string ident(int side, size_t idx) const {
-        return "p" + std::to_string(side + 1) + "a: " + sideOf(truth_, side).mons[idx].c.species;
+        return "p" + std::to_string(side + 1) +
+               "a: " + sideOf(truth_, side).mons[idx].c.species.str();
     }
     std::string sideIdent(int side) const {
         return "p" + std::to_string(side + 1) + ": " + (side == 0 ? "botA" : "botB");
     }
     std::string switchLine(int side, size_t idx, const search::SimMon* asOf = nullptr) const {
         const search::SimMon& m = asOf ? *asOf : sideOf(truth_, side).mons[idx];
-        return "|switch|" + ident(side, idx) + "|" + m.c.species + ", L" +
+        return "|switch|" + ident(side, idx) + "|" + m.c.species.str() + ", L" +
                std::to_string(m.c.level) + "|" + condition(m) + "\n";
     }
     std::string entryLines(int side, size_t idx) const {
@@ -524,8 +525,8 @@ private:
         for (size_t i = 0; i < s.mons.size(); ++i) {
             const search::SimMon& m = s.mons[i];
             battle::TeamSlot slot;
-            slot.ident = "p" + std::to_string(side + 1) + ": " + m.c.species;
-            slot.details = m.c.species + ", L" + std::to_string(m.c.level);
+            slot.ident = "p" + std::to_string(side + 1) + ": " + m.c.species.str();
+            slot.details = m.c.species.str() + ", L" + std::to_string(m.c.level);
             const int maxHp = std::max(1, m.c.stats.hp);
             if (m.fainted()) {
                 slot.condition = "0 fnt";
