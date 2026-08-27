@@ -111,8 +111,10 @@ struct Node {
 };
 
 void initNode(Node& node, const SimState& s, const data::Dex& dex, const RootContext& ctx) {
-    node.us.actions = search::legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
-    node.them.actions = search::legalActionsFor(s.them, true, dex);
+    node.us.actions =
+        search::legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+    node.them.actions =
+        search::legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
     search::filterUselessMoves(node.us.actions, s, true, dex, ctx);
     search::filterUselessMoves(node.them.actions, s, false, dex, ctx);
     if (node.us.actions.empty()) node.us.actions.push_back({Action::Move, "", 0, false});

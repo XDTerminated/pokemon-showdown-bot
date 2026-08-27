@@ -249,7 +249,7 @@ Dex Dex::load(const std::string& dataDir) {
         }
         // Random-status secondaries the data encodes in onHit callbacks: Dire
         // Claw (50%: psn / par / slp), Tri Attack (20%: brn / par / frz).
-        // (their "secondary" is a bare {"chance": N} — no status key — so
+        // (their "secondary" is a bare {"chance": N} â€” no status key â€” so
         // readSecondary left secondaryChance at 0: set it here.)
         if (id == "direclaw") {
             m.secondaryStatusPool = {"psn", "par", "slp"};

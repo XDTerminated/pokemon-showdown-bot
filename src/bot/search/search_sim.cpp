@@ -52,6 +52,10 @@ void setTerrain(SimState& st, const std::string& t, int turns = 5) {
 }
 
 void consumeItem(SimMon& m) {
+    // Harvest remembers an eaten berry.
+    if (m.c.item.size() > 5 && m.c.item.compare(m.c.item.size() - 5, 5, "berry") == 0) {
+        m.consumedBerry = m.c.item;
+    }
     m.c.item.clear();
     m.c.itemGone = true;
 }
@@ -837,6 +841,37 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     ctx.attackerFallen = fallenCount(atkSide);  // Supreme Overlord
     const DamageEstimate est =
         battle::calc::estimateDamage(attacker.c, defender.c, *move, dex, ctx);
+    // Absorb-ability payoffs: the calc already zeroes the damage; the
+    // holder's heal / boost was priced at nothing. Fires whenever the click
+    // executes into the immunity (act chance, Protect); a miss is not rolled
+    // - the immunity is checked before accuracy on the server.
+    if (est.maxDamage <= 0 && !defender.fainted()) {
+        const std::string& da = defender.c.ability;
+        const std::string& mt = move->type;
+        const bool executes =
+            rng ? !(protectChance > 0 && chance(protectChance))
+                : (o.forceAct || actChance >= 0.5) && protectChance < 0.5 && !o.forcedBlocked;
+        if (executes) {
+            if ((da == "waterabsorb" || da == "dryskin") && mt == "Water") {
+                healPercent(defender, 25);
+            } else if (da == "voltabsorb" && mt == "Electric") {
+                healPercent(defender, 25);
+            } else if (da == "eartheater" && mt == "Ground") {
+                healPercent(defender, 25);
+            } else if (da == "sapsipper" && mt == "Grass") {
+                applySelfBoosts(defender, 1, 0, 0, 0, 0, 1);
+            } else if ((da == "lightningrod" && mt == "Electric") ||
+                       (da == "stormdrain" && mt == "Water")) {
+                applySelfBoosts(defender, 0, 0, 1, 0, 0, 1);
+            } else if (da == "motordrive" && mt == "Electric") {
+                applySelfBoosts(defender, 0, 0, 0, 0, 1, 1);
+            } else if (da == "wellbakedbody" && mt == "Fire") {
+                applySelfBoosts(defender, 0, 2, 0, 0, 0, 1);
+            } else if (da == "windrider" && move->isWind) {
+                applySelfBoosts(defender, 1, 0, 0, 0, 0, 1);
+            }
+        }
+    }
     // Weather-dependent accuracy (Thunder/Hurricane in rain, Blizzard in
     // snow), suppressed when an Air Lock / Cloud Nine active negates weather;
     // the attacker's own accuracy modifiers (Hustle, Compound Eyes ...) count.
@@ -973,6 +1008,69 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
                 rng ? 5 + std::uniform_int_distribution<int>(0, 1)(*rng) : 5;
             defender.partialTrapDivisor = attacker.c.item == "bindingband" ? 6 : 8;
             defender.partialTrapBy = static_cast<int>(atkSide.active);
+        }
+    }
+    // On-hit boosts of the DEFENDER's ability (deterministic, every mode):
+    // Justified +1 Atk on a Dark hit, Stamina +1 Def, Weak Armor -1 Def /
+    // +2 Spe on a physical hit, Thermal Exchange +1 Atk on Fire, Water
+    // Compaction +2 Def on Water, Rattled +1 Spe on Bug / Dark / Ghost,
+    // Berserk +1 SpA / Anger Shell +1 Atk,SpA,Spe -1 Def,SpD when the hit
+    // crosses 50%. (dmg is 0 when a Substitute took the hit.)
+    if (dmg > 0 && connected && !defender.fainted()) {
+        const std::string& da = defender.c.ability;
+        const std::string& mt = move->type;
+        const bool physicalHit = move->category == data::MoveCategory::Physical;
+        if (da == "justified" && mt == "Dark") {
+            applySelfBoosts(defender, 1, 0, 0, 0, 0, 1);
+        } else if (da == "stamina") {
+            applySelfBoosts(defender, 0, 1, 0, 0, 0, 1);
+        } else if (da == "weakarmor" && physicalHit) {
+            applySelfBoosts(defender, 0, -1, 0, 0, 2, 1);
+        } else if (da == "thermalexchange" && mt == "Fire") {
+            applySelfBoosts(defender, 1, 0, 0, 0, 0, 1);
+        } else if (da == "watercompaction" && mt == "Water") {
+            applySelfBoosts(defender, 0, 2, 0, 0, 0, 1);
+        } else if (da == "rattled" && (mt == "Bug" || mt == "Dark" || mt == "Ghost")) {
+            applySelfBoosts(defender, 0, 0, 0, 0, 1, 1);
+        } else if ((da == "berserk" || da == "angershell") && preHp > 50 &&
+                   defender.c.hpPercent <= 50) {
+            if (da == "berserk") {
+                applySelfBoosts(defender, 0, 0, 1, 0, 0, 1);
+            } else {
+                applySelfBoosts(defender, 1, -1, 1, -1, 1, 1);
+            }
+        }
+        // Contact / on-hit status abilities: 30% rolls in sampled mode; EV
+        // and forced modes never land them (the >= 0.5 gate - and the
+        // chance-free gate refuses these clicks, search_internal.h
+        // hitReactionChance). The status carries no move: statusImmune's
+        // type-immunity read uses a blank MoveData.
+        if (hitReactionChance(attacker, defender, *move) && rng) {
+            static const data::MoveData kNoMove;
+            const std::string& ua = attacker.c.ability;
+            if (move->makesContact && !attacker.fainted()) {
+                if (da == "flamebody" && chance(0.3)) {
+                    inflictStatus(attacker, "brn", kNoMove, defender, st, rng, dex);
+                } else if (da == "static" && chance(0.3)) {
+                    inflictStatus(attacker, "par", kNoMove, defender, st, rng, dex);
+                } else if (da == "poisonpoint" && chance(0.3)) {
+                    inflictStatus(attacker, "psn", kNoMove, defender, st, rng, dex);
+                } else if (da == "effectspore" && chance(0.3)) {
+                    // 9% slp / 10% par / 11% psn of every contact.
+                    const double r = std::uniform_real_distribution<double>(0.0, 0.3)(*rng);
+                    inflictStatus(attacker,
+                                  r < 0.09   ? "slp"
+                                  : r < 0.19 ? "par"
+                                             : "psn",
+                                  kNoMove, defender, st, rng, dex);
+                }
+            }
+            const bool dustProof = da == "shielddust" || defender.c.item == "covertcloak";
+            if (!dustProof && ua == "poisontouch" && move->makesContact && chance(0.3)) {
+                inflictStatus(defender, "psn", kNoMove, attacker, st, rng, dex);
+            } else if (!dustProof && ua == "toxicchain" && chance(0.3)) {
+                inflictStatus(defender, "tox", kNoMove, attacker, st, rng, dex);
+            }
         }
     }
     // Psychic Noise: 2 turns of Heal Block ride the hit (sound: through a
@@ -1141,6 +1239,9 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // Explosion class: the user faints (before any KO-triggered snowball).
     if (move->userFaints) {
         attacker.c.hpPercent = 0;
+        if (!defender.fainted() && defender.c.ability == "soulheart") {
+            defender.c.boosts.spa = clampStage(defender.c.boosts.spa + 1);
+        }
         return defender.fainted();
     }
     if (move->needsRecharge && connected) attacker.mustRecharge = true;
@@ -1152,8 +1253,13 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         auto& b = attacker.c.boosts;
         if (ab == "moxie" || ab == "chillingneigh" || ab == "asoneglastrier") {
             b.atk = clampStage(b.atk + 1);
-        } else if (ab == "grimneigh" || ab == "asonespectrier") {
+        } else if (ab == "grimneigh" || ab == "asonespectrier" || ab == "soulheart") {
             b.spa = clampStage(b.spa + 1);
+        } else if (ab == "battlebond" && !attacker.bondTriggered) {
+            attacker.bondTriggered = true;  // once per battle
+            b.atk = clampStage(b.atk + 1);
+            b.spa = clampStage(b.spa + 1);
+            b.spe = clampStage(b.spe + 1);
         } else if (ab == "beastboost") {
             const auto& stt = attacker.c.stats;
             int* best = &b.atk;
@@ -1176,6 +1282,11 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             }
             *best = clampStage(*best + 1);
         }
+    }
+    // Soul-Heart on the DEFENDER: the attacker fainting to its own recoil /
+    // helmet chip is a faint too (+1 SpA on any faint on the field).
+    if (attacker.fainted() && !defender.fainted() && defender.c.ability == "soulheart") {
+        defender.c.boosts.spa = clampStage(defender.c.boosts.spa + 1);
     }
     const bool ko = defender.fainted();
     // Damaging pivots leave after a connected hit (a Volt Switch into a
@@ -1542,6 +1653,15 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
         m.lockedMoveTurns = 0;
         m.lockedMove.clear();
     }
+    // Harvest: an eaten berry comes back - certain in sun, 50% otherwise
+    // (sampled roll; EV takes the >= 0.5 gate and re-issues it).
+    if (m.c.ability == "harvest" && m.c.itemGone && !m.consumedBerry.empty() &&
+        (st.weather == "SunnyDay" || !rng ||
+         std::uniform_real_distribution<double>(0.0, 1.0)(*rng) < 0.5)) {
+        m.c.item = m.consumedBerry;
+        m.c.itemGone = false;
+        m.consumedBerry.clear();
+    }
     // Speed Boost: +1 Spe at every end of turn after the entry turn (capped
     // +6). The sim priced Blaziken/Yanmega-class sweepers at their base speed
     // tier forever.
@@ -1844,6 +1964,20 @@ SimState applyTurnPrelude(const SimState& s, const Action& ours, const Action& t
                 m.c.teraType = m.pendingTeraType;
                 side.teraUsed = true;
                 side.teraAvailable = false;
+                // Embody Aspect: Ogerpon's mask boosts +1 on terastallizing
+                // (Teal Spe, Wellspring SpD, Hearthflame Atk, Cornerstone Def).
+                const std::string& sp = m.c.species;
+                if (sp.rfind("Ogerpon", 0) == 0) {
+                    auto& b = m.c.boosts;
+                    if (sp.find("Wellspring") != std::string::npos)
+                        b.spd = clampStage(b.spd + 1);
+                    else if (sp.find("Hearthflame") != std::string::npos)
+                        b.atk = clampStage(b.atk + 1);
+                    else if (sp.find("Cornerstone") != std::string::npos)
+                        b.def = clampStage(b.def + 1);
+                    else
+                        b.spe = clampStage(b.spe + 1);
+                }
             }
         }
     };

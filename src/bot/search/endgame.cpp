@@ -89,6 +89,8 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(m.partialTrapBy);
         k.str(m.chargingMove);
         k.num(m.transformed);  // the snapshot itself is implied by the species
+        k.num(m.bondTriggered);
+        k.str(m.consumedBerry);
         k.num(m.sleepTurns);
         k.num(m.protectCount);
         k.num(m.turnsOnField);
@@ -202,6 +204,13 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
         return out;
     }
     if (m->category == data::MoveCategory::Status) return out;
+    // A contact / on-hit status ability on either side (Flame Body, Static,
+    // Effect Spore, Poison Point, Poison Touch, Toxic Chain) is a 30% roll
+    // the sim makes in sampled mode: never exact.
+    if (hitReactionChance(user, target, *m)) {
+        out.chanceFree = false;
+        return out;
+    }
     // Turn-order-conditional power (Analytic, Payback, Avalanche) is priced
     // by the sim with the real order; this gate judges the click alone and
     // would read a different number. Not chance, but not provable here.
@@ -337,8 +346,10 @@ struct Solver {
         const auto it = memo.find(key);
         if (it != memo.end()) return it->second;
 
-        std::vector<Action> ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
-        std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
+        std::vector<Action> ours =
+            legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+        std::vector<Action> theirs =
+            legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
         filterUselessMoves(ours, s, true, dex, ctx);
         filterUselessMoves(theirs, s, false, dex, ctx);
         // A side with no usable action still takes the turn (the maximin
@@ -636,8 +647,10 @@ struct Solver1v1 {
         if (onPath[cycleKey] > 0) return 0.5;
         ++onPath[cycleKey];
 
-        std::vector<Action> ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
-        std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
+        std::vector<Action> ours =
+            legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+        std::vector<Action> theirs =
+            legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
         filterUselessMoves(ours, s, true, dex, ctx);
         filterUselessMoves(theirs, s, false, dex, ctx);
         if (ours.empty()) ours.push_back({Action::Move, "", 0, false});
@@ -671,8 +684,10 @@ EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex, int maxDe
         solver.timed = true;
         solver.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
     }
-    std::vector<Action> ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
-    std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
+    std::vector<Action> ours =
+        legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+    std::vector<Action> theirs =
+        legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
     filterUselessMoves(ours, s, true, dex, ctx);
     filterUselessMoves(theirs, s, false, dex, ctx);
     if (ours.empty()) return out;
@@ -713,8 +728,10 @@ EndgameResult endgameSolve(const SimState& s, const data::Dex& dex, int maxDepth
         solver.timed = true;
         solver.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
     }
-    std::vector<Action> ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto);
-    std::vector<Action> theirs = legalActionsFor(s.them, true, dex);
+    std::vector<Action> ours =
+        legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+    std::vector<Action> theirs =
+        legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
     filterUselessMoves(ours, s, true, dex, ctx);
     filterUselessMoves(theirs, s, false, dex, ctx);
     if (ours.empty()) return out;

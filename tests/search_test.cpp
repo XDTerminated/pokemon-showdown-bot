@@ -3305,5 +3305,217 @@ int main(int argc, char** argv) {
         CHECK(partial.them.mons[0].c.hpPercent < 100 && partial.them.mons[0].hpUncertainty > 0);
     }
 
+    // --- Step 3 abilities: on-hit boosts (deterministic), contact / on-hit
+    // status (sampled 30%, never in EV, and never chance-free), absorb
+    // payoffs, Soul-Heart, Battle Bond (once), Harvest, Embody Aspect,
+    // trapping abilities in legalActionsFor. ---
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Justified / Stamina / Weak Armor / Water Compaction / Berserk.
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Great Tusk", 80, {"knockoff", "headlongrush", "surf"}));
+        SimMon luc = makeMon(dex, "Lucario", 80, {"splash"});
+        luc.c.ability = "justified";
+        s.them.mons.push_back(luc);
+        CHECK(simulateTurn(s, {Action::Move, "knockoff", 0}, kNoopMove, dex)
+                  .them.mons[0]
+                  .c.boosts.atk == 1);
+        s.them.mons[0].c.ability = "stamina";
+        CHECK(simulateTurn(s, {Action::Move, "knockoff", 0}, kNoopMove, dex)
+                  .them.mons[0]
+                  .c.boosts.def == 1);
+        s.them.mons[0].c.ability = "weakarmor";
+        {
+            const SimState wa = simulateTurn(s, {Action::Move, "knockoff", 0}, kNoopMove, dex);
+            CHECK(wa.them.mons[0].c.boosts.def == -1 && wa.them.mons[0].c.boosts.spe == 2);
+        }
+        s.them.mons[0].c.ability = "watercompaction";
+        CHECK(
+            simulateTurn(s, {Action::Move, "surf", 0}, kNoopMove, dex).them.mons[0].c.boosts.def ==
+            2);
+        // Berserk: a ~10% Surf from 55% crosses 50 (Headlong Rush would KO).
+        s.them.mons[0].c.ability = "berserk";
+        s.them.mons[0].c.hpPercent = 55;
+        {
+            const SimState bz = simulateTurn(s, {Action::Move, "surf", 0}, kNoopMove, dex);
+            CHECK(!bz.them.mons[0].fainted() && bz.them.mons[0].c.hpPercent <= 50 &&
+                  bz.them.mons[0].c.boosts.spa == 1);
+        }
+        s.them.mons[0].c.hpPercent = 100;
+        // Through a Substitute: nothing.
+        s.them.mons[0].c.ability = "justified";
+        s.them.mons[0].substitute = true;
+        s.them.mons[0].subHpLeft = 25;
+        CHECK(simulateTurn(s, {Action::Move, "knockoff", 0}, kNoopMove, dex)
+                  .them.mons[0]
+                  .c.boosts.atk == 0);
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Flame Body: EV never burns; sampled ~30% of connected contact hits;
+        // the click is not chance-free. Toxic Chain: any damaging hit.
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Great Tusk", 80, {"closecombat", "earthquake"}));
+        SimMon volc = makeMon(dex, "Volcarona", 80, {"splash"});
+        volc.c.ability = "flamebody";
+        s.them.mons.push_back(volc);
+        CHECK(simulateTurn(s, {Action::Move, "closecombat", 0}, kNoopMove, dex)
+                  .us.mons[0]
+                  .c.status.empty());
+        std::mt19937 rng(11);
+        int burned = 0;
+        for (int i = 0; i < 200; ++i) {
+            if (simulateTurn(s, {Action::Move, "closecombat", 0}, kNoopMove, dex, &rng)
+                    .us.mons[0]
+                    .c.status == "brn") {
+                ++burned;
+            }
+        }
+        CHECK(burned > 35 && burned < 90);
+        int eqBurned = 0;  // Earthquake makes no contact
+        for (int i = 0; i < 100; ++i) {
+            if (simulateTurn(s, {Action::Move, "earthquake", 0}, kNoopMove, dex, &rng)
+                    .us.mons[0]
+                    .c.status == "brn") {
+                ++eqBurned;
+            }
+        }
+        CHECK(eqBurned == 0);
+        const Action cc{Action::Move, "closecombat", 0, false};
+        const Action eq{Action::Move, "earthquake", 0, false};
+        CHECK(!endgameTurnChanceFree(s, cc, kNoopMove, dex));
+        SimState tc;
+        SimMon oki = makeMon(dex, "Okidogi", 80, {"earthquake"});
+        oki.c.ability = "toxicchain";
+        tc.us.mons.push_back(oki);
+        tc.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        int toxed = 0;
+        for (int i = 0; i < 200; ++i) {
+            if (simulateTurn(tc, {Action::Move, "earthquake", 0}, kNoopMove, dex, &rng)
+                    .them.mons[0]
+                    .c.status == "tox") {
+                ++toxed;
+            }
+        }
+        CHECK(toxed > 35 && toxed < 90);
+        CHECK(!endgameTurnChanceFree(tc, eq, kNoopMove, dex));
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Absorb payoffs: Water Absorb heals 25 from Surf, Sap Sipper +1 Atk.
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Great Tusk", 80, {"surf", "gigadrain"}));
+        SimMon jelli = makeMon(dex, "Jellicent", 80, {"splash"});
+        jelli.c.ability = "waterabsorb";
+        jelli.c.hpPercent = 50;
+        s.them.mons.push_back(jelli);
+        CHECK(simulateTurn(s, {Action::Move, "surf", 0}, kNoopMove, dex).them.mons[0].c.hpPercent ==
+              75);
+        s.them.mons[0].c.ability = "sapsipper";
+        const SimState sap = simulateTurn(s, {Action::Move, "gigadrain", 0}, kNoopMove, dex);
+        CHECK(sap.them.mons[0].c.boosts.atk == 1 && sap.them.mons[0].c.hpPercent == 50);
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Soul-Heart +1 SpA on a KO; Battle Bond +1/+1/+1 once.
+        SimState s;
+        SimMon mag = makeMon(dex, "Magearna", 80, {"fleurcannon"});
+        mag.c.ability = "soulheart";
+        s.us.mons.push_back(mag);
+        SimMon dead = makeMon(dex, "Garchomp", 80, {"splash"});
+        dead.c.hpPercent = 1;
+        s.them.mons.push_back(dead);
+        s.them.mons.push_back(dead);
+        // Fleur Cannon's -2 SpA lands too: net -1.
+        CHECK(simulateTurn(s, {Action::Move, "fleurcannon", 0}, kNoopMove, dex)
+                  .us.mons[0]
+                  .c.boosts.spa == -1);
+        SimState bb = s;
+        bb.us.mons[0] = makeMon(dex, "Greninja-Bond", 80, {"darkpulse"});
+        bb.us.mons[0].c.ability = "battlebond";
+        const SimState k1 = simulateTurn(bb, {Action::Move, "darkpulse", 0}, kNoopMove, dex);
+        CHECK(k1.us.mons[0].c.boosts.atk == 1 && k1.us.mons[0].c.boosts.spa == 1 &&
+              k1.us.mons[0].c.boosts.spe == 1 && k1.us.mons[0].bondTriggered);
+        const SimState k2 = simulateTurn(k1, {Action::Move, "darkpulse", 0}, kNoopMove, dex);
+        CHECK(k2.us.mons[0].c.boosts.spa == 1);  // once per battle
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Harvest: the eaten Sitrus comes back (EV / sun: certain).
+        SimState s;
+        SimMon tropius = makeMon(dex, "Tropius", 80, {"splash"});
+        tropius.c.ability = "harvest";
+        tropius.c.item = "sitrusberry";
+        tropius.c.hpPercent = 40;
+        s.us.mons.push_back(tropius);
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"dragonclaw"}));
+        const SimState ate = simulateTurn(s, kNoopMove, {Action::Move, "dragonclaw", 0}, dex);
+        CHECK(!ate.us.mons[0].c.itemGone && ate.us.mons[0].c.item == "sitrusberry" &&
+              ate.us.mons[0].consumedBerry.empty());
+        SimState noHarvest = s;
+        noHarvest.us.mons[0].c.ability = "chlorophyll";
+        const SimState gone =
+            simulateTurn(noHarvest, kNoopMove, {Action::Move, "dragonclaw", 0}, dex);
+        CHECK(gone.us.mons[0].c.itemGone && gone.us.mons[0].consumedBerry == "sitrusberry");
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Embody Aspect: Ogerpon-Wellspring +1 SpD on tera.
+        SimState s;
+        SimMon oger = makeMon(dex, "Ogerpon-Wellspring", 80, {"ivycudgel"});
+        oger.pendingTeraType = "Water";
+        s.us.mons.push_back(oger);
+        s.us.teraAvailable = true;
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState t = simulateTurn(s, {Action::Move, "ivycudgel", 0, true}, kNoopMove, dex);
+        CHECK(t.us.mons[0].c.teraType == "Water" && t.us.mons[0].c.boosts.spd == 1);
+    }
+    {
+        // Trapping abilities in legalActionsFor: Magnet Pull holds our Steel,
+        // not a Ghost / Shed Shell holder; Arena Trap holds grounded mons only;
+        // Shadow Tag holds everyone but another Shadow Tag.
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Corviknight", 80, {"bravebird"}));
+        s.us.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        SimMon zone = makeMon(dex, "Magnezone", 80, {"thunderbolt"});
+        zone.c.ability = "magnetpull";
+        s.them.mons.push_back(zone);
+        const auto canSwitch = [&](const SimSide& side, const SimMon& trapper) {
+            for (const auto& a : legalActionsFor(side, true, dex, nullptr, &trapper)) {
+                if (a.kind == Action::Switch) return true;
+            }
+            return false;
+        };
+        CHECK(!canSwitch(s.us, s.them.mons[0]));
+        SimState shed = s;
+        shed.us.mons[0].c.item = "shedshell";
+        CHECK(canSwitch(shed.us, shed.them.mons[0]));
+        SimState ghost = s;
+        ghost.us.mons[0].c.types = {"Ghost", "Steel"};
+        CHECK(canSwitch(ghost.us, ghost.them.mons[0]));
+        SimState blis = s;
+        blis.us.active = 1;  // Blissey is not Steel
+        CHECK(canSwitch(blis.us, blis.them.mons[0]));
+        SimState at = s;
+        at.them.mons[0].c.ability = "arenatrap";
+        CHECK(canSwitch(at.us, at.them.mons[0]));  // Corviknight flies
+        at.us.active = 1;
+        CHECK(!canSwitch(at.us, at.them.mons[0]));  // grounded Blissey held
+        SimState tag = s;
+        tag.them.mons[0].c.ability = "shadowtag";
+        CHECK(!canSwitch(tag.us, tag.them.mons[0]));
+        tag.us.mons[0].c.ability = "shadowtag";
+        CHECK(canSwitch(tag.us, tag.them.mons[0]));
+        // A fainted trapper traps nothing; no trapper argument traps nothing.
+        SimState dead = s;
+        dead.them.mons[0].c.hpPercent = 0;
+        CHECK(canSwitch(dead.us, dead.them.mons[0]));
+        bool free = false;
+        for (const auto& a : legalActionsFor(s.us, true, dex)) {
+            free = free || a.kind == Action::Switch;
+        }
+        CHECK(free);
+    }
+
     return finishSuite("search");
 }

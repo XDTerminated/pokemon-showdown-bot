@@ -218,6 +218,11 @@ struct SimMon {
     std::vector<std::string> preTransformTypes;
     std::vector<std::string> preTransformMoves;
     std::string preTransformAbility;
+    // Battle Bond fired (once per battle): +1 Atk / SpA / Spe on a KO.
+    bool bondTriggered = false;
+    // The berry this mon consumed (Harvest re-issues it: certain in sun,
+    // 50% otherwise). Empty when no berry was eaten.
+    std::string consumedBerry;
     bool fainted() const { return c.hpPercent <= 0; }
 };
 
@@ -449,9 +454,12 @@ SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth,
                         std::mt19937* rng = nullptr, const RootContext& ctx = kNoRoot);
 
 // Shared with the MCTS engine and the endgame solvers. `switchVeto` (OUR
-// side only: &ctx.usSwitchVeto) drops the vetoed bench rows.
+// side only: &ctx.usSwitchVeto) drops the vetoed bench rows; `trapper` is
+// the OTHER side's active, whose trapping ability (Shadow Tag / Arena Trap
+// / Magnet Pull) removes every switch row (search_internal.h isTrappedBy).
 std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex,
-                                    const std::vector<bool>* switchVeto = nullptr);
+                                    const std::vector<bool>* switchVeto = nullptr,
+                                    const SimMon* trapper = nullptr);
 void filterUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours,
                         const data::Dex& dex, const RootContext& ctx = kNoRoot);
 

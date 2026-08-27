@@ -125,6 +125,48 @@ inline double actionPriority(const SimSide& side, const Action& a, const data::D
     return movePriorityOf(side.mons[side.active], *m, a.moveId, terrain);
 }
 
+// A contact / on-hit status ability can fire on this click: a CHANCE source
+// the sim rolls in sampled mode and the chance-free gate must refuse to
+// call exact. Target-side (contact): Flame Body / Static / Poison Point
+// 30%, Effect Spore 30% (Grass / Overcoat / Safety Goggles immune).
+// User-side: Poison Touch 30% on contact, Toxic Chain 30% on ANY damaging
+// hit (Shield Dust / Covert Cloak block both).
+inline bool hitReactionChance(const SimMon& user, const SimMon& target,
+                              const data::MoveData& move) {
+    if (move.category == data::MoveCategory::Status) return false;
+    const std::string& ta = target.c.ability;
+    const std::string& ua = user.c.ability;
+    if (move.makesContact) {
+        if (ta == "flamebody" || ta == "static" || ta == "poisonpoint") return true;
+        if (ta == "effectspore" && !hasType(effectiveTypes(user.c), "Grass") && ua != "overcoat" &&
+            user.c.item != "safetygoggles") {
+            return true;
+        }
+    }
+    const bool dustProof = ta == "shielddust" || target.c.item == "covertcloak";
+    if (!dustProof && ((ua == "poisontouch" && move.makesContact) || ua == "toxicchain")) {
+        return true;
+    }
+    return false;
+}
+
+// Trapping abilities: `active` cannot switch while `trapper` (the other
+// side's active) holds Shadow Tag (not against another Shadow Tag), Arena
+// Trap (grounded targets) or Magnet Pull (Steel types). Ghost-types and a
+// held Shed Shell are always free. The root already reads the request's
+// `trapped` flag; this is the in-tree rule for every simulated turn.
+inline bool isTrappedBy(const SimMon& active, const SimMon* trapper) {
+    if (!trapper || trapper->fainted() || active.fainted()) return false;
+    const std::vector<std::string> types = effectiveTypes(active.c);
+    if (hasType(types, "Ghost")) return false;
+    if (active.c.item == "shedshell" && !active.c.itemGone) return false;
+    const std::string& ab = trapper->c.ability;
+    if (ab == "shadowtag") return active.c.ability != "shadowtag";
+    if (ab == "arenatrap") return isGrounded(active);
+    if (ab == "magnetpull") return hasType(types, "Steel");
+    return false;
+}
+
 inline bool sideAlive(const SimSide& side) {
     for (const auto& m : side.mons) {
         if (!m.fainted()) return true;

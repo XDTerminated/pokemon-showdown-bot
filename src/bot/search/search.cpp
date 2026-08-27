@@ -126,7 +126,7 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
 // that would leave NO move falls back to the full list (the sim's contract
 // is "never an empty side", and Struggle is not modeled).
 std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const data::Dex& dex,
-                                 const std::vector<bool>* switchVeto) {
+                                 const std::vector<bool>* switchVeto, const SimMon* trapper) {
     std::vector<Action> actions;
     const SimMon& active = side.mons[side.active];
     if (!active.fainted()) {
@@ -188,7 +188,8 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
         !active.fainted() &&
         (active.lockedMoveTurns > 0 || !active.chargingMove.empty() ||
          (active.partialTrapTurns > 0 && !hasType(effectiveTypes(active.c), "Ghost") &&
-          active.c.item != "shedshell"));
+          active.c.item != "shedshell") ||
+         isTrappedBy(active, trapper));
     if (allowSwitch && !cannotSwitch) {
         for (size_t i = 0; i < side.mons.size(); ++i) {
             const bool vetoed = switchVeto && i < switchVeto->size() && (*switchVeto)[i];
@@ -536,8 +537,9 @@ double sweepCensusOf(const SimState& s, const SimMon& threat, const ThreatFlags&
 // policy can't be read and exploited by repeat opponents.
 SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool root,
                      std::mt19937* bandRng, const RootContext& ctx) {
-    std::vector<Action> ours = legalActions(s.us, true, dex, &ctx.usSwitchVeto);
-    std::vector<Action> theirs = legalActions(s.them, true, dex, nullptr);
+    std::vector<Action> ours =
+        legalActions(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+    std::vector<Action> theirs = legalActions(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
     SearchResult result;
     if (ours.empty()) return result;
     dropUselessMoves(ours, s, true, dex, ctx);
@@ -919,8 +921,8 @@ SearchResult bestAction(const SimState& s, const data::Dex& dex, int depth, std:
 }
 
 std::vector<Action> legalActionsFor(const SimSide& side, bool allowSwitch, const data::Dex& dex,
-                                    const std::vector<bool>* switchVeto) {
-    return legalActions(side, allowSwitch, dex, switchVeto);
+                                    const std::vector<bool>* switchVeto, const SimMon* trapper) {
+    return legalActions(side, allowSwitch, dex, switchVeto, trapper);
 }
 
 void filterUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours,

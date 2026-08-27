@@ -81,7 +81,7 @@ struct MoveData {
     bool isWind = false;         // flags.wind: Wind Rider immunity
     // Aimed at a whole side / the field ("foeSide" hazards, "allySide"
     // screens, "all" weather/terrain): resolves even when the foe's active
-    // has fainted (audit S22 — a free hazard turn after their self-KO).
+    // has fainted (audit S22 â€” a free hazard turn after their self-KO).
     bool targetsSide = false;
     // flags.protect: Protect-class moves intercept it. Roar / Whirlwind /
     // hazards / weather lack it and go through a Protect.
@@ -136,7 +136,7 @@ struct AbilityData {
 // Per-stat EV / IV spread of a role. The generator hands every set 85 EVs and
 // 31 IVs in every stat EXCEPT: 0 Atk EV+IV on sets without a physical attack
 // (Foul Play / confusion self-hit damage), 0 Spe EV+IV on Trick Room sets,
-// and the HP step-down (a few sets, +/-1-2 HP) — the data carries each role's
+// and the HP step-down (a few sets, +/-1-2 HP) â€” the data carries each role's
 // deviations under "evs" / "ivs" and the defaults fill the rest.
 struct StatSpread {
     int hp = 85, atk = 85, def = 85, spa = 85, spd = 85, spe = 85;
