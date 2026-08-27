@@ -610,9 +610,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // |[silent]|[from] move: Trick (they tricked it away and got nothing).
         if (ObservedPokemon* mon = findOpponent(args[0]); mon && args.size() > 1) {
             const std::string id = util::toId(args[1]);
-            mon->lastItem = id;
-            if (!mon->itemSwapped && mon->originalItem.empty()) mon->originalItem = id;
-            mon->item.clear();
+            mon->noteItemConsumed(id);
             if (id == "boosterenergy") mon->boosterPoppedThisStay = true;
             const std::string* from = protocol::fromTag(args, 2);
             if (from && (from->find("Trick") != std::string::npos ||
@@ -712,11 +710,7 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
     if (outgoing && (fromItem || fromAbility)) {
         const std::string named = util::toId(from->substr(from->find(':') + 1));
         if (fromItem) {
-            outgoing->lastItem = named;  // Eject Button/Pack are consumed
-            if (!outgoing->itemSwapped && outgoing->originalItem.empty()) {
-                outgoing->originalItem = named;
-            }
-            outgoing->item.clear();
+            outgoing->noteItemConsumed(named);  // Eject Button/Pack are consumed
         } else {
             outgoing->ability = named;
         }
@@ -921,11 +915,7 @@ void BattleState::harvestSourceTags(const protocol::Message& msg) {
                     bool consumed = false;
                     for (const auto& a : args) consumed = consumed || a == "[consumed]";
                     if (consumed) {
-                        mon->lastItem = id;
-                        if (!mon->itemSwapped && mon->originalItem.empty()) {
-                            mon->originalItem = id;
-                        }
-                        mon->item.clear();
+                        mon->noteItemConsumed(id);
                     } else {
                         noteItem(*mon, id);
                     }

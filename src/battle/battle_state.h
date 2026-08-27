@@ -82,6 +82,15 @@ struct ObservedPokemon {
     // about the swapped-in item and must not be read as the generated one.
     bool itemSwapped = false;
     std::string lastItem;  // item id that was consumed/knocked off
+
+    // The item `id` left this mon (eaten, knocked off, popped): the ONE
+    // mutation |-enditem|, an Eject Button/Pack switch and a "[consumed]"
+    // reveal all perform. A tricked-in item never becomes set evidence.
+    void noteItemConsumed(const std::string& id) {
+        lastItem = id;
+        if (!itemSwapped && originalItem.empty()) originalItem = id;
+        item.clear();
+    }
     std::string status;    // "par", "brn", ... "" if healthy
     std::string teraType;  // set once it terastallizes
     bool active = false;

@@ -1397,13 +1397,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // attack: every switch row is vetoed instead of feeding a bench
             // mon.
             const Combatant oppNow = opponentCombatant(*opp, state, predicted);
-            const double oppSpeed = battle::calc::effectiveSpeed(
-                oppNow, state.opponentConditions().tailwind, state.weather(), state.terrain());
             const auto outspeedsOpp = [&](const battle::TeamSlot& slot) {
                 Combatant c = ourCombatant(slot, state, slot.active);
                 if (!slot.active) applyStickyWebOnEntry(c, state.ourConditions());
-                return battle::calc::effectiveSpeed(c, state.ourConditions().tailwind,
-                                                    state.weather(), state.terrain()) > oppSpeed;
+                return outspeedsAtRoot(c, oppNow, state);
             };
             const auto fourXWeakTo = [&](const battle::TeamSlot& slot) {
                 const Combatant c = ourCombatant(slot, state, slot.active);

@@ -179,10 +179,7 @@ int SmartAgent::revengeBonus(const battle::TeamSlot& slot, const battle::Observe
     // Revenge candidates are bench mons: they arrive through our hazards.
     if (!slot.active) applyStickyWebOnEntry(cand, state.ourConditions());
     const Combatant oppC = opponentCombatant(opp, state, predicted);
-    const bool outspeeds = battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind,
-                                                        state.weather(), state.terrain()) >
-                           battle::calc::effectiveSpeed(oppC, state.opponentConditions().tailwind,
-                                                        state.weather(), state.terrain());
+    const bool outspeeds = outspeedsAtRoot(cand, oppC, state);
     const double bestAttack = bestAttackFrom(slot, opp, state);
     if (outspeeds && bestAttack >= oppHp) return 60;
     for (const auto& moveId : slot.moves) {

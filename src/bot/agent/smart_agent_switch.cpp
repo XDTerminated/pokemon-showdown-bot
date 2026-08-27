@@ -85,10 +85,7 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
             Combatant cand = ourCombatant(slot, state, false);
             applyStickyWebOnEntry(cand, state.ourConditions());  // it arrives at -1 Spe
             const Combatant oppC = opponentCombatant(*opp, state, predicted);
-            if (battle::calc::effectiveSpeed(cand, state.ourConditions().tailwind, state.weather(),
-                                             state.terrain()) >
-                battle::calc::effectiveSpeed(oppC, state.opponentConditions().tailwind,
-                                             state.weather(), state.terrain())) {
+            if (outspeedsAtRoot(cand, oppC, state)) {
                 score += 30;
                 outspeeds = true;
             }
