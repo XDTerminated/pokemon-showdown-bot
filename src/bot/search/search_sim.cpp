@@ -327,15 +327,15 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // it is recorded only once the click actually resolves into an attempt
     // (below) — a full-turn sleep or a cancelled click breaks a Protect chain.
     attacker.lastMove.clear();
-    std::mt19937* rng = o.rng;
-    const auto chance = [&](double p) {
-        return std::uniform_real_distribution<double>(0.0, 1.0)(*rng) < p;
-    };
+    const Dice dice{
+        o.rng,
+        o.forcedDamagePercent >= 0 ? std::optional<int>(o.forcedDamagePercent) : std::nullopt,
+        o.forceAct, o.forcedBlocked};
     // Protect intercepts only moves carrying the protect flag: Roar /
     // Whirlwind / hazards / weather / Perish Song go straight through one
     // (the sim used to gate phazing on it).
     const double protectChance = move->protectable ? o.defenderProtectChance : 0.0;
-    const bool forcedBlocked = o.forcedBlocked && move->protectable;
+    const bool forcedBlocked = dice.forcedBlocked && move->protectable;
 
     // Delayed-move locks: a Future Sight / Doom Desire / Wish click while one
     // is already pending FAILS outright (audit: Future Sight clicked twice in
@@ -361,10 +361,10 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         const std::string callee = sleepTalkPick(attacker, defender, st, dex);
         if (callee.empty()) return false;
         MoveOpts o2 = o;
-        if (!o.forceAct) {
+        if (!dice.forceAct) {
             const double stillAsleep = attacker.c.ability == "earlybird" ? 0.35 : 0.55;
-            if (rng) {
-                if (!chance(stillAsleep)) {
+            if (dice.sampled()) {
+                if (!dice.chance(stillAsleep)) {
                     attacker.c.status.clear();  // woke up: Sleep Talk fails
                     return false;
                 }
@@ -393,13 +393,13 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         actChance = actChanceOf(attacker);
         wakesOnAct = attacker.c.status == "slp" || attacker.c.status == "frz";
     }
-    if (o.forceAct) {
+    if (dice.forceAct) {
         if (wakesOnAct) attacker.c.status.clear();
         actChance = 1.0;
-    } else if (rng && actChance < 1.0) {
+    } else if (dice.sampled() && actChance < 1.0) {
         // Sampled mode: the status either eats the whole turn or it doesn't —
         // no phantom fractional turns.
-        if (!chance(actChance)) return false;
+        if (!dice.chance(actChance)) return false;
         if (wakesOnAct) attacker.c.status.clear();
         actChance = 1.0;
     }
@@ -422,10 +422,10 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
                 50.0) +
             2.0;
         const double selfHitPct = selfHit * 100.0 / std::max(1, attacker.c.stats.hp);
-        if (rng) {
+        if (dice.sampled()) {
             // Sampled: 33% the mon whacks itself for the FULL self-hit and the
             // move is cancelled; otherwise it acts cleanly.
-            if (chance(0.33)) {
+            if (dice.chance(0.33)) {
                 attacker.c.hpPercent =
                     std::max(0, attacker.c.hpPercent - static_cast<int>(selfHitPct));
                 return false;
@@ -472,13 +472,12 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
                 if (attacker.c.status != "slp" && attacker.c.ability != "owntempo" &&
                     !attacker.confused) {
                     attacker.confused = true;
-                    attacker.confusedTurns =
-                        rng ? 2 + std::uniform_int_distribution<int>(0, 3)(*rng) : 3;
+                    attacker.confusedTurns = dice.range(2, 5, 3);
                 }
             }
         } else {
             attacker.lockedMove = moveId;
-            attacker.lockedMoveTurns = rng ? 1 + std::uniform_int_distribution<int>(0, 1)(*rng) : 1;
+            attacker.lockedMoveTurns = dice.range(1, 2, 1);
         }
     }
 
@@ -640,11 +639,12 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             *move, battle::calc::weatherNegated(attacker.c, defender.c) ? "" : st.weather,
             attacker.c);
         const bool inflictionLands =
-            o.forceAct ? protectChance < 0.5
-            : rng      ? chance(acc) && !(protectChance > 0 && chance(protectChance))
-                       : acc >= 0.7 && protectChance < 0.5;
+            dice.forceAct ? protectChance < 0.5
+            : dice.sampled()
+                ? dice.chance(acc) && !(protectChance > 0 && dice.chance(protectChance))
+                : acc >= 0.7 && protectChance < 0.5;
         if (!move->inflictsStatus.empty() && inflictionLands) {
-            inflictStatus(defender, move->inflictsStatus, *move, attacker, st, rng, dex);
+            inflictStatus(defender, move->inflictsStatus, *move, attacker, st, dice.rng, dex);
         }
         // Guaranteed target stage changes (Charm, Parting Shot, Strength Sap).
         if (move->targetsFoe && inflictionLands &&
@@ -803,7 +803,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // target side's screens BEFORE the damage is dealt (server onTryHit),
     // whenever the move can hit at all (a Ghost blanks Brick Break).
     if ((moveId == "brickbreak" || moveId == "psychicfangs" || moveId == "ragingbull") &&
-        (rng ? true : actChance >= 0.5) && !o.forcedBlocked &&
+        (dice.sampled() ? true : actChance >= 0.5) && !dice.forcedBlocked &&
         battle::calc::estimateDamage(attacker.c, defender.c, *move, dex, ctx).maxDamage > 0) {
         defSide.cond.reflect = defSide.cond.lightScreen = defSide.cond.auroraVeil = false;
         defSide.reflectTurns = defSide.lightScreenTurns = defSide.auroraVeilTurns = 0;
@@ -833,9 +833,9 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     if (est.maxDamage <= 0 && !defender.fainted()) {
         const std::string& da = defender.c.ability;
         const std::string& mt = move->type;
-        const bool executes =
-            rng ? !(protectChance > 0 && chance(protectChance))
-                : (o.forceAct || actChance >= 0.5) && protectChance < 0.5 && !o.forcedBlocked;
+        const bool executes = dice.sampled() ? !(protectChance > 0 && dice.chance(protectChance))
+                                             : (dice.forceAct || actChance >= 0.5) &&
+                                                   protectChance < 0.5 && !dice.forcedBlocked;
         if (executes) {
             if ((da == "waterabsorb" || da == "dryskin") && mt == "Water") {
                 healPercent(defender, 25);
@@ -897,15 +897,14 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // EV mode keeps it true and smears the probabilities into `dealt` instead.
     bool hit = true;
     double dealt;
-    if (o.forcedDamagePercent >= 0) {
+    if (dice.forced()) {
         // The 1v1 solver decided this branch's dice: exact damage, no
         // accuracy/act/confusion/Protect scaling (those are its branches).
-        dealt = o.forcedDamagePercent;
-    } else if (rng) {
-        hit = chance(acc);
-        if (hit && protectChance > 0 && chance(protectChance)) hit = false;
-        dealt = hit ? std::uniform_real_distribution<double>(est.minPercent, est.maxPercent)(*rng)
-                    : 0.0;
+        dealt = *dice.forcedDamage;
+    } else if (dice.sampled()) {
+        hit = dice.chance(acc);
+        if (hit && protectChance > 0 && dice.chance(protectChance)) hit = false;
+        dealt = hit ? dice.uniform(est.minPercent, est.maxPercent) : 0.0;
     } else {
         dealt = est.expected() * acc;
         dealt *= actChance;                    // slp/frz/par: the move may not happen
@@ -919,17 +918,17 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             defender.hpUncertainty += (est.maxPercent - est.minPercent) / 2.0;
         }
     }
-    if (callbackPercent >= 0 && o.forcedDamagePercent < 0) {
+    if (callbackPercent >= 0 && !dice.forced()) {
         // Exact by construction: the roll span is 0 (no hpUncertainty).
         dealt = hit ? callbackPercent : 0.0;
-        if (!rng) dealt *= acc * actChance * (1.0 - protectChance);
+        if (!dice.sampled()) dealt *= acc * actChance * (1.0 - protectChance);
     }
     // Fickle Beam: 30% of clicks fire at double power. Sampled: rolled; EV:
     // 1.3x with the widened roll band feeding hpUncertainty; forced: the
     // solver never calls it exact (checkClick).
-    if (moveId == "ficklebeam" && dealt > 0 && o.forcedDamagePercent < 0) {
-        if (rng) {
-            if (chance(0.3)) dealt *= 2.0;
+    if (moveId == "ficklebeam" && dealt > 0 && !dice.forced()) {
+        if (dice.sampled()) {
+            if (dice.chance(0.3)) dealt *= 2.0;
         } else {
             dealt *= 1.3;
             defender.hpUncertainty += 0.35 * est.expected();
@@ -944,10 +943,10 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // its max HP — sampled when the dice are, smeared otherwise.
     // Into an immune target (a Ghost) the move FAILS, so the crash is certain.
     if (move->hasCrashDamage) {
-        const double crashP = est.maxDamage <= 0           ? 1.0
-                              : rng                        ? (hit ? 0.0 : 1.0)
-                              : o.forcedDamagePercent >= 0 ? (dealt > 0 ? 0.0 : 1.0)
-                                                           : (1.0 - acc * (1.0 - protectChance));
+        const double crashP = est.maxDamage <= 0 ? 1.0
+                              : dice.sampled()   ? (hit ? 0.0 : 1.0)
+                              : dice.forced()    ? (dealt > 0 ? 0.0 : 1.0)
+                                                 : (1.0 - acc * (1.0 - protectChance));
         if (crashP > 0 && attacker.c.ability != "magicguard") {
             attacker.c.hpPercent = std::max(
                 0, attacker.c.hpPercent - static_cast<int>(std::lround(50 * crashP * actChance)));
@@ -989,7 +988,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // what recoil, drain and Knock Off's removal read. A 90% Brave Bird into
     // a 10% target costs 10% x 1/3, not 30%.
     const int dealtHp = std::min(dmg, preHp);
-    const bool connected = rng ? hit : (o.forcedDamagePercent >= 0 ? dealt > 0 : acc > 0);
+    const bool connected = dice.sampled() ? hit : (dice.forced() ? dealt > 0 : acc > 0);
     if (dmg > 0) {
         ++defender.c.timesAttacked;     // Rage Fist (a Substitute taking it: dmg 0)
         defender.lastHitPercent = dmg;  // Counter / Mirror Coat this turn
@@ -1015,7 +1014,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         // consumes the sash. The calc already caps the roll; here the EV
         // smear reads "the max roll KOs" as the sash having been needed.
         if (defender.c.heldItem() == "focussash" && preHp >= 100 &&
-            (rng || o.forcedDamagePercent >= 0 ? dmg >= 99 : est.maxPercent >= 99.0)) {
+            (dice.sampled() || dice.forced() ? dmg >= 99 : est.maxPercent >= 99.0)) {
             defender.c.hpPercent = std::max(1, defender.c.hpPercent);
             consumeItem(defender);
         }
@@ -1041,8 +1040,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         // Partial trapping (Fire Spin class): 5-6 turns of 1/8 chip (Binding
         // Band 1/6) and no switching while the trapper stays in.
         if (move->partialTrap && !defender.fainted() && defender.partialTrapTurns == 0) {
-            defender.partialTrapTurns =
-                rng ? 5 + std::uniform_int_distribution<int>(0, 1)(*rng) : 5;
+            defender.partialTrapTurns = dice.range(5, 6, 5);
             defender.partialTrapDivisor = attacker.c.heldItem() == "bindingband" ? 6 : 8;
             defender.partialTrapBy = static_cast<int>(atkSide.active);
         }
@@ -1082,31 +1080,31 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         // chance-free gate refuses these clicks, search_internal.h
         // hitReactionChance). The status carries no move: statusImmune's
         // type-immunity read uses a blank MoveData.
-        if (hitReactionChance(attacker, defender, *move) && rng) {
+        if (hitReactionChance(attacker, defender, *move) && dice.sampled()) {
             static const data::MoveData kNoMove;
             const std::string& ua = attacker.c.ability;
             if (move->makesContact && !attacker.fainted()) {
-                if (da == "flamebody" && chance(0.3)) {
-                    inflictStatus(attacker, "brn", kNoMove, defender, st, rng, dex);
-                } else if (da == "static" && chance(0.3)) {
-                    inflictStatus(attacker, "par", kNoMove, defender, st, rng, dex);
-                } else if (da == "poisonpoint" && chance(0.3)) {
-                    inflictStatus(attacker, "psn", kNoMove, defender, st, rng, dex);
-                } else if (da == "effectspore" && chance(0.3)) {
+                if (da == "flamebody" && dice.chance(0.3)) {
+                    inflictStatus(attacker, "brn", kNoMove, defender, st, dice.rng, dex);
+                } else if (da == "static" && dice.chance(0.3)) {
+                    inflictStatus(attacker, "par", kNoMove, defender, st, dice.rng, dex);
+                } else if (da == "poisonpoint" && dice.chance(0.3)) {
+                    inflictStatus(attacker, "psn", kNoMove, defender, st, dice.rng, dex);
+                } else if (da == "effectspore" && dice.chance(0.3)) {
                     // 9% slp / 10% par / 11% psn of every contact.
-                    const double r = std::uniform_real_distribution<double>(0.0, 0.3)(*rng);
+                    const double r = dice.uniform(0.0, 0.3);
                     inflictStatus(attacker,
                                   r < 0.09   ? "slp"
                                   : r < 0.19 ? "par"
                                              : "psn",
-                                  kNoMove, defender, st, rng, dex);
+                                  kNoMove, defender, st, dice.rng, dex);
                 }
             }
             const bool dustProof = da == "shielddust" || defender.c.heldItem() == "covertcloak";
-            if (!dustProof && ua == "poisontouch" && move->makesContact && chance(0.3)) {
-                inflictStatus(defender, "psn", kNoMove, attacker, st, rng, dex);
-            } else if (!dustProof && ua == "toxicchain" && chance(0.3)) {
-                inflictStatus(defender, "tox", kNoMove, attacker, st, rng, dex);
+            if (!dustProof && ua == "poisontouch" && move->makesContact && dice.chance(0.3)) {
+                inflictStatus(defender, "psn", kNoMove, attacker, st, dice.rng, dex);
+            } else if (!dustProof && ua == "toxicchain" && dice.chance(0.3)) {
+                inflictStatus(defender, "tox", kNoMove, attacker, st, dice.rng, dex);
             }
         }
     }
@@ -1140,14 +1138,14 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // same accuracy/Protect fraction as the damage it accompanies — a 70%
     // move pays 70% of the expected helmet chip, matching sampled mode. In
     // forced mode the branch's dice already decided connect.
-    const double evConnect = o.forcedDamagePercent >= 0 ? (o.forcedDamagePercent > 0 ? 1.0 : 0.0)
-                             : rng                      ? 1.0
-                                                        : acc * (1.0 - protectChance);
+    const double evConnect = dice.forced()    ? (*dice.forcedDamage > 0 ? 1.0 : 0.0)
+                             : dice.sampled() ? 1.0
+                                              : acc * (1.0 - protectChance);
     const bool sheerForced = attacker.c.ability == "sheerforce" && move->hasSecondaries;
     // Life Orb chips the attacker 10% max HP whenever the move connects
     // (not under Magic Guard, and not on a Sheer Force-boosted move).
     if (attacker.c.heldItem() == "lifeorb" && est.expected() > 0 && !magicGuard && !sheerForced &&
-        (rng ? hit : evConnect > 0)) {
+        (dice.sampled() ? hit : evConnect > 0)) {
         attacker.c.hpPercent =
             std::max(0, attacker.c.hpPercent - static_cast<int>(10 * actChance * evConnect));
     }
@@ -1155,7 +1153,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // a sampled miss makes no contact, Magic Guard takes none, and a hit the
     // Substitute took made contact with the sub, not the holder (M8).
     if (move->makesContact && !attacker.fainted() && !magicGuard && !subHit &&
-        (rng ? hit : evConnect > 0)) {
+        (dice.sampled() ? hit : evConnect > 0)) {
         if (defender.c.heldItem() == "rockyhelmet") {
             attacker.c.hpPercent =
                 std::max(0, attacker.c.hpPercent - static_cast<int>(16 * actChance * evConnect));
@@ -1178,25 +1176,25 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             // the Protect fraction scale it too (a 100% secondary on a
             // 90%-accurate move procs at 0.9; forced mode's evConnect is
             // the solver's own hit verdict).
-            return rng ? hit && chance(std::min(1.0, p * graceMul))
-                       : std::min(1.0, p * graceMul) * actChance * evConnect >= 0.5;
+            return dice.sampled() ? hit && dice.chance(std::min(1.0, p * graceMul))
+                                  : std::min(1.0, p * graceMul) * actChance * evConnect >= 0.5;
         };
         if (!move->secondaryStatus.empty() && !hadSub && procs(move->secondaryChance)) {
-            inflictStatus(defender, move->secondaryStatus, *move, attacker, st, rng, dex);
+            inflictStatus(defender, move->secondaryStatus, *move, attacker, st, dice.rng, dex);
         }
         // Random-status pool (Dire Claw 50% psn/par/slp, Tri Attack 20%
         // brn/par/frz): sampled mode rolls the proc then draws one status;
         // EV mode gates each option at its own share (never >= 0.5).
         if (!move->secondaryStatusPool.empty() && !hadSub) {
             const size_t n = move->secondaryStatusPool.size();
-            if (rng) {
+            if (dice.sampled()) {
                 if (procs(move->secondaryChance)) {
-                    const size_t pick = std::uniform_int_distribution<size_t>(0, n - 1)(*rng);
+                    const size_t pick = dice.index(n);
                     inflictStatus(defender, move->secondaryStatusPool[pick], *move, attacker, st,
-                                  rng, dex);
+                                  dice.rng, dex);
                 }
             } else if (procs(move->secondaryChance / static_cast<double>(n))) {
-                inflictStatus(defender, move->secondaryStatusPool[0], *move, attacker, st, rng,
+                inflictStatus(defender, move->secondaryStatusPool[0], *move, attacker, st, dice.rng,
                               dex);
             }
         }
@@ -1208,7 +1206,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             procs(move->confusionChance)) {
             defender.confused = true;
             // Server: 2-5 turns; EV / solver: the 3-turn mean.
-            defender.confusedTurns = rng ? 2 + std::uniform_int_distribution<int>(0, 3)(*rng) : 3;
+            defender.confusedTurns = dice.range(2, 5, 3);
         }
         // Flinch: only a faster attacker can cancel the target's click.
         if (o.movesFirst && move->flinchChance > 0 && !defender.fainted() && !hadSub &&
@@ -1225,7 +1223,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // Phazing hits: Dragon Tail / Circle Throw drag the survivor out (blocked
     // by a Substitute, even one this hit just broke); Clear Smog resets the
     // target's boosts. Both are gated like other boolean effects.
-    if (!defender.fainted() && (rng ? hit : actChance >= 0.5 && protectChance < 0.5)) {
+    if (!defender.fainted() && (dice.sampled() ? hit : actChance >= 0.5 && protectChance < 0.5)) {
         if ((moveId == "dragontail" || moveId == "circlethrow") && !hadSub &&
             !defender.substitute && defender.c.ability != "suctioncups") {
             phazeOut(st, !ours, dex);
@@ -1254,7 +1252,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         atkSide.cond.stickyWeb = false;
         attacker.leechSeed = false;
         if (moveId == "mortalspin" && !hadSub) {
-            inflictStatus(defender, "psn", *move, attacker, st, rng, dex);
+            inflictStatus(defender, "psn", *move, attacker, st, dice.rng, dex);
         }
     }
     // Self stat changes of damaging moves (Leaf Storm -2 SpA, Superpower
@@ -1267,14 +1265,16 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // on the act chance too: a mostly-immobilized attacker mostly doesn't
     // get them.
     const bool selfEffectsLand = !attacker.fainted() && actChance >= 0.5 &&
-                                 (rng ? hit : evConnect > 0) && est.maxDamage > 0 && !sheerForced;
+                                 (dice.sampled() ? hit : evConnect > 0) && est.maxDamage > 0 &&
+                                 !sheerForced;
     // A chance-gated self boost (Fiery Dance 50%, Meteor Mash 20%, Diamond
     // Storm 50%) rolls in sampled mode and takes the >= 0.5 EV gate
     // otherwise (Serene Grace doubles it like any secondary).
     const bool selfBoostLands =
-        selfEffectsLand && (move->selfBoostChance <= 0 ||
-                            (rng ? chance(std::min(1.0, move->selfBoostChance * graceMul))
-                                 : std::min(1.0, move->selfBoostChance * graceMul) >= 0.5));
+        selfEffectsLand &&
+        (move->selfBoostChance <= 0 ||
+         (dice.sampled() ? dice.chance(std::min(1.0, move->selfBoostChance * graceMul))
+                         : std::min(1.0, move->selfBoostChance * graceMul) >= 0.5));
     if (selfBoostLands &&
         (move->selfBoostAtk != 0 || move->selfBoostSpa != 0 || move->selfBoostDef != 0 ||
          move->selfBoostSpd != 0 || move->selfBoostSpe != 0)) {

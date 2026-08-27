@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -185,6 +187,46 @@ inline std::string lockedClick(const SimMon& m) {
     }
     return std::string();
 }
+
+// The turn simulator's three chance modes, in ONE place (Q15). Every dice
+// read inside applyMove goes through this object:
+//  * EV mode (no rng, no forced dice): nothing is rolled. A MAGNITUDE
+//    (damage, a heal, Life Orb chip) is smeared by its probability; a
+//    BOOLEAN outcome (a status landing, a boost, a phaze, a screen break)
+//    is gated at >= 0.5 of its probability; a random duration takes its
+//    mean (`range(lo, hi, ev)` returns `ev`).
+//  * Sampled mode (rng set): every dimension is rolled once — chance(),
+//    uniform(), range(), index() all draw from the same rng in the same
+//    order (the golden dump and the search_test three-mode pin depend on
+//    that order).
+//  * Forced mode (the stochastic solver's ForcedClick): `forceAct` skips
+//    the act roll, `forcedBlocked` is Protect's intercept, `forcedDamage`
+//    is the enumerated branch's exact damage; every dimension the solver
+//    does not enumerate falls back to the EV rule.
+// A site that still reads `dice.sampled() ? roll : evRule` is choosing
+// between the sampled roll and its EV rule — the rule text is the
+// authority on what "EV" means there.
+struct Dice {
+    std::mt19937* rng = nullptr;
+    std::optional<int> forcedDamage;  // forced mode: exact damage %
+    bool forceAct = false;
+    bool forcedBlocked = false;
+
+    bool sampled() const { return rng != nullptr; }
+    bool forced() const { return forcedDamage.has_value(); }
+    // Sampled-mode rolls (never called in EV mode; callers gate on sampled()).
+    bool chance(double p) const {
+        return std::uniform_real_distribution<double>(0.0, 1.0)(*rng) < p;
+    }
+    double uniform(double lo, double hi) const {
+        return std::uniform_real_distribution<double>(lo, hi)(*rng);
+    }
+    size_t index(size_t n) const { return std::uniform_int_distribution<size_t>(0, n - 1)(*rng); }
+    // An integer duration in [lo, hi] when sampled, `ev` (the mean) otherwise.
+    int range(int lo, int hi, int ev) const {
+        return sampled() ? lo + std::uniform_int_distribution<int>(0, hi - lo)(*rng) : ev;
+    }
+};
 
 // The provable move-failure rules the simulator enforces, in ONE place (Q10)
 // so uselessMove (action generation) and applyMove (the turn) cannot drift.
