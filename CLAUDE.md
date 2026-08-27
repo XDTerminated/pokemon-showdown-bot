@@ -173,7 +173,7 @@ evidence + generator port + weighted worlds, simulator volatiles + loader)
 + Step 8 (measurement tools). Gauntlet leg 1 vs fix30 PASSED 2026-08-27:
 31-29 (p=0.69, run-20260827-022525; 2v1-ahead 5/5 vs 12/17, 1v1 6/9 vs
 3/8); sim-fidelity envelope 0.962 (fix31 0.947); leg 2 vs fix28 PASSED 32-28
-(run-20260827-031725) — gauntlet cleared. **Paired run #1 fix32 (A/376) vs fix30 (B/377) LAUNCHED 2026-08-27** (home C:/ProgramFolder/psb-paired/run1, out1.txt per side) via
+(run-20260827-031725) — gauntlet cleared. **Paired run #1 fix32 (A/376) vs fix30 (B/377)**: fragment 1 played 2026-08-27 (home C:/ProgramFolder/psb-paired/run1, out1.txt per side: A 88-78, B 97-84), then STOPPED by the user during an unrecovered |nametaken| retry loop; resume with `-OutName out2 -Games 230` and pool the fragments. Runs via
 `tools/ops/paired-run.ps1` with the endgame + lead conditionals — the first
 ladder measurement since fix28, covering fix30's audit as well. Decision
 rule (pre-registered, master plan Step 3): promote on a positive paired
