@@ -563,91 +563,16 @@ bool itemUnremovableImpl(const Combatant& d) {
     return false;
 }
 
-// The full damage pipeline (uncached). Public estimateDamage wraps it with
-// the thread-local memo above.
-//
-// Modifier placement mirrors the sim's three chains, each accumulated in
-// 4096-fixed-point (chainMod) and applied once (modify4096):
-//   - BasePower chain (Technician, type items, terrain, Sheer Force, ...)
-//   - stat chains: boosts first (floor table), then Choice Band / Guts /
-//     Assault Vest / Ruin auras / Thick Fat class as ModifyAtk/Def modifiers
-//   - ModifyDamage chain (screens, Life Orb, Expert Belt, Multiscale, ...)
-// Within a chain the sim orders handlers by effect priority and speed; we use
-// a fixed order, which can differ from the sim by one HP on exact ties.
-DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defenderIn,
-                             const data::MoveData& move, const data::Dex& dex,
-                             const DamageContext& ctx) {
-    DamageEstimate out;
-    if (move.category == data::MoveCategory::Status) return out;
+// ---- computeDamage's chains, one named function each (Q14) ---------------
+// Every helper is pure; computeDamage below strings them together in the
+// sim's order: immunities, fixed damage, callbacks (variable base power),
+// the Atk and Def stat chains, the BasePower chain, the base formula,
+// weather / crit / STAB / type / burn, the ModifyDamage chain, hit count.
 
-    // Terapagos: the predicted / announced ability is Tera Shift, the ability
-    // that actually shields the Terastal forme is Tera Shell. One spelling
-    // from here on.
-    Combatant adjusted;
-    const Combatant* defPtr = &defenderIn;
-    if (defenderIn.ability == "terashift") {
-        adjusted = defenderIn;
-        adjusted.ability = "terashell";
-        defPtr = &adjusted;
-    }
-    // Mold Breaker class / ignoreAbility moves: a BREAKABLE defender ability
-    // is blanked for this move (the Ruin auras, Shadow Shield, Prism Armor
-    // and Full Metal Body survive).
-    if (abilityBroken(attacker, move, defPtr->ability, dex)) {
-        if (defPtr != &adjusted) adjusted = defenderIn;
-        adjusted.ability.clear();
-        defPtr = &adjusted;
-    }
-    const Combatant& defender = *defPtr;
-
-    // Air Lock / Cloud Nine on either active nullifies every weather effect
-    // (a Rain-boosted Water gKO into a Golduck's Cloud Nine was 33% short).
-    const std::string weather = weatherNegated(attacker, defender) ? "" : ctx.weather;
-
-    const std::string moveType = resolveMoveType(move, attacker, weather);
-    int steps = typeModSteps(moveType, move, attacker, defender, dex);
-    if (steps == kImmune) return out;
-    if (defenderImmuneToMove(defender, move, moveType)) return out;
-    if (defender.ability == "wonderguard" && steps <= 0) return out;
-    // Psychic Terrain blocks priority moves against grounded targets.
-    if (move.priority > 0 && ctx.terrain == "psychicterrain" && isGroundedMon(defender)) {
-        return out;
-    }
-    // Poltergeist fails against a target that holds nothing.
-    if (move.name == "Poltergeist" && defender.itemGone) return out;
-    // Tera Shell (Terapagos-Terastal at full HP): nothing is better than
-    // not-very-effective.
-    if (defender.ability == "terashell" && defender.hpPercent >= 100 && steps >= 0) steps = -1;
-
-    // Fixed-damage moves (Seismic Toss / Night Shade: the user's level; Dragon
-    // Rage / Sonic Boom: a flat number) bypass every modifier — boosts, STAB,
-    // effectiveness — but NOT the immunity checks above (Seismic Toss still
-    // does 0 into Ghost). Regression: these were modeled as zero damage.
-    if (move.damageIsLevel || move.fixedDamage > 0) {
-        int dmg = move.damageIsLevel ? attacker.level : move.fixedDamage;
-        if (defender.hpPercent >= 100 &&
-            (defender.ability == "sturdy" || heldItem(defender) == "focussash")) {
-            dmg = std::min(dmg, std::max(1, defender.stats.hp - 1));
-        }
-        out.minDamage = out.maxDamage = dmg;
-        const double fixedMaxHp = std::max(1, defender.stats.hp);
-        out.minPercent = out.maxPercent = dmg * 100.0 / fixedMaxHp;
-        return out;
-    }
-
-    // Half-current-HP moves (Super Fang, Ruination): fixed-fraction, so they
-    // bypass the modifier chain like the fixed-damage moves above — but the
-    // type-immunity checks already ran (Super Fang is Normal: 0 into Ghost).
-    if (move.name == "Super Fang" || move.name == "Ruination") {
-        out.minPercent = out.maxPercent = defender.hpPercent / 2.0;
-        const int halfHp = std::max(1, defender.stats.hp) * defender.hpPercent / 200;
-        out.minDamage = out.maxDamage = halfHp;
-        return out;
-    }
-
-    // Variable-power moves ship basePower 0 (or a placeholder) in the data;
-    // resolve the real power here so they price like the moves they are
-    // (regression: a Grass Knot Minun read as harmless and killed two mons).
+// Variable-power callbacks (basePowerCallback): 0 when the move has none.
+int variableBasePower(const data::MoveData& move, const Combatant& attacker,
+                      const Combatant& defender, const std::string& weather,
+                      const DamageContext& ctx) {
     int variablePower = 0;
     if (move.name == "Grass Knot" || move.name == "Low Kick") {
         // Defender WEIGHT based.
@@ -717,36 +642,13 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
         variablePower =
             ctx.movesLast && !ctx.defenderSwitchedIn ? move.basePower * 2 : move.basePower;
     }
-    if (move.basePower <= 0 && variablePower <= 0) return out;
+    return variablePower;
+}
 
-    bool physical = move.category == data::MoveCategory::Physical;
-    // Tera Blast turns physical when the terastallized user's Attack beats
-    // its Special Attack (boosts included, modifiers excluded — the sim's
-    // getStat(stat, false, true)).
-    if (move.name == "Tera Blast" && !attacker.teraType.empty() &&
-        boostedStat(attacker.stats.atk, attacker.boosts.atk) >
-            boostedStat(attacker.stats.spa, attacker.boosts.spa)) {
-        physical = true;
-    }
-    // Always-crit moves: 1.5x, the attacker's negative offensive stages and
-    // the defender's positive defensive stages are ignored, screens are
-    // bypassed. (Random crits — 1/24 — are not modeled.)
-    const bool crit = move.willCrit;
-
-    // Stat-override moves (battle-actions.ts getDamage): the STAT and its
-    // STAGES come from the override — Body Press: the user's Def + Def
-    // stages; Foul Play: the target's Atk + the target's Atk stages — but the
-    // modifier chain that follows is always the USER's ModifyAtk chain
-    // (`runEvent('ModifyAtk', source, target, move, attack)`): the user's
-    // Choice Band / Guts / Huge Power, the opposing Tablets of Ruin. No
-    // Def-side modifier (Fur Coat, Eviolite, snow, Sword of Ruin) touches
-    // Body Press, and none of the TARGET's items / abilities touch Foul Play.
-    // Server vectors: Corviknight@Band Body Press 76-90 (plain 51-60), Fur
-    // Coat / Eviolite / Sword-of-Ruin cases unchanged from plain; Foul Play
-    // user@Band 160-189, target@Band 106-126 (plain), vs Huge Power 30-36.
-    const bool bodyPress = move.name == "Body Press";
-    const bool foulPlay = move.name == "Foul Play";
-
+// The attacking stat after stages and the ModifyAtk / ModifySpA chain.
+int attackStat(const Combatant& attacker, const Combatant& defender, const std::string& moveType,
+               bool physical, bool crit, bool bodyPress, bool foulPlay, const std::string& weather,
+               const DamageContext& ctx) {
     int rawAtk = bodyPress  ? attacker.stats.def
                  : foulPlay ? defender.stats.atk
                  : physical ? attacker.stats.atk
@@ -824,16 +726,13 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
             atkMod = chainMod(atkMod, kMod0p5);
         }
     }
-    const int atkStat = std::max(1, modify4096(boostedStat(rawAtk, atkStages), atkMod));
+    return std::max(1, modify4096(boostedStat(rawAtk, atkStages), atkMod));
+}
 
-    // Psyshock / Psystrike / Secret Sword are special attacks that hit the
-    // target's DEFENSE: everything Def-sided (stat, stages, Fur Coat, snow)
-    // applies, everything SpD-sided (Assault Vest, Calm Mind stacks, sand)
-    // does not. (Regression: a +6 SpD target shrugged off a priced Psyshock.)
-    const bool targetsDef =
-        move.name == "Psyshock" || move.name == "Psystrike" || move.name == "Secret Sword";
-    const bool defendsWithDef = physical || targetsDef;
-
+// The defending stat after stages and the ModifyDef / ModifySpD chain.
+int defenseStat(const Combatant& attacker, const Combatant& defender, const data::MoveData& move,
+                bool defendsWithDef, bool crit, const std::string& weather,
+                const DamageContext& ctx) {
     const int rawDef = defendsWithDef ? defender.stats.def : defender.stats.spd;
     int defStages = defendsWithDef ? defender.boosts.def : defender.boosts.spd;
     // Unaware attackers ignore the defender's defensive stages; a crit ignores
@@ -868,14 +767,19 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     if ((defendsWithDef && defParadox == "def") || (!defendsWithDef && defParadox == "spd")) {
         defMod = chainMod(defMod, kMod1p3);
     }
-    const int defStat = std::max(1, modify4096(boostedStat(rawDef, defStages), defMod));
+    return std::max(1, modify4096(boostedStat(rawDef, defStages), defMod));
+}
 
+// Base power after the callbacks, the BasePower modifier chain and the tera
+// 60-BP floor.
+int finalBasePower(const data::MoveData& move, const Combatant& attacker, const Combatant& defender,
+                   const std::string& moveType, int variablePower, int steps, bool facade,
+                   const std::string& weather, const DamageContext& ctx) {
     // --- Base power: callbacks first, then the BasePower modifier chain. ---
     int basePower = variablePower > 0 ? variablePower : move.basePower;
     // Facade doubles against burn/poison/paralysis (and, below, is exempt from
     // burn's physical halving — otherwise the two cancel). Unmodelled before:
     // 240 real uses, 92.1% outside the predicted range, under-priced 35.6pp.
-    const bool facade = move.name == "Facade";
     if (facade && (attacker.status == "brn" || attacker.status == "psn" ||
                    attacker.status == "tox" || attacker.status == "par")) {
         basePower *= 2;
@@ -996,6 +900,204 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
         move.priority <= 0 && move.expectedHits <= 1 && !move.variableMultihit && !exemptCallback) {
         basePower = 60;
     }
+    return basePower;
+}
+
+// The ModifyDamage chain: screens, then the attacker's, then the defender's
+// damage modifiers (Multiscale is per-hit and stays in computeDamage).
+int damageModifier(const Combatant& attacker, const Combatant& defender, const data::MoveData& move,
+                   const std::string& moveType, bool physical, bool crit, int steps,
+                   const DamageContext& ctx) {
+    int dmgMod = kUnit;
+    if (ctx.defenderSide && !crit && attacker.ability != "infiltrator") {
+        const auto& sc = *ctx.defenderSide;
+        if (sc.auroraVeil || (physical && sc.reflect) || (!physical && sc.lightScreen)) {
+            dmgMod = chainMod(dmgMod, kMod0p5);
+        }
+    }
+    if (heldItem(attacker) == "lifeorb") dmgMod = chainMod(dmgMod, kModLifeOrb);
+    if (heldItem(attacker) == "expertbelt" && steps > 0) dmgMod = chainMod(dmgMod, kMod1p2);
+    if (attacker.ability == "tintedlens" && steps < 0) dmgMod = chainMod(dmgMod, kMod2);
+    if (attacker.ability == "sniper" && crit) dmgMod = chainMod(dmgMod, kMod1p5);
+    if (defender.ability == "icescales" && !physical) dmgMod = chainMod(dmgMod, kMod0p5);
+    if (defender.ability == "fluffy") {
+        if (move.makesContact) dmgMod = chainMod(dmgMod, kMod0p5);
+        if (moveType == "Fire") dmgMod = chainMod(dmgMod, kMod2);
+    }
+    if (defender.ability == "punkrock" && move.isSound) dmgMod = chainMod(dmgMod, kMod0p5);
+    if ((defender.ability == "filter" || defender.ability == "solidrock" ||
+         defender.ability == "prismarmor") &&
+        steps > 0) {
+        dmgMod = chainMod(dmgMod, kMod0p75);
+    }
+    return dmgMod;
+}
+
+// Expected number of hits of a multi-hit move.
+double expectedHitCount(const data::MoveData& move, const Combatant& attacker,
+                        const std::string& weather) {
+    double expectedHits = move.expectedHits;
+    if (move.variableMultihit) {
+        if (attacker.ability == "skilllink")
+            expectedHits = 5.0;
+        else if (heldItem(attacker) == "loadeddice")
+            expectedHits = 4.5;
+    } else if (move.multiaccuracy) {
+        if (heldItem(attacker) == "loadeddice") {
+            if (move.name == "Population Bomb") expectedHits = 7.0;
+        } else if (attacker.ability != "skilllink") {
+            const double p = std::min(1.0, moveAccuracy(move, weather, attacker));
+            if (move.name == "Triple Axel" || move.name == "Triple Kick") {
+                // Hits are 1x/2x/3x the base: total = bp * (1 + 2p + 3p^2),
+                // expressed in units of the 2x per-hit average fed above.
+                expectedHits = (1.0 + 2.0 * p + 3.0 * p * p) / 2.0;
+            } else {
+                double sum = 0, pk = 1;
+                for (int i = 0; i < static_cast<int>(move.expectedHits); ++i) {
+                    sum += pk;
+                    pk *= p;
+                }
+                expectedHits = sum;
+            }
+        }
+    }
+    return expectedHits;
+}
+
+// The full damage pipeline (uncached). Public estimateDamage wraps it with
+// the thread-local memo above.
+//
+// Modifier placement mirrors the sim's three chains, each accumulated in
+// 4096-fixed-point (chainMod) and applied once (modify4096):
+//   - BasePower chain (Technician, type items, terrain, Sheer Force, ...)
+//   - stat chains: boosts first (floor table), then Choice Band / Guts /
+//     Assault Vest / Ruin auras / Thick Fat class as ModifyAtk/Def modifiers
+//   - ModifyDamage chain (screens, Life Orb, Expert Belt, Multiscale, ...)
+// Within a chain the sim orders handlers by effect priority and speed; we use
+// a fixed order, which can differ from the sim by one HP on exact ties.
+DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defenderIn,
+                             const data::MoveData& move, const data::Dex& dex,
+                             const DamageContext& ctx) {
+    DamageEstimate out;
+    if (move.category == data::MoveCategory::Status) return out;
+
+    // Terapagos: the predicted / announced ability is Tera Shift, the ability
+    // that actually shields the Terastal forme is Tera Shell. One spelling
+    // from here on.
+    Combatant adjusted;
+    const Combatant* defPtr = &defenderIn;
+    if (defenderIn.ability == "terashift") {
+        adjusted = defenderIn;
+        adjusted.ability = "terashell";
+        defPtr = &adjusted;
+    }
+    // Mold Breaker class / ignoreAbility moves: a BREAKABLE defender ability
+    // is blanked for this move (the Ruin auras, Shadow Shield, Prism Armor
+    // and Full Metal Body survive).
+    if (abilityBroken(attacker, move, defPtr->ability, dex)) {
+        if (defPtr != &adjusted) adjusted = defenderIn;
+        adjusted.ability.clear();
+        defPtr = &adjusted;
+    }
+    const Combatant& defender = *defPtr;
+
+    // Air Lock / Cloud Nine on either active nullifies every weather effect
+    // (a Rain-boosted Water gKO into a Golduck's Cloud Nine was 33% short).
+    const std::string weather = weatherNegated(attacker, defender) ? "" : ctx.weather;
+
+    const std::string moveType = resolveMoveType(move, attacker, weather);
+    int steps = typeModSteps(moveType, move, attacker, defender, dex);
+    if (steps == kImmune) return out;
+    if (defenderImmuneToMove(defender, move, moveType)) return out;
+    if (defender.ability == "wonderguard" && steps <= 0) return out;
+    // Psychic Terrain blocks priority moves against grounded targets.
+    if (move.priority > 0 && ctx.terrain == "psychicterrain" && isGroundedMon(defender)) {
+        return out;
+    }
+    // Poltergeist fails against a target that holds nothing.
+    if (move.name == "Poltergeist" && defender.itemGone) return out;
+    // Tera Shell (Terapagos-Terastal at full HP): nothing is better than
+    // not-very-effective.
+    if (defender.ability == "terashell" && defender.hpPercent >= 100 && steps >= 0) steps = -1;
+
+    // Fixed-damage moves (Seismic Toss / Night Shade: the user's level; Dragon
+    // Rage / Sonic Boom: a flat number) bypass every modifier — boosts, STAB,
+    // effectiveness — but NOT the immunity checks above (Seismic Toss still
+    // does 0 into Ghost). Regression: these were modeled as zero damage.
+    if (move.damageIsLevel || move.fixedDamage > 0) {
+        int dmg = move.damageIsLevel ? attacker.level : move.fixedDamage;
+        if (defender.hpPercent >= 100 &&
+            (defender.ability == "sturdy" || heldItem(defender) == "focussash")) {
+            dmg = std::min(dmg, std::max(1, defender.stats.hp - 1));
+        }
+        out.minDamage = out.maxDamage = dmg;
+        const double fixedMaxHp = std::max(1, defender.stats.hp);
+        out.minPercent = out.maxPercent = dmg * 100.0 / fixedMaxHp;
+        return out;
+    }
+
+    // Half-current-HP moves (Super Fang, Ruination): fixed-fraction, so they
+    // bypass the modifier chain like the fixed-damage moves above — but the
+    // type-immunity checks already ran (Super Fang is Normal: 0 into Ghost).
+    if (move.name == "Super Fang" || move.name == "Ruination") {
+        out.minPercent = out.maxPercent = defender.hpPercent / 2.0;
+        const int halfHp = std::max(1, defender.stats.hp) * defender.hpPercent / 200;
+        out.minDamage = out.maxDamage = halfHp;
+        return out;
+    }
+
+    // Variable-power moves ship basePower 0 (or a placeholder) in the data;
+    // resolve the real power here so they price like the moves they are
+    // (regression: a Grass Knot Minun read as harmless and killed two mons).
+    const int variablePower = variableBasePower(move, attacker, defender, weather, ctx);
+    if (move.basePower <= 0 && variablePower <= 0) return out;
+
+    bool physical = move.category == data::MoveCategory::Physical;
+    // Tera Blast turns physical when the terastallized user's Attack beats
+    // its Special Attack (boosts included, modifiers excluded — the sim's
+    // getStat(stat, false, true)).
+    if (move.name == "Tera Blast" && !attacker.teraType.empty() &&
+        boostedStat(attacker.stats.atk, attacker.boosts.atk) >
+            boostedStat(attacker.stats.spa, attacker.boosts.spa)) {
+        physical = true;
+    }
+    // Always-crit moves: 1.5x, the attacker's negative offensive stages and
+    // the defender's positive defensive stages are ignored, screens are
+    // bypassed. (Random crits — 1/24 — are not modeled.)
+    const bool crit = move.willCrit;
+
+    // Stat-override moves (battle-actions.ts getDamage): the STAT and its
+    // STAGES come from the override — Body Press: the user's Def + Def
+    // stages; Foul Play: the target's Atk + the target's Atk stages — but the
+    // modifier chain that follows is always the USER's ModifyAtk chain
+    // (`runEvent('ModifyAtk', source, target, move, attack)`): the user's
+    // Choice Band / Guts / Huge Power, the opposing Tablets of Ruin. No
+    // Def-side modifier (Fur Coat, Eviolite, snow, Sword of Ruin) touches
+    // Body Press, and none of the TARGET's items / abilities touch Foul Play.
+    // Server vectors: Corviknight@Band Body Press 76-90 (plain 51-60), Fur
+    // Coat / Eviolite / Sword-of-Ruin cases unchanged from plain; Foul Play
+    // user@Band 160-189, target@Band 106-126 (plain), vs Huge Power 30-36.
+    const bool bodyPress = move.name == "Body Press";
+    const bool foulPlay = move.name == "Foul Play";
+
+    const int atkStat =
+        attackStat(attacker, defender, moveType, physical, crit, bodyPress, foulPlay, weather, ctx);
+
+    // Psyshock / Psystrike / Secret Sword are special attacks that hit the
+    // target's DEFENSE: everything Def-sided (stat, stages, Fur Coat, snow)
+    // applies, everything SpD-sided (Assault Vest, Calm Mind stacks, sand)
+    // does not. (Regression: a +6 SpD target shrugged off a priced Psyshock.)
+    const bool targetsDef =
+        move.name == "Psyshock" || move.name == "Psystrike" || move.name == "Secret Sword";
+    const bool defendsWithDef = physical || targetsDef;
+
+    const int defStat = defenseStat(attacker, defender, move, defendsWithDef, crit, weather, ctx);
+
+    // Facade doubles against burn/poison/paralysis and is exempt from burn's
+    // physical halving below (otherwise the two cancel).
+    const bool facade = move.name == "Facade";
+    const int basePower = finalBasePower(move, attacker, defender, moveType, variablePower, steps,
+                                         facade, weather, ctx);
 
     // base = tr(tr(tr(tr(2L/5 + 2) * BP * Atk) / Def) / 50) + 2
     double base = tr(2.0 * attacker.level / 5.0 + 2.0);
@@ -1024,28 +1126,8 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
 
     // ModifyDamage chain: screens (bypassed by crits and Infiltrator), then
     // the attacker's, then the defender's damage modifiers.
-    int dmgMod = kUnit;
-    if (ctx.defenderSide && !crit && attacker.ability != "infiltrator") {
-        const auto& sc = *ctx.defenderSide;
-        if (sc.auroraVeil || (physical && sc.reflect) || (!physical && sc.lightScreen)) {
-            dmgMod = chainMod(dmgMod, kMod0p5);
-        }
-    }
-    if (heldItem(attacker) == "lifeorb") dmgMod = chainMod(dmgMod, kModLifeOrb);
-    if (heldItem(attacker) == "expertbelt" && steps > 0) dmgMod = chainMod(dmgMod, kMod1p2);
-    if (attacker.ability == "tintedlens" && steps < 0) dmgMod = chainMod(dmgMod, kMod2);
-    if (attacker.ability == "sniper" && crit) dmgMod = chainMod(dmgMod, kMod1p5);
-    if (defender.ability == "icescales" && !physical) dmgMod = chainMod(dmgMod, kMod0p5);
-    if (defender.ability == "fluffy") {
-        if (move.makesContact) dmgMod = chainMod(dmgMod, kMod0p5);
-        if (moveType == "Fire") dmgMod = chainMod(dmgMod, kMod2);
-    }
-    if (defender.ability == "punkrock" && move.isSound) dmgMod = chainMod(dmgMod, kMod0p5);
-    if ((defender.ability == "filter" || defender.ability == "solidrock" ||
-         defender.ability == "prismarmor") &&
-        steps > 0) {
-        dmgMod = chainMod(dmgMod, kMod0p75);
-    }
+    const int dmgMod =
+        damageModifier(attacker, defender, move, moveType, physical, crit, steps, ctx);
     // Multiscale / Shadow Shield halve only the FIRST hit from full HP.
     const bool multiscale =
         (defender.ability == "multiscale" || defender.ability == "shadowshield") &&
@@ -1057,31 +1139,7 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     // Triple Axel: the move stops on the first miss) shrinks the expected
     // count given that the first hit landed; Loaded Dice skips those rolls
     // and makes Population Bomb 4-10 hits.
-    double expectedHits = move.expectedHits;
-    if (move.variableMultihit) {
-        if (attacker.ability == "skilllink")
-            expectedHits = 5.0;
-        else if (heldItem(attacker) == "loadeddice")
-            expectedHits = 4.5;
-    } else if (move.multiaccuracy) {
-        if (heldItem(attacker) == "loadeddice") {
-            if (move.name == "Population Bomb") expectedHits = 7.0;
-        } else if (attacker.ability != "skilllink") {
-            const double p = std::min(1.0, moveAccuracy(move, weather, attacker));
-            if (move.name == "Triple Axel" || move.name == "Triple Kick") {
-                // Hits are 1x/2x/3x the base: total = bp * (1 + 2p + 3p^2),
-                // expressed in units of the 2x per-hit average fed above.
-                expectedHits = (1.0 + 2.0 * p + 3.0 * p * p) / 2.0;
-            } else {
-                double sum = 0, pk = 1;
-                for (int i = 0; i < static_cast<int>(move.expectedHits); ++i) {
-                    sum += pk;
-                    pk *= p;
-                }
-                expectedHits = sum;
-            }
-        }
-    }
+    const double expectedHits = expectedHitCount(move, attacker, weather);
 
     // Roll -> STAB -> type (repeated doubling/halving) -> burn -> the
     // ModifyDamage chain -> min 1, per hit.
