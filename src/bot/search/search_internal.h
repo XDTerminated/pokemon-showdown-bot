@@ -186,6 +186,65 @@ inline std::string lockedClick(const SimMon& m) {
     return std::string();
 }
 
+// The provable move-failure rules the simulator enforces, in ONE place (Q10)
+// so uselessMove (action generation) and applyMove (the turn) cannot drift.
+// Pure: no state is touched. Each mirrors the server's fail condition.
+//
+// Before the act roll: a delayed move (Future Sight / Doom Desire / Wish)
+// re-clicked while one is pending, and Sleep Talk clicked awake.
+inline bool moveFailsBeforeAct(const SimSide& atkSide, const SimMon& attacker,
+                               const std::string& moveId) {
+    if ((moveId == "futuresight" || moveId == "doomdesire") && atkSide.futureSightPending > 0) {
+        return true;
+    }
+    if (moveId == "wish" && atkSide.wishPending > 0) return true;
+    if (moveId == "sleeptalk" && attacker.c.status != "slp") return true;
+    return false;
+}
+
+// A disabled CLASS of move (Taunt: status; Heal Block: healing; Throat
+// Chop: sound) fails outright (|cant|). Enforced by the sim; uselessMove
+// does not veto these yet (they are legal clicks the server rejects the
+// same way; a candidate for the gate experiments).
+inline bool moveClassDisabled(const SimMon& attacker, const data::MoveData& move) {
+    if (attacker.tauntTurns > 0 && move.category == data::MoveCategory::Status) return true;
+    if (attacker.healBlockTurns > 0 && move.heals) return true;
+    if (attacker.throatChopTurns > 0 && move.isSound) return true;
+    return false;
+}
+
+// A STATUS move that provably fails against the current target / in the
+// user's current state: Good as Gold and Soundproof blank foe-targeted
+// clicks, a Prankster user's status moves fail into Dark types, a
+// once-per-stay move repeated during the same stay, the HP-priced setups
+// (Belly Drum / Fillet Away need more than half, Clangorous Soul more than a
+// third; Belly Drum also fails at +6), Rest at full HP or when the user
+// cannot be put to sleep. (Revival Blessing with nobody to revive is still
+// the sim's own check: adopting it as a root veto changes the action set in
+// 2/300 golden positions, so it waits for a measured commit.)
+inline bool statusMoveFails(const SimState& s, bool ours, const std::string& moveId,
+                            const data::MoveData& move, const data::Dex& dex) {
+    const SimSide& atkSide = ours ? s.us : s.them;
+    const SimSide& defSide = ours ? s.them : s.us;
+    const SimMon& user = atkSide.mons[atkSide.active];
+    const SimMon& target = defSide.mons[defSide.active];
+    if (move.targetsFoe) {
+        if (battle::calc::defenderImmuneToMove(target.c, move, move.type)) return true;
+        if (user.c.ability == "prankster" && hasType(effectiveTypes(target.c), "Dark")) {
+            return true;
+        }
+    }
+    if (isOncePerStayMove(moveId) && contains(user.usedOnceMoves, moveId)) return true;
+    if (moveId == "bellydrum" && (user.c.hpPercent <= 50 || user.c.boosts.atk >= 6)) return true;
+    if (moveId == "filletaway" && user.c.hpPercent <= 50) return true;
+    if (moveId == "clangoroussoul" && user.c.hpPercent <= 33) return true;
+    if (moveId == "rest") {
+        if (user.c.hpPercent >= 100) return true;
+        if (statusImmune(user, move, "slp", dex, "", s.terrain, s.weather)) return true;
+    }
+    return false;
+}
+
 inline bool sideAlive(const SimSide& side) {
     for (const auto& m : side.mons) {
         if (!m.fainted()) return true;

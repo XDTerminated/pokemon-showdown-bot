@@ -256,13 +256,10 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     // Root union flags exist for THEIR mons only (the target of OUR click).
     const ThreatFlags& targetFlags = ours ? root.them(defSide.active) : kNoFlags;
 
-    // Delayed-move re-click while one is pending is a provable -fail (audit:
-    // Future Sight clicked twice in a row). Checked before the damage branch —
-    // Future Sight is a damaging move.
-    if ((moveId == "futuresight" || moveId == "doomdesire") && atkSide.futureSightPending > 0) {
-        return true;
-    }
-    if (moveId == "wish" && atkSide.wishPending > 0) return true;
+    // The sim's own before-act fails (a delayed move re-clicked while one is
+    // pending, Sleep Talk awake). Checked before the damage branch: Future
+    // Sight is a damaging move.
+    if (moveFailsBeforeAct(atkSide, user, moveId)) return true;
 
     // Damaging move that provably does ZERO into the current target (type or
     // revealed-ability immunity): hard-veto. Observed: EQ into a Levitate
@@ -274,23 +271,15 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
         return battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx).maxDamage == 0;
     }
 
-    // Once-per-stay moves fail on a repeat during the same stay: the clicks
-    // are provable no-ops (No Retreat was clicked 4x — 3 -fails — at v=+174).
-    if (isOncePerStayMove(moveId) && contains(user.usedOnceMoves, moveId)) return true;
+    // The sim's provable status-move fails (statusMoveFails: Good as Gold /
+    // Soundproof / Prankster-into-Dark, once-per-stay repeats, the HP-priced
+    // setups, Rest at full or un-sleepable): ONE predicate, so the tree never
+    // carries a click the turn simulator would refuse (S31 g267: Rest clicked
+    // at full HP x7).
+    if (statusMoveFails(s, ours, moveId, *m, dex)) return true;
 
-    // Provable -fails (S31 g267: Rest clicked at full HP x7 and Sleep Talk
-    // clicked awake x15 inside one 65-turn loss). Belly Drum / Fillet Away
-    // need more than half HP, Clangorous Soul more than a third; Fake Out
-    // and First Impression only work on the entry turn; Yawn / Taunt /
-    // Encore into a target already under them fail.
-    if (moveId == "rest" && (user.c.hpPercent >= 100 || user.c.ability == "insomnia" ||
-                             user.c.ability == "vitalspirit")) {
-        return true;
-    }
-    if (moveId == "sleeptalk" && user.c.status != "slp") return true;
-    if ((moveId == "bellydrum" || moveId == "filletaway") && user.c.hpPercent <= 50) return true;
-    if (moveId == "bellydrum" && user.c.boosts.atk >= 6) return true;
-    if (moveId == "clangoroussoul" && user.c.hpPercent <= 33) return true;
+    // Heuristic vetoes from here on. Fake Out and First Impression only work
+    // on the entry turn; Yawn / Taunt into a target already under them fail.
     if ((moveId == "fakeout" || moveId == "firstimpression") && user.turnsOnField > 0) {
         return true;
     }
@@ -311,15 +300,6 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     // into a Magic Bounce target comes straight back at the user: never a
     // useful click (the sim reflects it too; this keeps it out of the tree).
     if (m->reflectable && target.c.ability == "magicbounce") return true;
-    // Foe-targeted status clicks that provably fail: Good as Gold blanks
-    // them, Soundproof blocks sound-flag ones, and a Prankster user's status
-    // moves fail into Dark types (tera included).
-    if (m->targetsFoe) {
-        if (battle::calc::defenderImmuneToMove(target.c, *m, m->type)) return true;
-        if (user.c.ability == "prankster" && hasType(effectiveTypes(target.c), "Dark")) {
-            return true;
-        }
-    }
 
     // What incoming damage does the user face this turn? Setup and recovery
     // while losing the race were clicked ~10 times across the audited games.

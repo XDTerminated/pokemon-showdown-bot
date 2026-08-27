@@ -348,26 +348,21 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // at action generation; this is the backstop for callers that bypass it.
     // Future Sight's hit stays immediate in the sim (TODO: true delay); Wish
     // heals at the end of the NEXT turn (endOfTurn).
+    if (moveFailsBeforeAct(atkSide, attacker, moveId)) return false;
     if (moveId == "futuresight" || moveId == "doomdesire") {
-        if (atkSide.futureSightPending > 0) return false;
         atkSide.futureSightPending = 3;  // legal again on the 3rd turn after
     } else if (moveId == "wish") {
-        if (atkSide.wishPending > 0) return false;
         atkSide.wishPending = 2;
         attacker.lastMove = moveId;
         return false;
     }
-    if (attacker.tauntTurns > 0 && move->category == data::MoveCategory::Status) return false;
-    // Heal Block / Throat Chop: the disabled class fails outright (|cant|).
-    if (attacker.healBlockTurns > 0 && move->heals) return false;
-    if (attacker.throatChopTurns > 0 && move->isSound) return false;
+    if (moveClassDisabled(attacker, *move)) return false;
 
     // Sleep Talk: only works asleep, and calls another move. A COUNTED sleep
     // (Rest, an inflicted sleep) reaches here via runTurn with forceAct — the
     // callee runs in full. A root-observed sleep of unknown length is still
     // asleep 55% of the time (the legacy 0.45 act chance is the wake chance).
     if (moveId == "sleeptalk") {
-        if (attacker.c.status != "slp") return false;
         const std::string callee = sleepTalkPick(attacker, defender, st, dex);
         if (callee.empty()) return false;
         MoveOpts o2 = o;
@@ -545,33 +540,17 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             bouncer.usedOnceMoves = keepOnce;
             return false;
         }
-        // Foe-targeted status moves are blanked outright by Good as Gold and
-        // by Soundproof (sound flag); Prankster-boosted status fails into
-        // Dark types (tera included). Self/side/field effects are unaffected.
-        if (move->targetsFoe) {
-            if (battle::calc::defenderImmuneToMove(defender.c, *move, move->type)) {
-                return false;
-            }
-            if (attacker.c.ability == "prankster" && hasType(effectiveTypes(defender.c), "Dark")) {
-                return false;
-            }
-        }
-        // Once-per-stay moves fail on a repeat during the same stay (No
-        // Retreat clicked 4x in one audited game: 3 -fails at v=+174).
-        if (isOncePerStayMove(moveId)) {
-            if (contains(attacker.usedOnceMoves, moveId)) return false;
-            attacker.usedOnceMoves.push_back(moveId);
-        }
-        // HP-priced setup: Belly Drum / Fillet Away cost half, fail at <= 50%
-        // (or maxed Atk for Belly Drum); Clangorous Soul costs a third.
-        if (moveId == "bellydrum") {
-            if (attacker.c.hpPercent <= 50 || attacker.c.boosts.atk >= 6) return false;
-            attacker.c.hpPercent -= 50;
-        } else if (moveId == "filletaway") {
-            if (attacker.c.hpPercent <= 50) return false;
+        // The provable status-move fails (Good as Gold / Soundproof /
+        // Prankster-into-Dark, once-per-stay repeats, HP-priced setups, Rest
+        // at full or un-sleepable) live in statusMoveFails, the same
+        // predicate uselessMove vetoes by.
+        if (statusMoveFails(st, ours, moveId, *move, dex)) return false;
+        if (isOncePerStayMove(moveId)) attacker.usedOnceMoves.push_back(moveId);
+        // HP-priced setup: Belly Drum / Fillet Away cost half, Clangorous
+        // Soul a third.
+        if (moveId == "bellydrum" || moveId == "filletaway") {
             attacker.c.hpPercent -= 50;
         } else if (moveId == "clangoroussoul") {
-            if (attacker.c.hpPercent <= 33) return false;
             attacker.c.hpPercent -= 33;
         }
         // Self boosts (Belly Drum's +6 is in the data via dex.cpp).
@@ -584,14 +563,7 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         if (move->heals && !move->userFaints) {
             int heal = 50;
             if (moveId == "rest") {
-                // Fails at full HP, and whenever the user cannot be put to
-                // sleep (server: setStatus('slp') fails -> Rest fails):
-                // Insomnia / Vital Spirit / Comatose / Purifying Salt / Leaf
-                // Guard in sun, Electric or Misty terrain on a grounded user.
-                if (attacker.c.hpPercent >= 100) return false;
-                if (statusImmune(attacker, *move, "slp", dex, "", st.terrain, st.weather)) {
-                    return false;
-                }
+                // (Fails at full HP or when un-sleepable: statusMoveFails.)
                 heal = 100;
                 attacker.c.status.clear();
                 attacker.toxCounter = 0;  // Rest replaces tox: the ramp is gone
