@@ -45,7 +45,7 @@ inline bool isGrounded(const SimMon& m) {
 // SR entry damage as % of max HP; also used by applySwitch so the search's
 // switch costs agree with the evaluator. Boots / Magic Guard take none.
 inline double stealthRockDamage(const SimMon& m, const data::Dex& dex) {
-    if (m.c.item == "heavydutyboots" || m.c.ability == "magicguard") return 0;
+    if (m.c.heldItem() == "heavydutyboots" || m.c.ability == "magicguard") return 0;
     return 12.5 * dex.effectiveness("Rock", effectiveTypes(m.c));
 }
 
@@ -139,11 +139,11 @@ inline bool hitReactionChance(const SimMon& user, const SimMon& target,
     if (move.makesContact) {
         if (ta == "flamebody" || ta == "static" || ta == "poisonpoint") return true;
         if (ta == "effectspore" && !hasType(effectiveTypes(user.c), "Grass") && ua != "overcoat" &&
-            user.c.item != "safetygoggles") {
+            user.c.heldItem() != "safetygoggles") {
             return true;
         }
     }
-    const bool dustProof = ta == "shielddust" || target.c.item == "covertcloak";
+    const bool dustProof = ta == "shielddust" || target.c.heldItem() == "covertcloak";
     if (!dustProof && ((ua == "poisontouch" && move.makesContact) || ua == "toxicchain")) {
         return true;
     }
@@ -159,7 +159,7 @@ inline bool isTrappedBy(const SimMon& active, const SimMon* trapper) {
     if (!trapper || trapper->fainted() || active.fainted()) return false;
     const std::vector<std::string> types = effectiveTypes(active.c);
     if (hasType(types, "Ghost")) return false;
-    if (active.c.item == "shedshell" && !active.c.itemGone) return false;
+    if (active.c.heldItem() == "shedshell") return false;
     const std::string& ab = trapper->c.ability;
     if (ab == "shadowtag") return active.c.ability != "shadowtag";
     if (ab == "arenatrap") return isGrounded(active);
@@ -180,8 +180,7 @@ inline std::string lockedClick(const SimMon& m) {
         return m.lockedMove;
     }
     if (m.encored && !m.lastMove.empty() && contains(m.moves, m.lastMove)) return m.lastMove;
-    if (!m.choiceLock.empty() && isChoiceItem(m.c.item) && !m.c.itemGone &&
-        contains(m.moves, m.choiceLock)) {
+    if (!m.choiceLock.empty() && isChoiceItem(m.c.heldItem()) && contains(m.moves, m.choiceLock)) {
         return m.choiceLock;
     }
     return std::string();

@@ -600,7 +600,7 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     if (move.damageIsLevel || move.fixedDamage > 0) {
         int dmg = move.damageIsLevel ? attacker.level : move.fixedDamage;
         if (defender.hpPercent >= 100 &&
-            (defender.ability == "sturdy" || defender.item == "focussash")) {
+            (defender.ability == "sturdy" || defender.heldItem() == "focussash")) {
             dmg = std::min(dmg, std::max(1, defender.stats.hp - 1));
         }
         out.minDamage = out.maxDamage = dmg;
@@ -1082,7 +1082,7 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     // only when that hit alone would overkill from full); the remaining hits
     // land in full — Rock Blast into Sturdy is a KO, not a never-KO.
     if (defender.hpPercent >= 100 &&
-        (defender.ability == "sturdy" || defender.item == "focussash")) {
+        (defender.ability == "sturdy" || defender.heldItem() == "focussash")) {
         const int cap = std::max(1, defender.stats.hp - 1);
         const auto capped = [&](int roll, int totalDmg) {
             if (hits <= 1.0) return std::min(totalDmg, cap);

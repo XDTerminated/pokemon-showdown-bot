@@ -511,3 +511,19 @@ As of 2026-08-11:
    the automated session was not permitted to register a task). NEXT:
    Step 1 (fix31 correctness one-liners), then Step 2 (Phase 0 inside the
    fix31 binary), then the fix31 gauntlet vs fix30.
+   **Step 3C (branch `step3/sim`, WIP toward fix32) DONE 2026-08-27**: the
+   simulator-volatiles + loader groups of Step 3 — Substitute HP pool
+   (S2/M8), Heal Block / Throat Chop / Outrage lock+fatigue / partial
+   trapping / Meteor Beam charge / Magic Bounce, S21 Imposter
+   snapshot-restore + Baton Pass volatile set + hpUncertainty reset,
+   contact/on-hit/absorb/Soul-Heart/Battle Bond/Harvest/Embody Aspect
+   abilities + trapping in `legalActionsFor`, screen-breakers / Ice
+   Spinner / Ceaseless Edge / Stone Axe / Encore override / Rage Fist /
+   Endeavor / Counter / Mirror Coat / Beat Up / Tantrum / Lash Out /
+   Fickle Beam, sim-enforced Choice/Encore/rampage/charge locks + MCTS
+   `legalityKey`, `heldItem()` on Combatant, loader flags + per-role
+   evs/ivs + role-aware `estimateRandbatsStats`. Eight commits, each unit-
+   + mutation-tested; new SimMon/Combatant fields hashed in endgame.cpp;
+   9/9 suites warning-free. Deliberate non-coverage in
+   `docs/known-gaps.md`. Merge order per the master plan is state -> sim
+   -> evidence, then the fix32 gauntlet + paired run vs fix30.

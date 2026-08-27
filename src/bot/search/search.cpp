@@ -64,7 +64,7 @@ double sideScore(const SimSide& side, const data::Dex& dex) {
         // the bench). Magic Guard blanks the damage hazards only: Sticky Web
         // and Toxic Spikes still land, as the sim applies them. Toxic Spikes
         // charge nothing to Poison / Steel types and already-statused mons.
-        if (m.c.item != "heavydutyboots") {
+        if (m.c.heldItem() != "heavydutyboots") {
             const bool magicGuard = m.c.ability == "magicguard";
             const std::vector<std::string> types = effectiveTypes(m.c);
             if (side.cond.stealthRock && !magicGuard) {
@@ -181,7 +181,7 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
         !active.fainted() &&
         (active.lockedMoveTurns > 0 || !active.chargingMove.empty() ||
          (active.partialTrapTurns > 0 && !hasType(effectiveTypes(active.c), "Ghost") &&
-          active.c.item != "shedshell") ||
+          active.c.heldItem() != "shedshell") ||
          isTrappedBy(active, trapper));
     if (allowSwitch && !cannotSwitch) {
         for (size_t i = 0; i < side.mons.size(); ++i) {
@@ -302,7 +302,7 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     if (m->isPowder) {
         const std::vector<std::string> tTypes = effectiveTypes(target.c);
         if (hasType(tTypes, "Grass") || target.c.ability == "overcoat" ||
-            target.c.item == "safetygoggles") {
+            target.c.heldItem() == "safetygoggles") {
             return true;
         }
     }
@@ -373,8 +373,8 @@ bool uselessMove(const SimState& s, bool ours, const std::string& moveId, const 
     if (!m->inflictsStatus.empty()) {
         if (target.substitute) return true;  // status moves fail against a Sub
         // A known Lum Berry cures anything the same turn; Chesto wakes sleep.
-        if (target.c.item == "lumberry") return true;
-        if (target.c.item == "chestoberry" && m->inflictsStatus == "slp") return true;
+        if (target.c.heldItem() == "lumberry") return true;
+        if (target.c.heldItem() == "chestoberry" && m->inflictsStatus == "slp") return true;
         return !target.c.status.empty() || statusImmune(target, *m, m->inflictsStatus, dex,
                                                         user.c.ability, s.terrain, s.weather);
     }
@@ -778,7 +778,7 @@ double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx)
                 if (mid == "painsplit") oppPainSplit = true;
             }
             if (oppPainSplit) perTurnRecovery += 25.0;
-            if (oppActive.c.item == "leftovers" || oppActive.c.item == "blacksludge") {
+            if (oppActive.c.heldItem() == "leftovers" || oppActive.c.heldItem() == "blacksludge") {
                 perTurnRecovery += 6.0;
             }
             bool oppSetsUp = oppTf.setup;

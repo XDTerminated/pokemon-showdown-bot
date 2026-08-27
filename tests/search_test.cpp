@@ -3734,5 +3734,41 @@ int main(int argc, char** argv) {
                   .c.hpPercent == 100);
     }
 
+    // --- Step 3: a gone item never acts, whatever `item` still says
+    // (Combatant::heldItem()). Leftovers with itemGone heals nothing; a Sash
+    // with itemGone does not hold; a Band with itemGone does not lock. ---
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        SimState s;
+        SimMon pex = makeMon(dex, "Toxapex", 80, {"splash"});
+        pex.c.item = "leftovers";
+        pex.c.itemGone = true;
+        pex.c.hpPercent = 50;
+        s.us.mons.push_back(pex);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        CHECK(simulateTurn(s, kNoopMove, kNoopMove, dex).us.mons[0].c.hpPercent == 50);
+        s.us.mons[0].c.itemGone = false;
+        CHECK(simulateTurn(s, kNoopMove, kNoopMove, dex).us.mons[0].c.hpPercent == 56);
+        SimState sash;
+        sash.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake"}));
+        sash.us.mons[0].c.boosts.atk = 6;  // +6 EQ OHKOs a full Iron Bundle (~174%)
+        SimMon bundle = makeMon(dex, "Iron Bundle", 80, {"splash"});
+        bundle.c.item = "focussash";  // a LIVE sash would hold it at 1 HP
+        bundle.c.itemGone = true;
+        sash.them.mons.push_back(bundle);
+        CHECK(simulateTurn(sash, {Action::Move, "earthquake", 0}, kNoopMove, dex)
+                  .them.mons[0]
+                  .fainted());
+        SimState band;
+        SimMon tusk = makeMon(dex, "Great Tusk", 80, {"earthquake", "closecombat"});
+        tusk.c.item = "choiceband";
+        tusk.c.itemGone = true;
+        band.us.mons.push_back(tusk);
+        band.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        CHECK(simulateTurn(band, {Action::Move, "earthquake", 0}, kNoopMove, dex)
+                  .us.mons[0]
+                  .choiceLock.empty());
+    }
+
     return finishSuite("search");
 }

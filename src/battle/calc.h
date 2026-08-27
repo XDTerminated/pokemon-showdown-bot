@@ -45,6 +45,17 @@ struct Combatant {
     // knocked off (ours: the request shows no item). Anything keyed on "has an
     // item" must test this, not item.empty().
     bool itemGone = false;
+    // The item this mon is HOLDING: `item` unless it is gone. Every sim
+    // consumer of a held item (Band / Specs / Scarf, Balloon, Sash, WP,
+    // Sitrus, Lum / Chesto, Life Orb, Helmet, Cloak, Throat Spray, Boots,
+    // Booster, Goggles, Leftovers / Sludge, the orbs, Light Clay, the
+    // weather rocks, White Herb, Power Herb, Binding Band, Shed Shell) reads
+    // this, so a knocked-off item never keeps acting because a root builder
+    // left its NAME in `item`.
+    const std::string& heldItem() const {
+        static const std::string kNone;
+        return itemGone ? kNone : item;
+    }
     // Booster Energy already consumed on entry: the Protosynthesis / Quark
     // Drive boost persists until the mon leaves even though the item is gone.
     bool boosterActivated = false;
