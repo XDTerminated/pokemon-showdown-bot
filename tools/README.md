@@ -34,6 +34,42 @@ ops scripts keep the last paired run's values as documented defaults).
   replay of real positions is not reconstructible from it — this is the
   substitute. `--bench T [--benchpos K]` times one production-budget
   decision (6 s, 8 worlds) on T threads and prints its iteration count.
+  The seeded position builders live in `golden_positions.h` (shared with
+  think-calibration; the RNG draw order is part of the golden contract).
+- `selfplay.cpp` (Step 8) — full-game driver over the sampled-mode turn
+  model: `selfplay --data data --games N --seed S [--agent-a mcts|smart|
+  random] [--agent-b ...] [--iterations K] [--worlds W] [--time-ms T]
+  [--threads T] [--max-turns N] [--verbose] [--dump-game I]`. Teams come
+  from `battle::sampleHiddenTeam` (the world sampler's generator port),
+  each side's agent sees only a synthetic |request| + protocol stream
+  (its own BattleState, its own world sampling), every turn is one
+  `simulateTurn` with an rng, and post-faint / pivot replacements are the
+  agent's pick (the simulator's greedy arrival is overridden). Prints the
+  W-L-T record, the exact binomial p and games/min; deterministic under a
+  seed with fixed iterations regardless of `--threads`. `--quick` (3 games,
+  50 iterations, 2 worlds) is the `selfplay-smoke` ctest. It is a
+  REGRESSION gate for search / eval / sim changes, blind to exploitability
+  (humans adapt, the driver does not) and inheriting every simulator gap.
+  Measured 2026-08-27: mcts-vs-mcts 100 games at 100 iterations x 2 worlds
+  = 46-54 (no side bias), 22 games/min on 4 threads with a gauntlet
+  sharing the CPU; ~1000 games in 45 min at those settings.
+- `turn_fidelity.cpp` (Step 8) — the turn-MODEL measurement (sim-fidelity
+  only bounds the calc): `turn-fidelity [-d data] [--limit N] [--verbose]
+  <replay.json | dir>...` replays real games through
+  `simulateTurnForced`, forcing both clicks and the log's dice (act / miss
+  / |cant|, per-hit damage, Protect), and diffs HP, status, boosts,
+  volatiles, faints, weather, terrain, hazards and screens against the
+  log's post-turn state. Items / abilities are oracle-filled from the
+  whole replay; per-field mismatch rates, an all-known slice, and the top
+  causes by click pair are printed. Coverage is reported honestly (pivots
+  / drags / [from] continuations / Illusion turns are skipped). Numbers:
+  docs/measurement-2026-08-27.md.
+- `think_calibration.cpp` (Step 8) — `think-calibration <data_dir>
+  [--positions N] [--fast MS] [--slow MS] [--worlds W]` runs the full
+  `choose()` on the golden agent positions at two wall-clock budgets and
+  reports the decision-agreement rate next to the slow-vs-slow noise
+  floor (a wall-clock search is not reproducible). The 2 s-vs-6 s number
+  and its verdict: docs/measurement-2026-08-27.md.
 
 ## Python: tools/audit/
 
@@ -56,13 +92,35 @@ ops scripts keep the last paired run's values as documented defaults).
 - `paired.py` — drift-free build comparison across two same-window sessions on
   two accounts (THE way to compare builds on ladder; single-session implied
   strength carries a ±50-60 Elo environment term). `--decisions-a/-b` add the
-  per-side endgame conditionals over the same clipped games.
+  per-side endgame conditionals over the same clipped games. Prints the
+  normal-theory sd/z/p AND a bootstrap 95% CI on the difference
+  (`session.paired_bootstrap` / `bootstrap_diff_ci`: games resampled per
+  side, 2000 reps, vectorized bisection; `--bootstrap 0` skips,
+  `--no-fetch` works offline from the caches).
+- `sprt.py` — Wald sequential probability ratio test on a W/L record:
+  `python tools/audit/sprt.py --wins W --losses L [--p0 0.5] [--p1 0.55 |
+  --elo1 35] [--alpha 0.05] [--beta 0.05] [--plan]` or `--log <bot log>`.
+  Prints `SPRT: ... -> continue|H0|H1`; exit code 0/1/2 so a wrapper can
+  stop a run. Hooked into `ab/run-ab.ps1 -Sprt` (pool leg stops at the
+  boundary) and `tools/ops/paired-watcher.ps1 -Sprt` (paired run stops
+  only on OPPOSITE verdicts on the two sides). Boundaries are fixed by
+  alpha/beta BEFORE the run: that is what makes early stopping legitimate
+  (fix10 postmortem — no peeking and stopping on a spike).
 - `conditionals.py` — endgame (reach<=3, 2v1-ahead, true 1v1) and lead
   (held-lead@0.7, +1-mon@t25) buckets: `pool <runDir>...` for A/B-harness
   runs, `paired --log-a --decisions-a --log-b --decisions-b` for ladder runs.
 
 ## Python: tools/ml/
 
+- `candidate_table.py` (Step 8, plumbing for docs/learning-lanes.md) —
+  schema-2 decisions.jsonl -> one flat row per (decision, candidate) with
+  visits / mixProb / avgScore / visitShare, the per-world columns, the
+  played row and the position context; CSV or `.npz` (numpy only):
+  `python tools/ml/candidate_table.py --decisions decisions.jsonl --out
+  cand.csv [--stages mcts,mctsMix]`. Library: `iter_candidate_rows`,
+  `group_by_decision`, `flip_rate(decisions, alt_scores)` (the decision-flip
+  metric that gates both learning lanes) and `search_disagreement(rows)`
+  (the per-decision weight for policy-prior attempt #3). No training here.
 - `calibrate_winprob.py` — fits the logistic P(win) calibration
   (`src/bot/eval/win_prob.h`) from a decisions.jsonl:
   `python tools/ml/calibrate_winprob.py --decisions decisions.jsonl

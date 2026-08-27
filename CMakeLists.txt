@@ -123,3 +123,15 @@ target_link_libraries(golden-replay PRIVATE bot_core)
 # Opponent-model sampler vs the real generator's sample (Step 3).
 add_executable(sampler-check tools/sampler_check.cpp)
 target_link_libraries(sampler-check PRIVATE bot_core)
+
+# Step 8 measurement tools: the full-game self-play driver (regression gate;
+# `--quick` is the ctest smoke) and the turn-model fidelity tool.
+add_executable(selfplay tools/selfplay.cpp)
+target_link_libraries(selfplay PRIVATE bot_core)
+add_test(NAME selfplay-smoke COMMAND selfplay --data ${CMAKE_SOURCE_DIR}/data --quick)
+
+add_executable(turn-fidelity tools/turn_fidelity.cpp)
+target_link_libraries(turn-fidelity PRIVATE bot_core)
+
+add_executable(think-calibration tools/think_calibration.cpp)
+target_link_libraries(think-calibration PRIVATE bot_core)

@@ -346,11 +346,72 @@ def clip_to_overlap(ga, gb):
     return ga, gb
 
 
+def rated_rows(sess, games):
+    """[(opp_rating, won)] over the games with a cached opponent rating."""
+    rows = []
+    for _, bid, res in games:
+        _, opp, _ = sess.ratings(bid)
+        if opp is not None:
+            rows.append((opp, res == "W"))
+    return rows
+
+
+def bootstrap_diff_ci(rows_a, rows_b, reps=2000, seed=1, level=0.95):
+    """Bootstrap CI on the implied-strength DIFFERENCE (A - B): each side's
+    games [(opp_rating, won)] are resampled with replacement `reps` times,
+    each resample solved for its implied strength (vectorized bisection over
+    numpy), and the (1-level)/2 .. 1-(1-level)/2 quantiles of the resampled
+    differences are returned as (lo, hi). Resamples with a perfect/zero
+    record (no finite solution) are dropped; nan when either side has no
+    games or every resample degenerated."""
+    import numpy as np  # local: keep the module importable without numpy
+
+    def implied_matrix(rows, rng):
+        opps = np.array([o for o, _ in rows], dtype=float)
+        wins = np.array([1.0 if w else 0.0 for _, w in rows])
+        n = len(rows)
+        idx = rng.integers(0, n, size=(reps, n))
+        o = opps[idx]
+        w = wins[idx].sum(axis=1)
+        lo = np.full(reps, 600.0)
+        hi = np.full(reps, 2400.0)
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            expected = (1.0 / (1.0 + 10 ** ((o - mid[:, None]) / 400.0))).sum(axis=1)
+            below = expected < w
+            lo = np.where(below, mid, lo)
+            hi = np.where(below, hi, mid)
+        r = (lo + hi) / 2
+        ok = (w > 0) & (w < n)
+        return np.where(ok, r, np.nan)
+
+    if not rows_a or not rows_b:
+        return float("nan"), float("nan")
+    rng = np.random.default_rng(seed)
+    diffs = implied_matrix(rows_a, rng) - implied_matrix(rows_b, rng)
+    diffs = diffs[~np.isnan(diffs)]
+    if diffs.size == 0:
+        return float("nan"), float("nan")
+    tail = (1 - level) / 2
+    return (float(np.quantile(diffs, tail)), float(np.quantile(diffs, 1 - tail)))
+
+
+def paired_bootstrap(sess_a, sess_b, reps=2000, seed=1, clip=True, level=0.95):
+    """bootstrap_diff_ci over the two sessions' (clipped) rated games."""
+    ga, gb = sess_a.games(), sess_b.games()
+    if clip:
+        ga, gb = clip_to_overlap(ga, gb)
+    return bootstrap_diff_ci(rated_rows(sess_a, ga), rated_rows(sess_b, gb),
+                             reps=reps, seed=seed, level=level)
+
+
 def paired_difference(sess_a, sess_b, clip=True):
     """Drift-free build comparison: implied-strength difference of two
     sessions played in the SAME time window on two accounts. Both sides are
     clipped to the overlapping battle-id window (see clip_to_overlap).
-    Returns (diff, sd, z, p, detail_a, detail_b)."""
+    Returns (diff, sd, z, p, detail_a, detail_b). The normal-theory sd/p
+    here assume the two implied strengths are independent and normal;
+    paired_bootstrap() gives the distribution-free interval."""
     ga, gb = sess_a.games(), sess_b.games()
     if clip:
         ga, gb = clip_to_overlap(ga, gb)

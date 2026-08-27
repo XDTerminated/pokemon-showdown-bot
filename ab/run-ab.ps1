@@ -31,7 +31,17 @@ param(
     [int]$SearchTimeMsB = 0,      # 0 = same as A
     [int]$SampleWorldsB = 0,      # 0 = same as A
     [int]$Concurrent = 3,         # simultaneous battles per bot (concurrent_battles)
-    [int]$TimeoutMinutes = 0      # 0 = auto: Games/Concurrent batches * per-game time + margin
+    [int]$TimeoutMinutes = 0,     # 0 = auto: Games/Concurrent batches * per-game time + margin
+    # SPRT early stop (tools/audit/sprt.py): after every finished game the
+    # W/L record is tested against H0 = A wins $SprtP0 vs H1 = A wins
+    # $SprtP1 (defaults 0.5 vs the +35 Elo rate 0.55) at $SprtAlpha /
+    # $SprtBeta; the run stops as soon as a boundary is crossed. Verdict and
+    # LLR land in summary.txt. -Games stays the hard cap.
+    [switch]$Sprt,
+    [double]$SprtP0 = 0.5,
+    [double]$SprtP1 = 0.55,
+    [double]$SprtAlpha = 0.05,
+    [double]$SprtBeta = 0.05
 )
 
 $ErrorActionPreference = "Stop"
@@ -90,6 +100,7 @@ $wsUrl = "ws://127.0.0.1:$Port/showdown/websocket"
 } | ConvertTo-Json | Out-File (Join-Path $dirB "config.json") -Encoding utf8
 
 $server = $null; $procA = $null; $procB = $null
+$sprtVerdict = ''
 try {
     # --- server --------------------------------------------------------------
     Write-Host "[ab] starting local server on port $Port..."
@@ -135,7 +146,23 @@ try {
         Start-Sleep 10
         $outA = @(Get-Content (Join-Path $runDir "botA-out.log") -ErrorAction SilentlyContinue)
         $done = @($outA | Select-String -Pattern '^\[battle\] (WON|LOST|TIED) ').Count
-        if ($done -ne $lastCount) { Write-Host "[ab] games finished: $done/$Games"; $lastCount = $done }
+        if ($done -ne $lastCount) {
+            Write-Host "[ab] games finished: $done/$Games"
+            $lastCount = $done
+            if ($Sprt -and $done -gt 0) {
+                $w = @($outA | Select-String -Pattern '^\[battle\] WON ').Count
+                $l = @($outA | Select-String -Pattern '^\[battle\] LOST ').Count
+                $sprtLine = & python (Join-Path $repo "tools\audit\sprt.py") --wins $w --losses $l `
+                    --p0 $SprtP0 --p1 $SprtP1 --alpha $SprtAlpha --beta $SprtBeta
+                $sprtCode = $LASTEXITCODE
+                Write-Host "[ab] $sprtLine"
+                if ($sprtCode -ne 0) {
+                    $sprtVerdict = $sprtLine
+                    Write-Host "[ab] SPRT boundary crossed after $done games: stopping early."
+                    break
+                }
+            }
+        }
         # A drives the run (it challenges, exits after max_battles). Once it is
         # gone nothing more can complete: stop here (B is stopped in finally)
         # instead of spinning to the deadline when A crashes early.
@@ -184,6 +211,7 @@ A/B result ($stamp)
   B = $BinaryB (agent=$AgentB, search_time_ms=$SearchTimeMsB, sample_worlds=$SampleWorldsB)
   A vs B: $wins-$losses-$ties (W-L-T) over $($wins + $losses + $ties) completed of $Games requested (concurrent=$Concurrent)
   two-sided exact binomial p (ties dropped): $([Math]::Round($pValue, 4))
+  $(if ($Sprt) { "SPRT (p0=$SprtP0 p1=$SprtP1 alpha=$SprtAlpha beta=$SprtBeta): " + $(if ($sprtVerdict) { "STOPPED EARLY - $sprtVerdict" } else { "no boundary crossed within $Games games" }) } else { "SPRT: off" })
   logs: $runDir
 "@
 $summary | Out-File (Join-Path $runDir "summary.txt") -Encoding utf8

@@ -22,8 +22,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from session import (Session, paired_difference, clip_to_overlap,  # noqa: E402
-                     endgame_buckets, bucket_report)
+from session import (Session, paired_difference, paired_bootstrap,  # noqa: E402
+                     clip_to_overlap, endgame_buckets, bucket_report)
 
 
 def main():
@@ -35,12 +35,18 @@ def main():
         ap.add_argument(f"--decisions-{side}", default=None,
                         help="that instance's decisions.jsonl (enables the "
                              "endgame conditionals)")
+    ap.add_argument("--bootstrap", type=int, default=2000,
+                    help="bootstrap resamples for the 95%% CI on the difference "
+                         "(0 = skip)")
+    ap.add_argument("--no-fetch", action="store_true",
+                    help="use the replay caches as they are (no network)")
     args = ap.parse_args()
 
     sa = Session(args.log_a, args.cache_a, args.bot_a, args.decisions_a or "")
     sb = Session(args.log_b, args.cache_b, args.bot_b, args.decisions_b or "")
-    print("fetch A:", dict(sa.fetch_replays()))
-    print("fetch B:", dict(sb.fetch_replays()))
+    if not args.no_fetch:
+        print("fetch A:", dict(sa.fetch_replays()))
+        print("fetch B:", dict(sb.fetch_replays()))
 
     diff, sd, z, p, a, b = paired_difference(sa, sb)
     for name, d in (("A", a), ("B", b)):
@@ -48,6 +54,10 @@ def main():
               f"(oppMean {d[4]:.0f})")
     print(f"\nPAIRED DIFFERENCE (A - B): {diff:+.0f} Elo  "
           f"(sd {sd:.0f}, z={z:+.2f}, p={p:.3f})")
+    if args.bootstrap > 0:
+        lo, hi = paired_bootstrap(sa, sb, reps=args.bootstrap)
+        print(f"  bootstrap 95% CI (games resampled per side, {args.bootstrap} reps): "
+              f"[{lo:+.0f}, {hi:+.0f}] Elo")
 
     if args.decisions_a and args.decisions_b:
         ga, gb = clip_to_overlap(sa.games(), sb.games())
