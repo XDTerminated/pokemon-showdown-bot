@@ -404,11 +404,16 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
                 for (const auto& option : req.moves) {
                     if (option.id == id) out = option.pp <= 0;
                 }
-                if (!out) m.fullMoves.push_back(id);
+                // A replay-reconstructed slot (tools) can list more than four
+                // moves (Transform, Metronome callees); the sim's list is fixed
+                // at four, and a live request never exceeds it.
+                if (!out && m.fullMoves.size() < m.fullMoves.capacity()) m.fullMoves.push_back(id);
             }
             // Once-per-stay moves already spent this stay fail in the sim too.
             for (const auto& usedOnce : usedOnceThisStay_) {
-                m.usedOnceMoves.push_back(usedOnce);
+                if (m.usedOnceMoves.size() < m.usedOnceMoves.capacity()) {
+                    m.usedOnceMoves.push_back(usedOnce);
+                }
             }
             m.substitute = state.ourSubstitute();
             m.leechSeed = state.ourLeechSeed();

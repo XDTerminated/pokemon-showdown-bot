@@ -539,7 +539,10 @@ bool applyMove(SimState& st, bool ours, data::MoveId moveId, const data::Dex& de
         // at full or un-sleepable) live in statusMoveFails, the same
         // predicate uselessMove vetoes by.
         if (statusMoveFails(st, ours, moveId, *move, dex)) return false;
-        if (isOncePerStayMove(moveId)) attacker.usedOnceMoves.push_back(moveId);
+        if (isOncePerStayMove(moveId) && !attacker.usedOnceMoves.contains(moveId) &&
+            attacker.usedOnceMoves.size() < attacker.usedOnceMoves.capacity()) {
+            attacker.usedOnceMoves.push_back(moveId);
+        }
         // HP-priced setup: Belly Drum / Fillet Away cost half, Clangorous
         // Soul a third.
         if (moveId == "bellydrum" || moveId == "filletaway") {

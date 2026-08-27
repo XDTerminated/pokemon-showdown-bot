@@ -257,18 +257,21 @@ struct FixedVec {
     const T& back() const { return v[n - 1]; }
     void clear() { n = 0; }
     void push_back(const T& x) {
-        if (n >= N) throw std::length_error("FixedVec: capacity exceeded");
+        if (n >= N)
+            throw std::length_error("FixedVec<" + std::to_string(N) + ">: capacity exceeded");
         v[n++] = x;
     }
     template <class... Args>
     T& emplace_back(Args&&... args) {
-        if (n >= N) throw std::length_error("FixedVec: capacity exceeded");
+        if (n >= N)
+            throw std::length_error("FixedVec<" + std::to_string(N) + ">: capacity exceeded");
         v[n] = T(static_cast<Args&&>(args)...);
         return v[n++];
     }
     void pop_back() { --n; }
     void resize(size_t k) {
-        if (k > N) throw std::length_error("FixedVec: capacity exceeded");
+        if (k > N)
+            throw std::length_error("FixedVec<" + std::to_string(N) + ">: capacity exceeded");
         for (size_t i = n; i < k; ++i) v[i] = T();
         n = static_cast<uint8_t>(k);
     }
