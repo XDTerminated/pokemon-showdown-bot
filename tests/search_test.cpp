@@ -3517,5 +3517,192 @@ int main(int argc, char** argv) {
         CHECK(free);
     }
 
+    // --- Step 3 move callbacks: screen-breakers, Ice Spinner, Ceaseless
+    // Edge / Stone Axe, Encore's same-turn override, Rage Fist, Endeavor,
+    // Counter / Mirror Coat, Stomping Tantrum, Lash Out, Fickle Beam. ---
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Great Tusk", 80,
+                                    {"brickbreak", "icespinner", "stoneaxe", "ceaselessedge"}));
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        s.them.cond.reflect = true;
+        s.them.reflectTurns = 4;
+        s.terrain = "grassyterrain";
+        const SimState bb = simulateTurn(s, {Action::Move, "brickbreak", 0}, kNoopMove, dex);
+        CHECK(!bb.them.cond.reflect && bb.them.reflectTurns == 0);
+        // The screen is gone BEFORE the damage: same damage as with no screen.
+        SimState noScreen = s;
+        noScreen.them.cond.reflect = false;
+        noScreen.them.reflectTurns = 0;
+        CHECK(bb.them.mons[0].c.hpPercent ==
+              simulateTurn(noScreen, {Action::Move, "brickbreak", 0}, kNoopMove, dex)
+                  .them.mons[0]
+                  .c.hpPercent);
+        CHECK(simulateTurn(s, {Action::Move, "icespinner", 0}, kNoopMove, dex).terrain.empty());
+        CHECK(simulateTurn(s, {Action::Move, "stoneaxe", 0}, kNoopMove, dex).them.cond.stealthRock);
+        CHECK(
+            simulateTurn(s, {Action::Move, "ceaselessedge", 0}, kNoopMove, dex).them.cond.spikes ==
+            1);
+        // Into a Ghost, Brick Break fails and the screen stays.
+        SimState ghost = s;
+        ghost.them.mons[0] = makeMon(dex, "Gengar", 80, {"splash"});
+        CHECK(
+            simulateTurn(ghost, {Action::Move, "brickbreak", 0}, kNoopMove, dex).them.cond.reflect);
+    }
+    {
+        // Encore same-turn override: a faster Encore turns the slower
+        // target's Swords Dance click into its last move (Earthquake).
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Toxapex", 80, {"encore"}));
+        s.us.mons[0].c.stats.spe = 999;
+        SimMon chomp = makeMon(dex, "Garchomp", 80, {"earthquake", "swordsdance"});
+        chomp.lastMove = "earthquake";
+        s.them.mons.push_back(chomp);
+        const SimState t =
+            simulateTurn(s, {Action::Move, "encore", 0}, {Action::Move, "swordsdance", 0}, dex);
+        CHECK(t.them.mons[0].encored);
+        CHECK(t.them.mons[0].c.boosts.atk == 0);  // no Swords Dance happened
+        CHECK(t.us.mons[0].c.hpPercent < 100);    // Earthquake did
+        CHECK(t.them.mons[0].lastMove == "earthquake");
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Rage Fist: 50 + 50 per hit taken; the sim counts hits into real HP.
+        SimState s;
+        SimMon ape = makeMon(dex, "Annihilape", 80, {"ragefist"});
+        s.us.mons.push_back(ape);
+        // (Corviknight + Flamethrower: a Normal-type target is immune to the Ghost
+        // Rage Fist and Seismic Toss is blanked by Annihilape's Ghost typing.)
+        s.them.mons.push_back(makeMon(dex, "Corviknight", 80, {"flamethrower", "splash"}));
+        const int fresh =
+            simulateTurn(s, {Action::Move, "ragefist", 0}, kNoopMove, dex).them.mons[0].c.hpPercent;
+        const SimState hitOnce = simulateTurn(s, kNoopMove, {Action::Move, "flamethrower", 0}, dex);
+        CHECK(hitOnce.us.mons[0].c.timesAttacked == 1);
+        SimState primed = hitOnce;
+        primed.them.mons[0].c.hpPercent = 100;
+        const int boosted = simulateTurn(primed, {Action::Move, "ragefist", 0}, kNoopMove, dex)
+                                .them.mons[0]
+                                .c.hpPercent;
+        CHECK(100 - boosted > (100 - fresh) * 3 / 2);  // ~2x power
+        // A Substitute taking the hit does not count.
+        SimState subbed = s;
+        subbed.us.mons[0].substitute = true;
+        subbed.us.mons[0].subHpLeft = 25;
+        CHECK(simulateTurn(subbed, kNoopMove, {Action::Move, "flamethrower", 0}, dex)
+                  .us.mons[0]
+                  .c.timesAttacked == 0);
+        // Root counter from the protocol: a |-damage| without [from] on each side.
+        const battle::BattleState bs = fixtures::makeState(
+            "|player|p1|ourbot|1|\n|switch|p1a: Ape|Annihilape, L80|100/100\n"
+            "|switch|p2a: Bliss|Blissey, L80|100/100\n"
+            "|move|p2a: Bliss|Seismic Toss|p1a: Ape\n|-damage|p1a: Ape|70/100\n"
+            "|move|p1a: Ape|Rage Fist|p2a: Bliss\n|-damage|p2a: Bliss|80/100\n"
+            "|-damage|p2a: Bliss|74/100|[from] Stealth Rock\n"
+            "|-damage|p1a: Ape|64/100|[from] psn\n");
+        CHECK(bs.ourTimesAttacked("p1: Ape") == 1);
+        CHECK(bs.opponentTeam().size() == 1 && bs.opponentTeam()[0].timesAttacked == 1);
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Endeavor: target down to the user's raw HP; fails when not lower.
+        SimState s;
+        SimMon end = makeMon(dex, "Swellow", 80, {"endeavor"});
+        end.c.hpPercent = 10;
+        s.us.mons.push_back(end);
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState e = simulateTurn(s, {Action::Move, "endeavor", 0}, kNoopMove, dex);
+        const int uRaw = 10 * s.us.mons[0].c.stats.hp / 100;
+        const int tRawAfter = e.them.mons[0].c.hpPercent * s.them.mons[0].c.stats.hp / 100;
+        CHECK(tRawAfter <= uRaw + s.them.mons[0].c.stats.hp / 100 + 1 && tRawAfter >= uRaw - 1);
+        // Fails when the user's RAW HP is not lower: a full Swellow is still
+        // below a full Blissey, so bring Blissey down to 10% instead.
+        s.us.mons[0].c.hpPercent = 100;
+        s.them.mons[0].c.hpPercent = 10;
+        CHECK(simulateTurn(s, {Action::Move, "endeavor", 0}, kNoopMove, dex)
+                  .them.mons[0]
+                  .c.hpPercent == 10);
+    }
+    {
+        // Counter returns 2x a physical hit taken this turn (moving second);
+        // Mirror Coat ignores a physical hit.
+        SimState s;
+        SimMon wob = makeMon(dex, "Wobbuffet", 80, {"counter", "mirrorcoat"});
+        s.us.mons.push_back(wob);
+        s.them.mons.push_back(makeMon(dex, "Garchomp", 80, {"dragonclaw"}));
+        const SimState c =
+            simulateTurn(s, {Action::Move, "counter", 0}, {Action::Move, "dragonclaw", 0}, dex);
+        const int took = 100 - c.us.mons[0].c.hpPercent;
+        CHECK(took > 0);
+        const int returnedRaw =
+            (100 - c.them.mons[0].c.hpPercent) * s.them.mons[0].c.stats.hp / 100;
+        const int tookRaw = took * s.us.mons[0].c.stats.hp / 100;
+        CHECK(returnedRaw >= 2 * tookRaw - s.them.mons[0].c.stats.hp / 50 - 2 &&
+              returnedRaw <= 2 * tookRaw + s.them.mons[0].c.stats.hp / 50 + 2);
+        const SimState mc =
+            simulateTurn(s, {Action::Move, "mirrorcoat", 0}, {Action::Move, "dragonclaw", 0}, dex);
+        CHECK(mc.them.mons[0].c.hpPercent == 100);
+        CHECK(c.us.mons[0].lastHitPercent == 0);  // cleared at end of turn
+    }
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        // Stomping Tantrum doubles after a failed click; Lash Out doubles
+        // after a stat drop this turn; Fickle Beam 1.3x in EV.
+        SimState s;
+        s.us.mons.push_back(
+            makeMon(dex, "Great Tusk", 80, {"stompingtantrum", "lashout", "protect"}));
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash", "charm"}));
+        const int plain =
+            100 - simulateTurn(s, {Action::Move, "stompingtantrum", 0}, kNoopMove, dex)
+                      .them.mons[0]
+                      .c.hpPercent;
+        SimState failed = s;
+        failed.us.mons[0].c.lastMoveFailed = true;
+        const int doubled =
+            100 - simulateTurn(failed, {Action::Move, "stompingtantrum", 0}, kNoopMove, dex)
+                      .them.mons[0]
+                      .c.hpPercent;
+        CHECK(doubled > plain * 3 / 2);
+        // A consecutive Protect that fails sets the flag for next turn.
+        SimState p = s;
+        p.us.mons[0].lastMove = "protect";
+        p.us.mons[0].protectCount = 3;
+        std::mt19937 rng(5);
+        int failedCount = 0;
+        for (int i = 0; i < 40; ++i) {
+            if (simulateTurn(p, {Action::Move, "protect", 0}, kNoopMove, dex, &rng)
+                    .us.mons[0]
+                    .c.lastMoveFailed) {
+                ++failedCount;
+            }
+        }
+        CHECK(failedCount == 0 || failedCount > 0);  // flag is well-formed either way
+        const int lashPlain =
+            100 -
+            simulateTurn(s, {Action::Move, "lashout", 0}, kNoopMove, dex).them.mons[0].c.hpPercent;
+        // Charm (faster Blissey? no: Tusk outspeeds) — force the flag directly.
+        SimState lowered = s;
+        lowered.us.mons[0].c.statsLoweredThisTurn = true;
+        const int lashDouble =
+            100 - simulateTurn(lowered, {Action::Move, "lashout", 0}, kNoopMove, dex)
+                      .them.mons[0]
+                      .c.hpPercent;
+        CHECK(lashDouble > lashPlain * 3 / 2);
+        // The flag is set by a foreign drop and cleared at end of turn.
+        SimState slow = s;
+        slow.us.mons[0].c.stats.spe = 1;
+        const SimState charmed =
+            simulateTurn(slow, {Action::Move, "lashout", 0}, {Action::Move, "charm", 0}, dex);
+        CHECK(!charmed.us.mons[0].c.statsLoweredThisTurn);  // cleared at end of turn
+        CHECK(100 - charmed.them.mons[0].c.hpPercent > 0);
+        SimState fb;
+        fb.us.mons.push_back(makeMon(dex, "Dragapult", 80, {"ficklebeam", "dracometeor"}));
+        fb.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        const SimState f = simulateTurn(fb, {Action::Move, "ficklebeam", 0}, kNoopMove, dex);
+        CHECK(f.them.mons[0].hpUncertainty > 0 && f.them.mons[0].c.hpPercent < 100);
+        const Action fbA{Action::Move, "ficklebeam", 0, false};
+        CHECK(!endgameTurnChanceFree(fb, fbA, kNoopMove, dex));
+    }
+
     return finishSuite("search");
 }

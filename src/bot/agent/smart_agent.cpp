@@ -284,6 +284,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
             m.confused = state.ourConfused();
             m.encored = state.ourEncored();
             m.lastMove = state.ourLastMove();
+            m.c.timesAttacked = state.ourTimesAttacked(slot.ident);  // Rage Fist
             // 1 = first turn out on the protocol's count; the sim's counter is
             // full turns already served (Fake Out / Speed Boost read it).
             m.turnsOnField = std::max(0, state.ourActiveTurnsOnField() - 1);
@@ -377,6 +378,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         m.confused = mon.confused;
         m.encored = mon.encored;
         m.lastMove = mon.lastMove;
+        m.c.timesAttacked = mon.timesAttacked;  // Rage Fist
         // A REVEALED Choice item (mon.item, from the log) locks them into
         // their last move until they leave the field; legalActions honours
         // it in every world. A pinned or pessimistic c.item is not evidence

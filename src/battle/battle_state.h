@@ -68,6 +68,9 @@ struct ObservedPokemon {
     bool leechSeed = false;
     bool confused = false;
     bool encored = false;  // locked into lastMove by Encore
+    // Times a move damaged this mon (|-damage| with no [from] tag): Rage
+    // Fist's power. Survives switches (it is per battle on the server).
+    int timesAttacked = 0;
     // |-start|...|typechange|<Type(s)>: the server-stated live typing
     // (Protean/Libero burn, Soak, a transformed mon's copy, ...) that
     // overrides the species types until switch-out. The arg is slash-joined
@@ -181,6 +184,9 @@ public:
     // Set on our |move|, decremented on each |turn|.
     int ourFutureSightPending() const { return ourFutureSightPending_; }
     int ourWishPending() const { return ourWishPending_; }
+    // Times OUR mon (request ident nickname) was damaged by a move this
+    // battle — Rage Fist's counter, per mon, surviving switches.
+    int ourTimesAttacked(const std::string& ident) const;
 
     // Every opponent decision in order: |move| lines and |switch| lines
     // (|drag| and |replace| are not decisions). Raw material for the agent's
@@ -243,6 +249,8 @@ private:
     std::string ourActiveAbility_;
     // Nicknames of OUR mons whose Intrepid Sword / Dauntless Shield fired.
     std::vector<std::string> ourSwordShieldFired_;
+    // nickname -> times damaged by a move (Rage Fist), our side.
+    std::unordered_map<std::string, int> ourTimesAttacked_;
     int ourActiveLevel_ = 100;
     std::string ourLastMove_;
     bool ourLastMoveFailed_ = false;

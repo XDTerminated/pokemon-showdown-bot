@@ -91,6 +91,10 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(m.transformed);  // the snapshot itself is implied by the species
         k.num(m.bondTriggered);
         k.str(m.consumedBerry);
+        k.num(m.lastHitPercent);
+        k.num(m.lastHitPhysical);
+        k.num(m.c.timesAttacked);
+        k.num((m.c.lastMoveFailed << 1) | m.c.statsLoweredThisTurn);
         k.num(m.sleepTurns);
         k.num(m.protectCount);
         k.num(m.turnsOnField);
@@ -208,6 +212,11 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     // Effect Spore, Poison Point, Poison Touch, Toxic Chain) is a 30% roll
     // the sim makes in sampled mode: never exact.
     if (hitReactionChance(user, target, *m)) {
+        out.chanceFree = false;
+        return out;
+    }
+    // Fickle Beam: 30% chance of double power — a roll in the damage itself.
+    if (a.moveId == "ficklebeam") {
         out.chanceFree = false;
         return out;
     }

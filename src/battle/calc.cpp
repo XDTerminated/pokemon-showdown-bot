@@ -148,6 +148,9 @@ void hashCombatant(Fnv1a& k, const Combatant& c) {
     k.real(c.weightKg);
     k.num(c.disguiseBusted);
     k.num(c.proteanUsed);
+    k.num(c.timesAttacked);
+    k.num(c.lastMoveFailed);
+    k.num(c.statsLoweredThisTurn);
 }
 
 uint64_t damageKey(const Combatant& attacker, const Combatant& defender, const data::MoveData& move,
@@ -673,6 +676,13 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
                move.name == "Dragon Energy") {
         // 150 * currentHP / maxHP, floored, minimum 1.
         variablePower = std::max(1, move.basePower * attacker.hpPercent / 100);
+    } else if (move.name == "Rage Fist") {
+        // 50 + 50 per time the user was hit by a move, capped at 350.
+        variablePower = std::min(350, 50 + 50 * attacker.timesAttacked);
+    } else if (move.name == "Stomping Tantrum" || move.name == "Temper Flare") {
+        variablePower = attacker.lastMoveFailed ? move.basePower * 2 : move.basePower;
+    } else if (move.name == "Lash Out") {
+        variablePower = attacker.statsLoweredThisTurn ? move.basePower * 2 : move.basePower;
     } else if (move.name == "Payback" || move.name == "Avalanche") {
         // Doubled when the user moves after the target (Payback: not into a
         // target that switched in this turn; Avalanche: "damaged by the

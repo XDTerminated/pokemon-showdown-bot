@@ -132,6 +132,7 @@ void applyForeignBoosts(SimMon& target, SimMon* source, int atk, int def, int sp
         if (*stages[i] < before) ++dropped;
     }
     if (dropped > 0) {
+        target.c.statsLoweredThisTurn = true;  // Lash Out doubles this turn
         if (ab == "defiant") target.c.boosts.atk = clampStage(target.c.boosts.atk + 2);
         if (ab == "competitive") target.c.boosts.spa = clampStage(target.c.boosts.spa + 2);
     }
@@ -839,6 +840,31 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // which the calc checks against defenderSwitchedIn).
     ctx.movesLast = !o.movesFirst || o.defenderSwitchedIn;
     ctx.attackerFallen = fallenCount(atkSide);  // Supreme Overlord
+    // Screen-breakers (Brick Break / Psychic Fangs / Raging Bull) remove the
+    // target side's screens BEFORE the damage is dealt (server onTryHit),
+    // whenever the move can hit at all (a Ghost blanks Brick Break).
+    if ((moveId == "brickbreak" || moveId == "psychicfangs" || moveId == "ragingbull") &&
+        (rng ? true : actChance >= 0.5) && !o.forcedBlocked &&
+        battle::calc::estimateDamage(attacker.c, defender.c, *move, dex, ctx).maxDamage > 0) {
+        defSide.cond.reflect = defSide.cond.lightScreen = defSide.cond.auroraVeil = false;
+        defSide.reflectTurns = defSide.lightScreenTurns = defSide.auroraVeilTurns = 0;
+    }
+    // Beat Up: one hit per healthy party member at floor(baseAtk / 10) + 5
+    // each, all with the USER's Attack — priced as a single hit of the
+    // summed power (the dex data lists it at 0).
+    data::MoveData beatUp;
+    if (moveId == "beatup") {
+        beatUp = *move;
+        int power = 0;
+        for (const auto& ally : atkSide.mons) {
+            if (ally.fainted() || !ally.c.status.empty()) continue;
+            if (const data::Species* sp = dex.species(ally.c.species)) {
+                power += sp->baseStats.atk / 10 + 5;
+            }
+        }
+        beatUp.basePower = std::max(1, power);
+        move = &beatUp;
+    }
     const DamageEstimate est =
         battle::calc::estimateDamage(attacker.c, defender.c, *move, dex, ctx);
     // Absorb-ability payoffs: the calc already zeroes the damage; the
@@ -872,6 +898,36 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             }
         }
     }
+    // Fixed-by-callback damage the calc lists at 0: Endeavor (target's raw
+    // HP down to the user's; fails when the user is not lower), Counter /
+    // Mirror Coat / Metal Burst (2x / 1.5x the last hit taken THIS turn from
+    // a physical / special / any move — the user must move after it, which
+    // their -5 priority arranges; nothing to return = the move fails).
+    double callbackPercent = -1;  // >= 0: exact damage in % of the target's max HP
+    if (moveId == "endeavor" || moveId == "counter" || moveId == "mirrorcoat" ||
+        moveId == "metalburst") {
+        // Base power 0: the calc's maxDamage is 0 for these whatever the
+        // target — only the type chart (Ghost vs Endeavor / Counter, Dark
+        // vs Mirror Coat) can blank them.
+        const bool typeImmune = dex.effectiveness(move->type, effectiveTypes(defender.c)) == 0.0 ||
+                                (defender.c.ability == "wonderguard" && moveId != "metalburst");
+        const double toDefPct = defender.c.stats.hp > 0 ? 100.0 / defender.c.stats.hp
+                                                        : 0.0;  // raw HP -> % of the defender's max
+        if (moveId == "endeavor") {
+            const int uRaw = attacker.c.hpPercent * attacker.c.stats.hp / 100;
+            const int tRaw = defender.c.hpPercent * defender.c.stats.hp / 100;
+            callbackPercent = !typeImmune && tRaw > uRaw ? (tRaw - uRaw) * toDefPct : 0.0;
+        } else if (moveId == "counter" || moveId == "mirrorcoat" || moveId == "metalburst") {
+            const bool matches = moveId == "metalburst" ||
+                                 (moveId == "counter" && attacker.lastHitPhysical) ||
+                                 (moveId == "mirrorcoat" && !attacker.lastHitPhysical);
+            const double mult = moveId == "metalburst" ? 1.5 : 2.0;
+            const double tookRaw = attacker.lastHitPercent * attacker.c.stats.hp / 100.0;
+            callbackPercent = !typeImmune && matches && attacker.lastHitPercent > 0 && !o.movesFirst
+                                  ? tookRaw * mult * toDefPct
+                                  : 0.0;
+        }
+    }
     // Weather-dependent accuracy (Thunder/Hurricane in rain, Blizzard in
     // snow), suppressed when an Air Lock / Cloud Nine active negates weather;
     // the attacker's own accuracy modifiers (Hustle, Compound Eyes ...) count.
@@ -902,6 +958,22 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
         // the chance-free solver reads this before calling a KO exact.
         if (dealt > 0 && est.maxPercent > est.minPercent) {
             defender.hpUncertainty += (est.maxPercent - est.minPercent) / 2.0;
+        }
+    }
+    if (callbackPercent >= 0 && o.forcedDamagePercent < 0) {
+        // Exact by construction: the roll span is 0 (no hpUncertainty).
+        dealt = hit ? callbackPercent : 0.0;
+        if (!rng) dealt *= acc * actChance * (1.0 - protectChance);
+    }
+    // Fickle Beam: 30% of clicks fire at double power. Sampled: rolled; EV:
+    // 1.3x with the widened roll band feeding hpUncertainty; forced: the
+    // solver never calls it exact (checkClick).
+    if (moveId == "ficklebeam" && dealt > 0 && o.forcedDamagePercent < 0) {
+        if (rng) {
+            if (chance(0.3)) dealt *= 2.0;
+        } else {
+            dealt *= 1.3;
+            defender.hpUncertainty += 0.35 * est.expected();
         }
     }
     // Final Gambit deals the user's current HP (raw) and faints it.
@@ -959,6 +1031,11 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
     // a 10% target costs 10% x 1/3, not 30%.
     const int dealtHp = std::min(dmg, preHp);
     const bool connected = rng ? hit : (o.forcedDamagePercent >= 0 ? dealt > 0 : acc > 0);
+    if (dmg > 0) {
+        ++defender.c.timesAttacked;     // Rage Fist (a Substitute taking it: dmg 0)
+        defender.lastHitPercent = dmg;  // Counter / Mirror Coat this turn
+        defender.lastHitPhysical = move->category == data::MoveCategory::Physical;
+    }
     // First real hit busts Mimikyu's Disguise: later sim turns deal full
     // damage. Eiscue's Ice Face breaks on the first PHYSICAL hit that
     // connects — which the calc prices at zero, so it cannot key on dmg —
@@ -1194,6 +1271,19 @@ bool applyMove(SimState& st, bool ours, const std::string& moveId, const data::D
             phazeOut(st, !ours, dex);
         } else if (moveId == "clearsmog" && !hadSub) {
             defender.c.boosts.reset();
+        }
+    }
+    // Ice Spinner clears the terrain; Ceaseless Edge lays Spikes and Stone
+    // Axe Stealth Rock on the target's side — all on a connected hit
+    // (onAfterHit; a Substitute taking the hit still counts on the server).
+    if (connected && est.maxDamage > 0) {
+        if (moveId == "icespinner") {
+            st.terrain.clear();
+            st.terrainTurns = 0;
+        } else if (moveId == "ceaselessedge") {
+            defSide.cond.spikes = std::min(defSide.cond.spikes + 1, 3);
+        } else if (moveId == "stoneaxe") {
+            defSide.cond.stealthRock = true;
         }
     }
     // Rapid Spin / Mortal Spin clear the user's own hazards (and Mortal Spin
@@ -1648,6 +1738,8 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     if (m.tauntTurns > 0) --m.tauntTurns;
     if (m.healBlockTurns > 0) --m.healBlockTurns;
     if (m.throatChopTurns > 0) --m.throatChopTurns;
+    m.lastHitPercent = 0;  // Counter's window is the turn
+    m.c.statsLoweredThisTurn = false;
     // A sleeping rampager drops its lock without the fatigue confusion.
     if (m.lockedMoveTurns > 0 && m.c.status == "slp") {
         m.lockedMoveTurns = 0;
@@ -1807,6 +1899,10 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
         protectP[i] = p;
     }
 
+    // The move each side will actually click (a faster Encore can rewrite
+    // the slower side's before it resolves).
+    std::string clicks[2] = {ours.kind == Action::Move ? ours.moveId : std::string(),
+                             theirs.kind == Action::Move ? theirs.moveId : std::string()};
     for (size_t idx = 0; idx < order.size(); ++idx) {
         const Turn& turn = order[idx];
         if (turn.action->kind != Action::Move || turn.action->moveId.empty()) continue;
@@ -1881,7 +1977,21 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
             o.forcedBlocked = turn.click->blocked;
         }
         if (sleepTalkForced || protectorRolled[turn.us ? 0 : 1]) o.forceAct = true;
-        applyMove(next, turn.us, turn.action->moveId, dex, o);
+        applyMove(next, turn.us, clicks[turn.us ? 0 : 1], dex, o);
+        // Stomping Tantrum / Temper Flare: an attempted click that left no
+        // lastMove behind failed (server moveLastTurnResult === false).
+        mon.c.lastMoveFailed = mon.lastMove.empty();
+        // Encore landing on a SLOWER target replaces the move it is about to
+        // use this very turn (server: the Encore volatile's onOverrideAction).
+        if (idx == 0) {
+            SimSide& other = turn.us ? next.them : next.us;
+            SimMon& tgt = other.mons[other.active];
+            const Action* otherAction = turn.us ? &theirs : &ours;
+            if (tgt.encored && tgt.encoreTurns > 0 && otherAction->kind == Action::Move &&
+                !tgt.lastMove.empty() && contains(tgt.moves, tgt.lastMove)) {
+                clicks[turn.us ? 1 : 0] = tgt.lastMove;
+            }
+        }
         // Replacements happen at end of turn (replaceFainted below): a KO'd
         // side's queued move stays cancelled, and the survivor's move into a
         // fainted target has no target (server: "but there was no target").

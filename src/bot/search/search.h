@@ -223,6 +223,11 @@ struct SimMon {
     // The berry this mon consumed (Harvest re-issues it: certain in sun,
     // 50% otherwise). Empty when no berry was eaten.
     std::string consumedBerry;
+    // Damage (% of THIS mon's max HP) the last move that hit it this turn
+    // dealt, and whether that move was physical — Counter / Mirror Coat /
+    // Metal Burst read it; cleared at end of turn.
+    int lastHitPercent = 0;
+    bool lastHitPhysical = false;
     bool fainted() const { return c.hpPercent <= 0; }
 };
 

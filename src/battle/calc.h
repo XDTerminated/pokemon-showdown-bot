@@ -64,6 +64,16 @@ struct Combatant {
     // (its typing becomes the move's type as it uses it). The sim flips this
     // when it retypes; the root reads it off the observed typechange.
     bool proteanUsed = false;
+    // --- Step 3 history callbacks (Combatant so the calc can price them). ---
+    // Times this mon was damaged by a move this battle (Rage Fist: 50 + 50
+    // per hit, cap 350). Root: BattleState counts |-damage| lines without a
+    // [from] tag on each side; the sim counts every damaging hit that
+    // reached real HP (a Substitute taking it does not count).
+    int timesAttacked = 0;
+    // The mon's last click FAILED (Stomping Tantrum / Temper Flare double).
+    bool lastMoveFailed = false;
+    // One of its stats was lowered this turn (Lash Out doubles).
+    bool statsLoweredThisTurn = false;
 };
 
 struct DamageContext {
