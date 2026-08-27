@@ -83,5 +83,26 @@ int main(int argc, char** argv) {
         CHECK(std::abs(mixSum - 1.0) < 1e-6);
     }
 
+    // --- S20: a simultaneous last-mon double KO is the server's tie (0.5),
+    // not a loss — their side is tested first. Explosion at 1v1 into a mon it
+    // KOs must score ~0.5, not ~0. ---
+    {
+        search::SimState s;
+        s.us.mons.push_back(makeMon(dex, "Electrode", 80, {"explosion"}));
+        search::SimMon target = makeMon(dex, "Heatran", 80, {"splash"});
+        target.c.hpPercent = 10;
+        s.them.mons.push_back(target);
+        const auto policy = mcts::runSearch(s, dex, 300);
+        bool seen = false;
+        for (const auto& e : policy) {
+            if (e.action.kind == search::Action::Move && e.action.moveId == "explosion" &&
+                !e.action.tera) {
+                seen = true;
+                CHECK(e.avgScore > 0.4 && e.avgScore < 0.6);
+            }
+        }
+        CHECK(seen);
+    }
+
     return finishSuite("mcts");
 }
