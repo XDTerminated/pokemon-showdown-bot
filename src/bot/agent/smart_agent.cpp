@@ -871,6 +871,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         search::SimMon m;
         m.c = ourCombatant(slot, state, slot.active);
         m.pendingTeraType = slot.teraType;
+        m.swordShieldFired = state.ourSwordShieldFired(slot.ident);
         if (slot.active) {
             activeIdx = i;
             for (const auto& e : evals) m.moves.push_back(e.option->id);
@@ -886,6 +887,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // 1 = first turn out on the protocol's count; the sim's counter is
             // full turns already served (Fake Out / Speed Boost read it).
             m.turnsOnField = std::max(0, state.ourActiveTurnsOnField() - 1);
+            search::seedFieldCounters(m);
             if (search::isChoiceItem(m.c.item) && !state.ourLastMove().empty()) {
                 m.choiceLock = state.ourLastMove();
             }
@@ -1105,6 +1107,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // A live typechange means the once-per-stay Protean/Libero change is
         // already burned this stay — the sim must not fire it again.
         m.proteanUsed = !mon.typesOverride.empty();
+        m.swordShieldFired = mon.swordShieldFired;  // the once-per-battle +1 is spent
         // ...and the retype ENDS when its user leaves the field, so the search
         // needs the pre-retype typing to put back. applyMove only fills
         // baseTypes for retypes it fires ITSELF; a mon that entered the search
@@ -1222,7 +1225,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
             sim.themStayStreak = streak;
             // Full turns their active has served (Fake Out / Speed Boost).
-            if (oppIdx < sim.them.mons.size()) sim.them.mons[oppIdx].turnsOnField = streak;
+            if (oppIdx < sim.them.mons.size()) {
+                sim.them.mons[oppIdx].turnsOnField = streak;
+                search::seedFieldCounters(sim.them.mons[oppIdx]);
+            }
         }
         if (decisions >= 5) {
             int voluntarySwitches = 0, moveCount = 0, setupMoves = 0, statusMoves = 0;

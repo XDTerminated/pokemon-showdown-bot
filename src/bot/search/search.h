@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <random>
 #include <string>
 #include <vector>
@@ -177,8 +178,30 @@ struct SimMon {
     // per hit): the chance-free solver may only call a KO / survive exact
     // when the bounds clear the HP by this much.
     double hpUncertainty = 0;
+    // Dauntless Shield / Intrepid Sword already fired: ONCE per battle (gen
+    // 9), not per entry. Seeded at the root from the announced |-ability|.
+    bool swordShieldFired = false;
+    // Truant: the mon acted last turn, so this turn it loafs. Toggles every
+    // turn on the field; a fresh switch-in acts first. Seeded at the root
+    // from the parity of the turns already served.
+    bool truantNext = false;
+    // Slow Start: turns left of the halved Atk/Spe (5 from entry, ticking at
+    // end of turn like Speed Boost); c.slowStartDone once it reaches 0.
+    int slowStartTurns = 0;
     bool fainted() const { return c.hpPercent <= 0; }
 };
+
+// Root import helper: derive the turn-parity / countdown state of an ACTIVE
+// mon from the turns it has already served (`turnsOnField`, set first).
+// Truant loafs on odd turns (it acted on its first); Slow Start's 5-turn
+// counter ticks at the end of every turn after the entry turn.
+inline void seedFieldCounters(SimMon& m) {
+    if (m.c.ability == "truant") m.truantNext = m.turnsOnField % 2 == 1;
+    if (m.c.ability == "slowstart") {
+        m.slowStartTurns = m.turnsOnField == 0 ? 5 : std::max(0, 6 - m.turnsOnField);
+        m.c.slowStartDone = m.slowStartTurns == 0;
+    }
+}
 
 struct SimSide {
     std::vector<SimMon> mons;  // [active] is the one on the field

@@ -32,6 +32,9 @@ struct ObservedPokemon {
     // the split is resolved where the dex is available (ppExhausted).
     std::vector<int> moveUsesPressured;
     std::string ability;  // ability id, "" until revealed
+    // |-ability|...|Intrepid Sword / Dauntless Shield|boost has been seen:
+    // the once-per-battle +1 is spent (the sim must not re-fire it).
+    bool swordShieldFired = false;
     // The item it HOLDS right now (id, "" until revealed / after consumption).
     // After a Trick/Switcheroo this is whatever it received from us.
     std::string item;
@@ -146,6 +149,9 @@ public:
     const std::string& ourLastMove() const { return ourLastMove_; }
     // Our active's announced ability id ("pressure"), "" until announced.
     const std::string& ourActiveAbility() const { return ourActiveAbility_; }
+    // OUR mon (request ident "p1: Zacian") has already had its Intrepid
+    // Sword / Dauntless Shield announced this battle: the +1 is spent.
+    bool ourSwordShieldFired(const std::string& ident) const;
     // ourLastMove() produced |-fail| (on our mon) or |-immune| (on theirs):
     // the click provably did nothing — instant no-progress evidence for the
     // agent, cleared by our next move/switch.
@@ -229,6 +235,8 @@ private:
     // Our active's ability as the server announced it (|-ability| on OUR
     // mon: Pressure/Intimidate/... announce on entry). Cleared on our switch.
     std::string ourActiveAbility_;
+    // Nicknames of OUR mons whose Intrepid Sword / Dauntless Shield fired.
+    std::vector<std::string> ourSwordShieldFired_;
     int ourActiveLevel_ = 100;
     std::string ourLastMove_;
     bool ourLastMoveFailed_ = false;

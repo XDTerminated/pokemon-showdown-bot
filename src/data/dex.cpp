@@ -103,7 +103,11 @@ Dex Dex::load(const std::string& dataDir) {
             m.isSound = f.contains("sound");
             m.isWind = f.contains("wind");
             m.needsRecharge = f.contains("recharge");
+            m.protectable = f.contains("protect");
+            m.cantUseTwice = f.contains("cantusetwice");
+            m.defrost = f.contains("defrost");
         }
+        m.thawsTarget = entry.value("thawsTarget", false);
         m.willCrit = entry.value("willCrit", false);
         m.multiaccuracy = entry.value("multiaccuracy", false);
         // "selfdestruct": "always" (Explosion) or "ifHit" (Memento, Healing
@@ -123,6 +127,7 @@ Dex Dex::load(const std::string& dataDir) {
             m.targetsSelfOrAlly = tgt == "self" || tgt == "adjacentAlly" ||
                                   tgt == "adjacentAllyOrSelf" || tgt == "allySide" ||
                                   tgt == "allyTeam" || tgt == "allies";
+            m.targetsSide = tgt == "foeSide" || tgt == "allySide" || tgt == "all";
         }
         // Status moves ignore type immunity UNLESS the data says otherwise
         // (Thunder Wave ships "ignoreImmunity": false).

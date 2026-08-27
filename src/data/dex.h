@@ -79,6 +79,16 @@ struct MoveData {
     bool userFaints = false;     // Explosion class ("selfdestruct": always / ifHit)
     bool needsRecharge = false;  // Hyper Beam class (flags.recharge)
     bool isWind = false;         // flags.wind: Wind Rider immunity
+    // Aimed at a whole side / the field ("foeSide" hazards, "allySide"
+    // screens, "all" weather/terrain): resolves even when the foe's active
+    // has fainted (audit S22 — a free hazard turn after their self-KO).
+    bool targetsSide = false;
+    // flags.protect: Protect-class moves intercept it. Roar / Whirlwind /
+    // hazards / weather lack it and go through a Protect.
+    bool protectable = false;
+    bool cantUseTwice = false;  // flags.cantusetwice: Gigaton Hammer / Blood Moon
+    bool defrost = false;       // flags.defrost: thaws a frozen USER
+    bool thawsTarget = false;   // "thawsTarget": Scald class thaws the TARGET
     bool hasSecondaryEffect() const {
         return secondaryChance > 0 || flinchChance > 0 || targetDropChance > 0;
     }
