@@ -118,6 +118,19 @@ struct DecisionReadout {
     // Per sampled world (MCTS): likelihood weights normalized to mean 1 — the
     // weights the mix average used (Step 3 weighted worlds).
     std::vector<double> worldWeights;
+    // Per sampled world (MCTS): the concrete set each REVEALED opponent mon
+    // was drawn with, in the opponent team's reveal order — what an offline
+    // belief model needs to re-weight the logged per-world mixes (Step 7,
+    // tools/ml/candidate_table.py belief_reweight_flip_rate). Empty until
+    // the live half of Step 7 fills it at the sampling site; the log writes
+    // it as `worldSets` (schema 2 stays: an additive field).
+    struct WorldSet {
+        std::string species;  // display name
+        std::string role;     // randbats role name ("" = species unknown)
+        std::string item;     // id ("" = none / unknown)
+        std::string ability;  // id
+    };
+    std::vector<std::vector<WorldSet>> worldSets;
     std::vector<size_t> vetoedSwitches;  // our slots vetoed at the root
 };
 

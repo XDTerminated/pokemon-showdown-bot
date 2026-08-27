@@ -84,6 +84,9 @@ def iter_candidate_rows(path, stages=None):
                 "worldVisits": [float(w.get("visits") or 0) for w in worlds],
                 "worldAvg": [float(w.get("avgScore") or 0) for w in worlds],
                 "worldMix": [float(w.get("mixProb") or 0) for w in worlds],
+                # Decision-level world data, repeated on every candidate row.
+                "worldWeights": [float(x) for x in (r.get("worldWeights") or [])],
+                "worldSets": r.get("worldSets") or [],
                 "v": r.get("v"),
                 "d": r.get("d"),
                 "pwin": r.get("pwin"),
@@ -123,6 +126,83 @@ def flip_rate(decisions, alt_scores, played_key="chosen"):
         if best["key"] != played[0]["key"]:
             flipped += 1
     return (flipped / counted if counted else float("nan")), flipped, counted
+
+
+def mix_argmax(rows, weights=None):
+    """Key of the row with the largest world-averaged regret-matching mix,
+    world w entering by weights[w] (None = every world at 1). Rows without a
+    per-world table fall back to their logged mixProb."""
+    best, best_key = -1.0, None
+    for r in rows:
+        mix = r["worldMix"]
+        if mix:
+            if weights is None:
+                v = sum(mix)
+            else:
+                v = sum(m * w for m, w in zip(mix, weights))
+        else:
+            v = r["mixProb"]
+        if v > best:
+            best, best_key = v, r["key"]
+    return best_key
+
+
+def belief_reweight_flip_rate(decisions, world_weights, baseline="logged"):
+    """The Step 7 decision-flip metric (docs/belief-state-2026-08-27.md):
+    re-average every decision's per-world mixes by the weights an alternative
+    world model assigns (`world_weights(rows) -> [w_0..w_K-1]` or None to skip
+    the decision) and count how often the top row changes.
+
+    `baseline` = "logged": compare against the argmax of the mix as logged
+    (the weights the bot actually used, `worldWeights`, 1.0 each before Step
+    3's weighted worlds); "uniform": against the unweighted average;
+    "played": against the row the bot played (which may be a mix sample).
+    Returns (rate, flipped, counted)."""
+    flipped = counted = 0
+    for rows in decisions.values():
+        if len(rows) < 2 or not rows[0]["worldMix"]:
+            continue
+        alt = world_weights(rows)
+        if alt is None:
+            continue
+        k = len(rows[0]["worldMix"])
+        if len(alt) != k:
+            continue
+        if baseline == "played":
+            played = [r for r in rows if r["chosen"]]
+            if not played:
+                continue
+            base_key = played[0]["key"]
+        elif baseline == "uniform":
+            base_key = mix_argmax(rows)
+        else:
+            logged = rows[0]["worldWeights"]
+            base_key = mix_argmax(rows, logged if len(logged) == k else None)
+        counted += 1
+        if mix_argmax(rows, alt) != base_key:
+            flipped += 1
+    return (flipped / counted if counted else float("nan")), flipped, counted
+
+
+def logged_world_weights(rows):
+    """The weights the bot used (Step 3 weighted worlds); None if absent."""
+    w = rows[0]["worldWeights"]
+    return w if len(w) == len(rows[0]["worldMix"]) else None
+
+
+def dirichlet_world_weights(concentration, seed=0):
+    """A random-reweighting control: Dirichlet(concentration) x K, mean 1.
+    Shows what flip rate pure noise of a given spread produces, so a model's
+    rate can be read against it."""
+    import random
+    rng = random.Random(seed)
+
+    def fn(rows):
+        k = len(rows[0]["worldMix"])
+        g = [rng.gammavariate(concentration, 1.0) for _ in range(k)]
+        s = sum(g) or 1.0
+        return [x * k / s for x in g]
+    return fn
 
 
 def search_disagreement(rows):
@@ -180,6 +260,8 @@ def main():
     ap.add_argument("--out", required=True, help=".csv or .npz")
     ap.add_argument("--stages", default="mcts,mctsMix",
                     help="comma-separated stage ids to keep ('' = all with a table)")
+    ap.add_argument("--flip", action="store_true",
+                    help="also report the world-reweighting flip rates (Step 7)")
     args = ap.parse_args()
     stages = set(s for s in args.stages.split(",") if s) or None
     rows = list(iter_candidate_rows(args.decisions, stages))
@@ -196,6 +278,24 @@ def main():
     weights = [search_disagreement(v) for v in by.values()]
     if weights:
         print(f"mean search-disagreement weight {sum(weights) / len(weights):.3f}")
+    if args.flip:
+        report_flips(by)
+
+
+def report_flips(by):
+    """The reweighting flip rates computable from a log today: the logged
+    (Step 3) weights vs the uniform average, and Dirichlet noise controls."""
+    rate, f, n = belief_reweight_flip_rate(by, logged_world_weights, baseline="uniform")
+    print(f"logged worldWeights vs uniform: top row flips on {f}/{n} = {100 * rate:.1f}%")
+    rate, f, n = belief_reweight_flip_rate(by, lambda rows: [1.0] * len(rows[0]["worldMix"]),
+                                           baseline="played")
+    print(f"uniform-mix argmax != played row: {f}/{n} = {100 * rate:.1f}% (mix-sample rate)")
+    for conc in (8.0, 2.0, 0.5):
+        rate, f, n = belief_reweight_flip_rate(by, dirichlet_world_weights(conc), baseline="logged")
+        print(f"Dirichlet({conc}) noise control: {f}/{n} = {100 * rate:.1f}% flips")
+    with_sets = sum(1 for rows in by.values() if rows[0]["worldSets"])
+    print(f"decisions carrying worldSets: {with_sets}/{len(by)} "
+          f"(the belief reweighting needs them; see docs/belief-state-2026-08-27.md)")
 
 
 if __name__ == "__main__":

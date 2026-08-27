@@ -170,6 +170,20 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
     j["worldSeeds"] = r.worldSeeds;
     j["worldIterations"] = r.worldIterations;
     j["worldWeights"] = r.worldWeights;
+    // Step 7: the revealed opponent mons' sampled sets per world (empty
+    // until the live half fills DecisionReadout::worldSets).
+    nlohmann::json sets = nlohmann::json::array();
+    for (const auto& world : r.worldSets) {
+        nlohmann::json mons = nlohmann::json::array();
+        for (const auto& s : world) {
+            mons.push_back({{"species", s.species},
+                            {"role", s.role},
+                            {"item", s.item},
+                            {"ability", s.ability}});
+        }
+        sets.push_back(std::move(mons));
+    }
+    j["worldSets"] = std::move(sets);
     j["vetoedSwitches"] = r.vetoedSwitches;
     write(j.dump());
 }
