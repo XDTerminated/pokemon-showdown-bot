@@ -33,6 +33,7 @@ endif()
 add_library(bot_core STATIC
     src/battle/battle_state.cpp
     src/battle/calc.cpp
+    src/battle/opponent_belief.cpp
     src/battle/opponent_model.cpp
     src/battle/request.cpp
     src/bot/agent/effective_agent.cpp
@@ -110,6 +111,7 @@ bot_test(mcts-test mcts_test.cpp)
 bot_test(policy-prior-test policy_prior_test.cpp)
 bot_test(request-test request_test.cpp)
 bot_test(protocol-test protocol_test.cpp)
+bot_test(belief-test belief_test.cpp)
 
 add_executable(send-queue-test tests/send_queue_test.cpp src/net/send_queue.cpp)
 target_include_directories(send-queue-test PRIVATE src)
@@ -152,3 +154,8 @@ target_link_libraries(turn-fidelity PRIVATE bot_core)
 
 add_executable(think-calibration tools/think_calibration.cpp)
 target_link_libraries(think-calibration PRIVATE bot_core)
+
+# Step 7 offline gate: the opponent belief state scored against the eventual
+# reveals of the replay corpus (docs/belief-state-2026-08-27.md).
+add_executable(belief-eval tools/belief_eval.cpp)
+target_link_libraries(belief-eval PRIVATE bot_core)
