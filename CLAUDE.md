@@ -195,8 +195,17 @@ merged: **fix34 = ab/bin/botFix34.exe (git eb2b6b3, SHA-256 prefix
 the prior's string features now dominate). Step 7a (belief state, offline
 half) DONE: item NLL -8% / role -3% / ability -2% vs the uniform sampler
 (docs/belief-state-2026-08-27.md) — under the 10% lane bar, so the live half
-is a paired-run EXPERIMENT. Queued behind the paired run: gauntlets fix33 vs
-fix32 and fix34 vs fix33 (both must read even). Now: Step 7 live work (gate
+is a paired-run EXPERIMENT. Step 7 code DONE and merged (bb000ec), all
+behind config gates defaulting OFF (docs/gates.md): `gate_belief` (live
+BeliefTracker in BattleState, worldSets logged; belief-flip 3.2% overall /
+11% on evidence decisions), `gate_tree_replacement` (faint replacement +
+pivot target as forced-choice tree nodes / solver enumeration),
+`gate_shared_tree` (one information-set MCTS tree over the K worlds,
+root-parallel replicas: T=4 banks ~2.7x iterations), `gate_interior_rm`.
+Golden pins per flag in docs/golden-pins/. Queued measurements (pool legs via
+`ab/run-ab.ps1 -ExtraConfigA`, then paired #2/#3): gauntlets fix33 vs fix32
+and fix34 vs fix33 (must read even), the pre-registered gate-off legs (gKO
+first), fix34+each new flag vs fix34. Remaining Step 7 text (gate
 off-experiments, belief state, shared tree — each its own paired run).
 Everything RESOLVED before today is in `docs/history.md`; the plan is
 `docs/master-plan-2026-08-26.md`; what the model does not do is
