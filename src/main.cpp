@@ -1,6 +1,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <mutex>
@@ -14,6 +15,7 @@
 #include "net/login_retry.h"
 #include "net/showdown_client.h"
 #include "util/config.h"
+#include "version.h"
 
 namespace {
 
@@ -23,6 +25,27 @@ void handleSignal(int) {
     g_running = false;
 }
 
+// The randbats sets change with every Showdown update; a bot modelling
+// last month's sets mispredicts levels and movepools (the 2026-08-26
+// mechanics audit found 6 levels + 6 movepools stale after 25 days).
+// scripts/update-data.ps1 refreshes them; this only nags.
+constexpr int kDataMaxAgeDays = 45;
+
+void warnIfDataStale(const std::string& dataDir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto path = fs::path(dataDir) / "gen9randombattle.json";
+    const auto mtime = fs::last_write_time(path, ec);
+    if (ec) return;
+    const auto age = fs::file_time_type::clock::now() - mtime;
+    const auto days = std::chrono::duration_cast<std::chrono::hours>(age).count() / 24;
+    if (days > kDataMaxAgeDays) {
+        std::cerr << "[data] WARNING: " << path.string() << " is " << days
+                  << " days old (limit " << kDataMaxAgeDays
+                  << "); run scripts/update-data.ps1\n";
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -30,6 +53,11 @@ int main(int argc, char** argv) {
     std::cout << std::unitbuf;
     std::cerr << std::unitbuf;
 
+    if (argc > 1 && std::string(argv[1]) == "--version") {
+        std::cout << "showdown-bot " << BOT_VERSION << " (" << BOT_GIT_HASH << ", "
+                  << BOT_BUILD_TYPE << ")\n";
+        return 0;
+    }
     const std::string configPath = argc > 1 ? argv[1] : "config/config.json";
 
     Config cfg;
@@ -50,6 +78,8 @@ int main(int argc, char** argv) {
     std::cout << "[data] Loaded " << dex.speciesCount() << " species, " << dex.moveCount()
               << " moves, " << dex.randbatsCount() << " randbats sets, " << dex.itemCount()
               << " items, " << dex.abilityCount() << " abilities\n";
+    std::cout << "[data] build " << BOT_GIT_HASH << " (" << BOT_BUILD_TYPE << ")\n";
+    warnIfDataStale(cfg.data_dir);
 
     ix::initNetSystem();  // WSAStartup on Windows
 

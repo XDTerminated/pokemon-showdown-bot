@@ -5,6 +5,11 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# "Warning-free" is the commit bar (CLAUDE.md); -DBOT_WERROR=ON makes the
+# compiler enforce it. Opt-in so a new compiler version cannot break the
+# build of a frozen lineage binary.
+option(BOT_WERROR "Treat warnings as errors" OFF)
+
 find_package(ixwebsocket CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 
@@ -50,7 +55,24 @@ target_link_libraries(bot_core PUBLIC nlohmann_json::nlohmann_json)
 # tree compiled at the compiler default until the 2026-08-26 audit.
 if(NOT MSVC)
     target_compile_options(bot_core PUBLIC -Wall -Wextra -Wshadow)
+    if(BOT_WERROR)
+        target_compile_options(bot_core PUBLIC -Werror)
+    endif()
 endif()
+
+# version.h (BOT_GIT_HASH) is regenerated on every build by the
+# cmake/GitVersion.cmake script; configure_file inside it only rewrites
+# the header when the hash changed, so nothing recompiles needlessly.
+set(BOT_VERSION_DIR ${CMAKE_BINARY_DIR}/generated)
+add_custom_target(bot_version
+    COMMAND ${CMAKE_COMMAND}
+        -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+        -DOUTPUT_FILE=${BOT_VERSION_DIR}/version.h
+        -DPROJECT_VERSION=${PROJECT_VERSION}
+        -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+        -P ${CMAKE_SOURCE_DIR}/cmake/GitVersion.cmake
+    BYPRODUCTS ${BOT_VERSION_DIR}/version.h
+    COMMENT "Refreshing version.h from git")
 
 add_executable(showdown-bot
     src/main.cpp
@@ -60,6 +82,8 @@ add_executable(showdown-bot
     src/net/showdown_client.cpp
 )
 target_link_libraries(showdown-bot PRIVATE bot_core ixwebsocket::ixwebsocket)
+target_include_directories(showdown-bot PRIVATE ${BOT_VERSION_DIR})
+add_dependencies(showdown-bot bot_version)
 
 enable_testing()
 
