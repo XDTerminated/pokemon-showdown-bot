@@ -53,7 +53,7 @@ void setTerrain(SimState& st, data::Terrain t, int turns = 5) {
 
 void consumeItem(SimMon& m) {
     // Harvest remembers an eaten berry.
-    if (m.c.item.size() > 5 && m.c.item.compare(m.c.item.size() - 5, 5, "berry") == 0) {
+    if (data::isBerryItem(m.c.item)) {
         m.consumedBerry = m.c.item;
     }
     m.c.item.clear();
@@ -100,7 +100,7 @@ void applySelfBoosts(SimMon& m, int atk, int def, int spa, int spd, int spe, int
 void applyForeignBoosts(SimMon& target, SimMon* source, int atk, int def, int spa, int spd,
                         int spe) {
     if (target.substitute) return;
-    const std::string& ab = target.c.ability;
+    const data::AbilityId ab = target.c.ability;
     const bool blocksDrops = ab == "clearbody" || ab == "whitesmoke" || ab == "fullmetalbody";
     int amounts[5] = {atk, def, spa, spd, spe};
     int* stages[5] = {&target.c.boosts.atk, &target.c.boosts.def, &target.c.boosts.spa,
@@ -142,7 +142,7 @@ void applyForeignBoosts(SimMon& target, SimMon* source, int atk, int def, int sp
 
 void intimidate(SimMon& opp, SimMon& source) {
     if (opp.fainted()) return;
-    const std::string& ab = opp.c.ability;
+    const data::AbilityId ab = opp.c.ability;
     if (ab == "innerfocus" || ab == "owntempo" || ab == "oblivious" || ab == "scrappy") return;
     if (ab == "guarddog") {
         opp.c.boosts.atk = clampStage(opp.c.boosts.atk + 1);
@@ -834,7 +834,7 @@ bool applyMove(SimState& st, bool ours, data::MoveId moveId, const data::Dex& de
     // executes into the immunity (act chance, Protect); a miss is not rolled
     // - the immunity is checked before accuracy on the server.
     if (est.maxDamage <= 0 && !defender.fainted()) {
-        const std::string& da = defender.c.ability;
+        const data::AbilityId da = defender.c.ability;
         const data::Type mt = move->type;
         const bool executes = dice.sampled() ? !(protectChance > 0 && dice.chance(protectChance))
                                              : (dice.forceAct || actChance >= 0.5) &&
@@ -1055,7 +1055,7 @@ bool applyMove(SimState& st, bool ours, data::MoveId moveId, const data::Dex& de
     // Berserk +1 SpA / Anger Shell +1 Atk,SpA,Spe -1 Def,SpD when the hit
     // crosses 50%. (dmg is 0 when a Substitute took the hit.)
     if (dmg > 0 && connected && !defender.fainted()) {
-        const std::string& da = defender.c.ability;
+        const data::AbilityId da = defender.c.ability;
         const data::Type mt = move->type;
         const bool physicalHit = move->category == data::MoveCategory::Physical;
         if (da == "justified" && mt == data::Type::Dark) {
@@ -1086,7 +1086,7 @@ bool applyMove(SimState& st, bool ours, data::MoveId moveId, const data::Dex& de
         // type-immunity read uses a blank MoveData.
         if (hitReactionChance(attacker, defender, *move) && dice.sampled()) {
             static const data::MoveData kNoMove;
-            const std::string& ua = attacker.c.ability;
+            const data::AbilityId ua = attacker.c.ability;
             if (move->makesContact && !attacker.fainted()) {
                 if (da == "flamebody" && dice.chance(0.3)) {
                     inflictStatus(attacker, data::Status::Brn, kNoMove, defender, st, dice.rng,
@@ -1307,7 +1307,7 @@ bool applyMove(SimState& st, bool ours, data::MoveId moveId, const data::Dex& de
     // Neigh +1 SpA, Beast Boost +1 to the best raw stat (4 of 10 audited
     // losses were snowballs the sim priced at zero).
     if (defender.fainted() && !attacker.fainted()) {
-        const std::string& ab = attacker.c.ability;
+        const data::AbilityId ab = attacker.c.ability;
         auto& b = attacker.c.boosts;
         if (ab == "moxie" || ab == "chillingneigh" || ab == "asoneglastrier") {
             b.atk = clampStage(b.atk + 1);
@@ -1430,7 +1430,7 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
         m.moves = mirror.moves;
         m.c.ability = mirror.c.ability;
     }
-    const std::string& ab = m.c.ability;
+    const data::AbilityId ab = m.c.ability;
     // Slow Start: 5 turns of halved Atk / Spe from every entry.
     if (ab == "slowstart") {
         m.slowStartTurns = 5;
@@ -1750,7 +1750,7 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
         static const data::MoveData kNoMove;  // no move carries the status
         const data::Status st2 =
             m.c.heldItem() == "flameorb" ? data::Status::Brn : data::Status::Tox;
-        if (!statusImmune(m, kNoMove, st2, dex, "", st.terrain, st.weather)) {
+        if (!statusImmune(m, kNoMove, st2, dex, data::AbilityId(), st.terrain, st.weather)) {
             if (m.c.heldItem() == "lumberry") {
                 consumeItem(m);
             } else {

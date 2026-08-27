@@ -191,7 +191,20 @@ public:
     // draws uniformly over every species the format can generate.
     const std::unordered_map<std::string, RandbatsSet>& allRandbats() const { return randbats_; }
     const ItemData* item(const std::string& nameOrId) const;
+    const ItemData* item(const char* nameOrId) const { return item(std::string(nameOrId)); }
+    const ItemData* item(ItemId id) const {
+        const auto it = itemsBySym_.find(id.h);
+        return it != itemsBySym_.end() ? it->second : (id.empty() ? nullptr : item(id.str()));
+    }
     const AbilityData* ability(const std::string& nameOrId) const;
+    const AbilityData* ability(const char* nameOrId) const {
+        return ability(std::string(nameOrId));
+    }
+    const AbilityData* ability(AbilityId id) const {
+        const auto it = abilitiesBySym_.find(id.h);
+        return it != abilitiesBySym_.end() ? it->second
+                                           : (id.empty() ? nullptr : ability(id.str()));
+    }
 
     // Combined multiplier of attackType into a defender's type list
     // (0, 0.25, 0.5, 1, 2, or 4). Unknown types count as neutral.
@@ -241,6 +254,8 @@ private:
     std::unordered_map<std::string, Species> species_;
     std::unordered_map<std::string, MoveData> moves_;
     std::unordered_map<uint32_t, const MoveData*> movesBySym_;  // id + name hashes
+    std::unordered_map<uint32_t, const ItemData*> itemsBySym_;
+    std::unordered_map<uint32_t, const AbilityData*> abilitiesBySym_;
     std::unordered_map<std::string, RandbatsSet> randbats_;
     std::unordered_map<std::string, ItemData> items_;
     std::unordered_map<std::string, AbilityData> abilities_;

@@ -1,51 +1,94 @@
 #include "data/ids.h"
 
+#include <atomic>
+#include <deque>
+#include <memory>
 #include <mutex>
-#include <shared_mutex>
 #include <stdexcept>
-#include <unordered_map>
 
 namespace data {
 
 namespace detail {
 
 namespace {
-std::shared_mutex& symMutex() {
-    static std::shared_mutex m;
-    return m;
-}
-std::unordered_map<uint64_t, std::string>& symTable() {
-    static std::unordered_map<uint64_t, std::string> t;
+
+// Write-once, lock-free-to-read intern table: an open-addressing array of
+// (namespace|hash, string*) slots. Writers (the dex loader, the protocol
+// boundary) serialise on a mutex and publish a slot's key with release
+// semantics AFTER its string pointer; readers (Sym::str() from every search
+// thread) probe with acquire loads and never block. Strings live in a deque
+// so their addresses are stable. Capacity is fixed: ~5k names fill a
+// fraction of it; a full table throws rather than resizing under readers.
+constexpr size_t kSlotBits = 17;
+constexpr size_t kSlots = size_t{1} << kSlotBits;  // 131072
+constexpr uint64_t kEmpty = 0;
+
+struct Slot {
+    std::atomic<uint64_t> key{kEmpty};
+    std::atomic<const std::string*> value{nullptr};
+};
+
+struct Table {
+    std::unique_ptr<Slot[]> slots{new Slot[kSlots]};
+    std::deque<std::string> storage;
+    std::mutex writeMutex;
+    size_t used = 0;
+};
+
+Table& table() {
+    static Table t;
     return t;
 }
-uint64_t key(int ns, uint32_t h) {
-    return (static_cast<uint64_t>(ns) << 32) | h;
+
+uint64_t keyOf(int ns, uint32_t h) {
+    return (static_cast<uint64_t>(ns + 1) << 32) | h;  // never kEmpty: ns + 1 >= 1
 }
+
+size_t firstProbe(uint64_t key) {
+    // Spread the 32-bit hash over the table; the namespace lands in the high
+    // bits so the same hash in two namespaces starts at different slots.
+    const uint64_t x = key * 0x9E3779B97F4A7C15ull;
+    return static_cast<size_t>(x >> (64 - kSlotBits));
+}
+
 }  // namespace
 
 const std::string& symName(int ns, uint32_t h) {
-    static const std::string kEmpty;
+    static const std::string kEmptyString;
     static const std::string kUnknown = "?";
-    if (h == 0) return kEmpty;
-    std::shared_lock lock(symMutex());
-    const auto& t = symTable();
-    const auto it = t.find(key(ns, h));
-    return it == t.end() ? kUnknown : it->second;
+    if (h == 0) return kEmptyString;
+    const Table& t = table();
+    const uint64_t key = keyOf(ns, h);
+    for (size_t i = firstProbe(key), n = 0; n < kSlots; i = (i + 1) & (kSlots - 1), ++n) {
+        const uint64_t k = t.slots[i].key.load(std::memory_order_acquire);
+        if (k == kEmpty) return kUnknown;
+        if (k == key) return *t.slots[i].value.load(std::memory_order_acquire);
+    }
+    return kUnknown;
 }
 
 void symIntern(int ns, uint32_t h, std::string_view s) {
-    {
-        std::shared_lock lock(symMutex());
-        const auto& t = symTable();
-        const auto it = t.find(key(ns, h));
-        if (it != t.end()) {
-            if (it->second == s) return;
-            throw std::runtime_error("symbol hash collision: '" + it->second + "' vs '" +
-                                     std::string(s) + "'");
+    Table& t = table();
+    const uint64_t key = keyOf(ns, h);
+    const std::lock_guard<std::mutex> lock(t.writeMutex);
+    for (size_t i = firstProbe(key), n = 0; n < kSlots; i = (i + 1) & (kSlots - 1), ++n) {
+        const uint64_t k = t.slots[i].key.load(std::memory_order_acquire);
+        if (k == key) {
+            const std::string& have = *t.slots[i].value.load(std::memory_order_acquire);
+            if (have == s) return;
+            throw std::runtime_error("symbol hash collision: '" + have + "' vs '" + std::string(s) +
+                                     "'");
+        }
+        if (k == kEmpty) {
+            if (t.used + 1 > kSlots / 2) throw std::runtime_error("symbol table full");
+            t.storage.emplace_back(s);
+            t.slots[i].value.store(&t.storage.back(), std::memory_order_release);
+            t.slots[i].key.store(key, std::memory_order_release);
+            ++t.used;
+            return;
         }
     }
-    std::unique_lock lock(symMutex());
-    symTable().emplace(key(ns, h), std::string(s));
+    throw std::runtime_error("symbol table full");
 }
 
 }  // namespace detail

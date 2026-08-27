@@ -410,8 +410,15 @@ void Dex::loadTypeChart(const std::string& dataDir) {
 void Dex::indexSymbols() {
     for (auto& [id, m] : moves_) {
         movesBySym_[MoveId::intern(id).h] = &m;
-        const MoveId byName = MoveId::intern(m.name);
-        movesBySym_.emplace(byName.h, &m);
+        movesBySym_.emplace(MoveId::intern(m.name).h, &m);
+    }
+    for (auto& [id, it] : items_) {
+        itemsBySym_[ItemId::intern(id).h] = &it;
+        itemsBySym_.emplace(ItemId::intern(it.name).h, &it);
+    }
+    for (auto& [id, ab] : abilities_) {
+        abilitiesBySym_[AbilityId::intern(id).h] = &ab;
+        abilitiesBySym_.emplace(AbilityId::intern(ab.name).h, &ab);
     }
 }
 

@@ -389,8 +389,9 @@ private:
     std::string entryLines(int side, size_t idx) const {
         const search::SimMon& m = sideOf(truth_, side).mons[idx];
         std::string out;
-        if (announcedOnEntry(m.c.ability)) {
-            out += "|-ability|" + ident(side, idx) + "|" + abilityName(dex_, m.c.ability) + "\n";
+        if (announcedOnEntry(m.c.ability.str())) {
+            out +=
+                "|-ability|" + ident(side, idx) + "|" + abilityName(dex_, m.c.ability.str()) + "\n";
         }
         if (m.c.item == "airballoon") out += "|-item|" + ident(side, idx) + "|Air Balloon\n";
         return out;
@@ -425,7 +426,7 @@ private:
                    condition(b) + "\n";
             if (b.c.hpPercent > a.c.hpPercent && onField &&
                 (b.c.item == "leftovers" || b.c.item == "blacksludge")) {
-                out += "|-item|" + id + "|" + itemName(dex_, b.c.item) + "\n";
+                out += "|-item|" + id + "|" + itemName(dex_, b.c.item.str()) + "\n";
             }
         }
         if (a.c.status != b.c.status) {
@@ -449,7 +450,7 @@ private:
             vol(encA, b.encored, "Encore");
         }
         if (!a.c.item.empty() && a.c.item != b.c.item) {
-            out += "|-enditem|" + id + "|" + itemName(dex_, a.c.item) + "\n";
+            out += "|-enditem|" + id + "|" + itemName(dex_, a.c.item.str()) + "\n";
         }
         return out;
     }
@@ -538,8 +539,8 @@ private:
             }
             slot.active = i == s.active;
             slot.moves = data::names(m.moves);
-            slot.item = m.c.itemGone ? "" : m.c.item;
-            slot.ability = m.c.ability;
+            slot.item = m.c.itemGone ? std::string() : m.c.item.str();
+            slot.ability = m.c.ability.str();
             slot.teraType = std::string(data::typeName(
                 m.c.teraType == data::Type::None ? m.pendingTeraType : m.c.teraType));
             slot.terastallized = m.c.teraType != data::Type::None;

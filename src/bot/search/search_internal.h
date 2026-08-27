@@ -70,7 +70,7 @@ inline int spikesDamage(int layers) {
 // terrain (Misty blocks every status, Electric blocks sleep, on grounded
 // targets) all count.
 inline bool statusImmune(const SimMon& target, const data::MoveData& move, data::Status st,
-                         const data::Dex& dex, const std::string& userAbility = "",
+                         const data::Dex& dex, data::AbilityId userAbility = data::AbilityId(),
                          data::Terrain terrain = data::Terrain::None,
                          data::Weather weather = data::Weather::None) {
     const data::TypeList types = effectiveTypes(target.c);
@@ -84,7 +84,7 @@ inline bool statusImmune(const SimMon& target, const data::MoveData& move, data:
     if (st == data::Status::Brn && hasType(types, data::Type::Fire)) return true;
     if (st == data::Status::Par && hasType(types, data::Type::Electric)) return true;
     if (st == data::Status::Frz && hasType(types, data::Type::Ice)) return true;
-    const std::string& a = target.c.ability;
+    const data::AbilityId a = target.c.ability;
     if (a == "purifyingsalt" || a == "comatose") return true;
     if (a == "leafguard" && weather == data::Weather::SunnyDay) return true;
     if (a == "shieldsdown" && target.c.hpPercent > 50) return true;
@@ -143,8 +143,8 @@ inline double actionPriority(const SimSide& side, const Action& a, const data::D
 inline bool hitReactionChance(const SimMon& user, const SimMon& target,
                               const data::MoveData& move) {
     if (move.category == data::MoveCategory::Status) return false;
-    const std::string& ta = target.c.ability;
-    const std::string& ua = user.c.ability;
+    const data::AbilityId ta = target.c.ability;
+    const data::AbilityId ua = user.c.ability;
     if (move.makesContact) {
         if (ta == "flamebody" || ta == "static" || ta == "poisonpoint") return true;
         if (ta == "effectspore" && !hasType(effectiveTypes(user.c), data::Type::Grass) &&
@@ -169,7 +169,7 @@ inline bool isTrappedBy(const SimMon& active, const SimMon* trapper) {
     const data::TypeList types = effectiveTypes(active.c);
     if (hasType(types, data::Type::Ghost)) return false;
     if (active.c.heldItem() == "shedshell") return false;
-    const std::string& ab = trapper->c.ability;
+    const data::AbilityId ab = trapper->c.ability;
     if (ab == "shadowtag") return active.c.ability != "shadowtag";
     if (ab == "arenatrap") return isGrounded(active);
     if (ab == "magnetpull") return hasType(types, data::Type::Steel);
@@ -289,7 +289,10 @@ inline bool statusMoveFails(const SimState& s, bool ours, data::MoveId moveId,
     if (moveId == "clangoroussoul" && user.c.hpPercent <= 33) return true;
     if (moveId == "rest") {
         if (user.c.hpPercent >= 100) return true;
-        if (statusImmune(user, move, data::Status::Slp, dex, "", s.terrain, s.weather)) return true;
+        if (statusImmune(user, move, data::Status::Slp, dex, data::AbilityId(), s.terrain,
+                         s.weather)) {
+            return true;
+        }
     }
     return false;
 }

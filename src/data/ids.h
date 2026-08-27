@@ -291,6 +291,25 @@ using MoveList = FixedVec<MoveId, kMaxMoveUnion>;
 // Our-side-only lists that never exceed a real move set.
 using MoveList4 = FixedVec<MoveId, 4>;
 
+// Item classes the old string code tested by suffix ("...plate", "...mask",
+// "...berry"): the data's members, so the calc needs no dex or string.
+inline bool isPlateItem(ItemId it) {
+    return it == "dracoplate" || it == "dreadplate" || it == "earthplate" || it == "fistplate" ||
+           it == "flameplate" || it == "icicleplate" || it == "insectplate" || it == "ironplate" ||
+           it == "meadowplate" || it == "mindplate" || it == "pixieplate" || it == "skyplate" ||
+           it == "splashplate" || it == "spookyplate" || it == "stoneplate" || it == "toxicplate" ||
+           it == "zapplate";
+}
+inline bool isMaskItem(ItemId it) {
+    return it == "cornerstonemask" || it == "hearthflamemask" || it == "wellspringmask";
+}
+// Any berry in data/items.json (Harvest re-issues it). Checked by spelling:
+// the list is long and this only runs when an item is consumed.
+inline bool isBerryItem(ItemId it) {
+    const std::string& s = it.str();
+    return s.size() > 5 && s.compare(s.size() - 5, 5, "berry") == 0;
+}
+
 inline std::vector<std::string> names(const MoveList& moves) {
     std::vector<std::string> out;
     for (const MoveId m : moves) out.push_back(m.str());

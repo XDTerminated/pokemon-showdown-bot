@@ -28,7 +28,7 @@ double boostValue(int stage, double weight) {
 double statusValue(const SimMon& m) {
     const data::Status st = m.c.status;
     if (st == data::Status::None) return 0;
-    const std::string& a = m.c.ability;
+    const data::AbilityId a = m.c.ability;
     if (st == data::Status::Frz) return -40;
     if (st == data::Status::Tox || st == data::Status::Psn) {
         if (a == "poisonheal") return 15;  // status abusers WANT their status

@@ -40,13 +40,13 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
     }
 
     // Worst case over the offensive items they might still hold.
-    std::vector<std::string> itemCandidates{baseAttacker.item};
+    std::vector<std::string> itemCandidates{baseAttacker.item.str()};
     if (baseAttacker.item.empty()) {
         for (const char* offensive : {"lifeorb", "choiceband", "choicespecs"}) {
             if (contains(predicted.possibleItems, offensive)) itemCandidates.push_back(offensive);
         }
     }
-    std::vector<std::string> abilityCandidates{baseAttacker.ability};
+    std::vector<std::string> abilityCandidates{baseAttacker.ability.str()};
     if (baseAttacker.ability.empty()) {
         for (const auto& a : predicted.possibleAbilities) abilityCandidates.push_back(a);
     }
@@ -119,13 +119,13 @@ DamageEstimate SmartAgent::ourDamage(const Combatant& attacker, const battle::Ob
 
     // Pessimistic over their possible defensive abilities/items, so
     // "guaranteed KO" stays guaranteed.
-    std::vector<std::string> abilityCandidates{baseDefender.ability};
+    std::vector<std::string> abilityCandidates{baseDefender.ability.str()};
     if (baseDefender.ability.empty()) {
         for (const auto& a : predicted.possibleAbilities) abilityCandidates.push_back(a);
     }
     // Focus Sash belongs here: a full-HP possible-Sash target is never a
     // provable OHKO (14 randbats sets carry one; the shortcut walked into it).
-    std::vector<std::string> itemCandidates{baseDefender.item};
+    std::vector<std::string> itemCandidates{baseDefender.item.str()};
     if (baseDefender.item.empty()) {
         for (const char* defensive : {"assaultvest", "eviolite", "airballoon", "focussash"}) {
             if (contains(predicted.possibleItems, defensive)) itemCandidates.push_back(defensive);

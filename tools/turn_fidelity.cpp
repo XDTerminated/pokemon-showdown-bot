@@ -553,8 +553,8 @@ private:
                 const battle::ObservedPokemon& real = team[a];
                 const SimMon& sim = s.mons[a];
                 const std::string who = sim.c.species + " (" +
-                                        (sim.c.item.empty() ? "-" : sim.c.item) + "/" +
-                                        (sim.c.ability.empty() ? "-" : sim.c.ability) + ")";
+                                        (sim.c.item.empty() ? "-" : sim.c.item.str()) + "/" +
+                                        (sim.c.ability.empty() ? "-" : sim.c.ability.str()) + ")";
                 const int realHp = real.fainted ? 0 : real.hpPercent();
                 const bool realFaint = real.fainted;
                 check("faint", realFaint == sim.fainted(),

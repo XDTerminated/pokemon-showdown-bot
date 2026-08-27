@@ -76,11 +76,12 @@ struct Gen {
             m.c.status = data::statusFromName(status());
         }
         if (!p.set->roles[0].items.empty() && coin(0.5)) {
-            m.c.item = p.set->roles[0].items[0];
-            std::transform(m.c.item.begin(), m.c.item.end(), m.c.item.begin(), [](char ch) {
+            std::string item = p.set->roles[0].items[0];
+            std::transform(item.begin(), item.end(), item.begin(), [](char ch) {
                 return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
             });
-            m.c.item.erase(std::remove(m.c.item.begin(), m.c.item.end(), ' '), m.c.item.end());
+            item.erase(std::remove(item.begin(), item.end(), ' '), item.end());
+            m.c.item = data::ItemId::intern(item);
         }
         return m;
     }

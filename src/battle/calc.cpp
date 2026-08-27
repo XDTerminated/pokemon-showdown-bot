@@ -84,29 +84,40 @@ constexpr int kMod2 = 8192;
 //   - the move's identity and every field the calc consults: name (drives all
 //     the name-special-cased moves), type, category, basePower, priority,
 //     fixedDamage, damageIsLevel, expectedHits, variableMultihit, contact/
-//     bite/punch/slicing/pulse/bullet/sound flags, targetsFoe, and the
-//     secondary-effect chances (Sheer Force's hasSecondaryEffect())
+//     bite/punch/slicing/pulse/bullet/sound flags, targetsFoe, the
+//     secondary-effect chances (Sheer Force's hasSecondaryEffect()),
+//     willCrit / multiaccuracy / ignoreDefensive / ignoreAbility /
+//     hasSecondaries / isWind / hasCrashDamage / recoil-bearing, accuracy
+//     (multi-accuracy hit counts)
 //   - ctx: weather, terrain, defenderSwitchedIn, movesLast, attackerFallen,
 //     and the three screen booleans actually read off defenderSide
 // Deliberately EXCLUDED (documented, not oversight):
-//   - move.accuracy and the selfBoost*/inflictsStatus/heals/recoil/drain
-//     fields: estimateDamage never reads them (accuracy and side effects are
-//     applied by the callers)
+//   - the selfBoost*/inflictsStatus/heals/drain fields: estimateDamage
+//     never reads them (side effects are applied by the callers)
 //   - the Dex: one dex per process; type chart and species data are static
 //   - SideConditions beyond reflect/lightScreen/auroraVeil: hazards never
 //     enter the damage formula
-// 64-bit FNV-1a; collisions are astronomically unlikely and accepted.
+// 64-bit word mixer (below); collisions are astronomically unlikely and accepted.
 thread_local uint64_t g_estimateCalls = 0;
 thread_local uint64_t g_estimateMemoHits = 0;
 thread_local std::unordered_map<uint64_t, DamageEstimate> g_damageMemo;
 constexpr size_t kDamageMemoCap = 1u << 20;  // hard bound; cleared per search too
 
-// Word-at-a-time mixer (boost::hash_combine's 64-bit form). Byte-wise FNV-1a
-// cost more than the calc it was saving on simple matchups — the key covers
-// ~250 bytes, so the hash must chew 8 bytes per step to stay profitable.
+// Word-at-a-time mixer. Every step is a multiply-xorshift (the splitmix64
+// finalizer's shape) over the running state XOR the word: the boost
+// hash_combine form it replaced (h ^= w + C + (h<<6) + (h>>2)) has no
+// multiply, and with small-integer words (the POD state's enum / symbol
+// fields) two different combatants collided inside one search — golden
+// position 43 moved when the status word became an int. Verified against a
+// memo-off run (BOT_BENCH + CALC_MEMO_OFF): identical.
 struct Fnv1a {
     uint64_t h = 1469598103934665603ull;
-    void word(uint64_t w) { h ^= w + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); }
+    void word(uint64_t w) {
+        h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 29;
+        h *= 0xBF58476D1CE4E5B9ull;
+        h ^= h >> 32;
+    }
     void bytes(const void* p, size_t n) {
         const unsigned char* c = static_cast<const unsigned char*>(p);
         uint64_t w;
@@ -152,14 +163,10 @@ void hashCombatant(Fnv1a& k, const Combatant& c) {
     k.num(c.boosts.spa);
     k.num(c.boosts.spd);
     k.num(c.boosts.spe);
-    // Hashed by NAME (not the enum value): the word mixer below is the weak
-    // boost hash_combine form, and small-integer words in these slots
-    // collided within one search (golden position 43). Switching the key to
-    // ints needs a stronger mixer, verified against a memo-off run.
-    k.str(std::string(data::statusName(c.status)));
+    k.num(static_cast<int>(c.status));
     k.num(c.hpPercent);
-    k.str(c.ability);
-    k.str(c.item);
+    k.num(c.ability.h);
+    k.num(c.item.h);
     k.num(c.itemGone);  // distinct from item: two mons differ on Knock Off alone
     k.num(c.boosterActivated);
     k.num(c.nfe);
@@ -176,6 +183,11 @@ uint64_t damageKey(const Combatant& attacker, const Combatant& defender, const d
     Fnv1a k;
     hashCombatant(k, attacker);
     hashCombatant(k, defender);
+    // The calc dispatches its name-special cases on move.name, so the name is
+    // the move's identity here (a stable string, cheap to hash — no intern
+    // lookup). The per-move flags the calc reads are keyed explicitly below
+    // so a synthetic MoveData sharing a name (Beat Up's power copy) cannot
+    // alias one that differs only by a flag.
     k.str(move.name);
     k.num(static_cast<int>(move.type));
     k.num(static_cast<int>(move.category));
@@ -190,8 +202,12 @@ uint64_t damageKey(const Combatant& attacker, const Combatant& defender, const d
     k.real(move.secondaryChance);
     k.real(move.flinchChance);
     k.real(move.targetDropChance);
-    k.str(std::string(data::weatherName(ctx.weather)));  // by name: see hashCombatant
-    k.str(std::string(data::terrainName(ctx.terrain)));
+    k.num((move.willCrit << 7) | (move.multiaccuracy << 6) | (move.ignoreDefensive << 5) |
+          (move.ignoreAbility << 4) | (move.hasSecondaries << 3) | (move.isWind << 2) |
+          (move.hasCrashDamage << 1) | (move.recoilFraction > 0));
+    k.num(move.accuracy);  // per-hit accuracy of multi-accuracy moves
+    k.num(static_cast<int>(ctx.weather));
+    k.num(static_cast<int>(ctx.terrain));
     const bool reflect = ctx.defenderSide && ctx.defenderSide->reflect;
     const bool lightScreen = ctx.defenderSide && ctx.defenderSide->lightScreen;
     const bool auroraVeil = ctx.defenderSide && ctx.defenderSide->auroraVeil;
@@ -239,9 +255,8 @@ int typeModSteps(data::Type moveType, const data::MoveData& move, const Combatan
 // off), whatever string `item` still carries. Every item effect below reads
 // this, never `item` directly — the agent used to re-pin a knocked-off Scarf
 // as held and the consumers could not tell (S6).
-const std::string& heldItem(const Combatant& c) {
-    static const std::string none;
-    return c.itemGone ? none : c.item;
+data::ItemId heldItem(const Combatant& c) {
+    return c.itemGone ? data::ItemId() : c.item;
 }
 
 // The boosted stat is the highest raw stat, first in atk/def/spa/spd/spe
@@ -429,7 +444,7 @@ data::Type resolveMoveType(const data::MoveData& move, const Combatant& attacker
 // the damaging cases, but the sim's status-move path must consult this too.
 bool defenderImmuneToMove(const Combatant& defender, const data::MoveData& move,
                           data::Type moveType) {
-    const std::string& a = defender.ability;
+    const data::AbilityId a = defender.ability;
     if (moveType == data::Type::Ground &&
         (a == "levitate" || a == "eartheater" || heldItem(defender) == "airballoon")) {
         return true;
@@ -459,7 +474,7 @@ bool defenderImmuneToMove(const Combatant& defender, const data::MoveData& move,
 }
 
 bool weatherNegated(const Combatant& a, const Combatant& b) {
-    const auto negates = [](const std::string& ab) { return ab == "airlock" || ab == "cloudnine"; };
+    const auto negates = [](data::AbilityId ab) { return ab == "airlock" || ab == "cloudnine"; };
     return negates(a.ability) || negates(b.ability);
 }
 
@@ -510,13 +525,13 @@ namespace {
 // (server: MB Iron Head vs Wo-Chien 67-79 either way; MB Crunch vs Shadow
 // Shield Lunala stays halved). Items (Air Balloon) always apply.
 bool ignoresAbility(const Combatant& attacker, const data::MoveData& move) {
-    const std::string& a = attacker.ability;
+    const data::AbilityId a = attacker.ability;
     if (a == "moldbreaker" || a == "teravolt" || a == "turboblaze") return true;
     return move.ignoreAbility;  // Sunsteel Strike / Moongeist Beam / Photon Geyser
 }
 
 bool abilityBroken(const Combatant& attacker, const data::MoveData& move,
-                   const std::string& defenderAbility, const data::Dex& dex) {
+                   data::AbilityId defenderAbility, const data::Dex& dex) {
     if (defenderAbility.empty() || !ignoresAbility(attacker, move)) return false;
     const data::AbilityData* ad = dex.ability(defenderAbility);
     return ad != nullptr && ad->breakable;
@@ -525,8 +540,8 @@ bool abilityBroken(const Combatant& attacker, const data::MoveData& move,
 // Type-boosting held items: 1.2x base power on moves of the listed type.
 // Species-locked items (plates, masks, the Origin-forme orbs, Soul Dew) only
 // appear on their species in randbats, so no species check is needed here.
-data::Type itemBoostedType(const std::string& item) {
-    static const std::unordered_map<std::string, data::Type> kTable = {
+data::Type itemBoostedType(data::ItemId item) {
+    static const std::unordered_map<data::ItemId, data::Type> kTable = {
         {"dracoplate", data::Type::Dragon},  {"flameplate", data::Type::Fire},
         {"earthplate", data::Type::Ground},  {"fistplate", data::Type::Fighting},
         {"meadowplate", data::Type::Grass},  {"toxicplate", data::Type::Poison},
@@ -555,14 +570,10 @@ data::Type itemBoostedType(const std::string& item) {
 // Rusted weapons, Booster Energy on a Paradox mon. Sticky Hold likewise.
 bool itemUnremovableImpl(const Combatant& d) {
     if (d.ability == "stickyhold") return true;
-    const std::string& it = heldItem(d);
+    const data::ItemId it = heldItem(d);
     if (it.empty()) return false;
-    const auto endsWith = [&](const char* suffix) {
-        const size_t n = std::strlen(suffix);
-        return it.size() >= n && it.compare(it.size() - n, n, suffix) == 0;
-    };
-    if (endsWith("plate") && d.species.rfind("Arceus", 0) == 0) return true;
-    if (endsWith("mask") && d.species.rfind("Ogerpon", 0) == 0) return true;
+    if (data::isPlateItem(it) && d.species.rfind("Arceus", 0) == 0) return true;
+    if (data::isMaskItem(it) && d.species.rfind("Ogerpon", 0) == 0) return true;
     if (it == "rustedsword" || it == "rustedshield") return true;
     if (it == "adamantcrystal" || it == "lustrousglobe" || it == "griseouscore") return true;
     if (it == "boosterenergy") return true;  // only Paradox mons hold it
@@ -673,8 +684,8 @@ int attackStat(const Combatant& attacker, const Combatant& defender, data::Type 
     // boosts. Always the attacker's own — see above.
     int atkMod = kUnit;
     {
-        const std::string& srcAbility = attacker.ability;
-        const std::string& srcItem = heldItem(attacker);
+        const data::AbilityId srcAbility = attacker.ability;
+        const data::ItemId srcItem = heldItem(attacker);
         if (physical && (srcAbility == "hugepower" || srcAbility == "purepower")) {
             atkMod = chainMod(atkMod, kMod2);
         }
@@ -857,9 +868,7 @@ int finalBasePower(const data::MoveData& move, const Combatant& attacker, const 
     {
         const data::Type boosted = itemBoostedType(heldItem(attacker));
         const bool mask =
-            heldItem(attacker).size() > 4 &&
-            heldItem(attacker).compare(heldItem(attacker).size() - 4, 4, "mask") == 0 &&
-            attacker.species.rfind("Ogerpon", 0) == 0;
+            data::isMaskItem(heldItem(attacker)) && attacker.species.rfind("Ogerpon", 0) == 0;
         const bool soulDew = heldItem(attacker) == "souldew" &&
                              (moveType == data::Type::Psychic || moveType == data::Type::Dragon);
         const bool originOrb =

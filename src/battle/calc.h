@@ -37,8 +37,8 @@ struct Combatant {
     Boosts boosts;
     data::Status status = data::Status::None;  // Brn halves physical attack damage
     int hpPercent = 100;                       // current HP as % of max
-    std::string ability;                       // ability id, "" if unknown
-    std::string item;                          // item id, "" if none/unknown
+    data::AbilityId ability;                   // ability id, empty if unknown
+    data::ItemId item;                         // item id, empty if none/unknown
     // An empty `item` is AMBIGUOUS on the opponent's side: it means "none OR
     // not yet pinned down", and in randbats every set carries one. This says
     // we positively KNOW the mon is holding nothing — its item was consumed or
@@ -52,10 +52,7 @@ struct Combatant {
     // weather rocks, White Herb, Power Herb, Binding Band, Shed Shell) reads
     // this, so a knocked-off item never keeps acting because a root builder
     // left its NAME in `item`.
-    const std::string& heldItem() const {
-        static const std::string kNone;
-        return itemGone ? kNone : item;
-    }
+    data::ItemId heldItem() const { return itemGone ? data::ItemId() : item; }
     // Booster Energy already consumed on entry: the Protosynthesis / Quark
     // Drive boost persists until the mon leaves even though the item is gone.
     bool boosterActivated = false;

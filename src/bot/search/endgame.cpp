@@ -54,8 +54,8 @@ struct Hasher {
 // SideConditions must be added here too. The sizes are this toolchain's
 // (msys2 ucrt64 g++, libstdc++, x64); update them WITH the hash.
 #if defined(__GLIBCXX__) && defined(_WIN64)
-static_assert(sizeof(battle::calc::Combatant) == 192, "Combatant changed: update hashSide");
-static_assert(sizeof(SimMon) == 664, "SimMon changed: update hashSide");
+static_assert(sizeof(battle::calc::Combatant) == 136, "Combatant changed: update hashSide");
+static_assert(sizeof(SimMon) == 544, "SimMon changed: update hashSide");
 static_assert(sizeof(SimSide) == 112, "SimSide changed: update hashSide");
 static_assert(sizeof(battle::SideConditions) == 44, "SideConditions changed: update hashSide");
 #endif
@@ -101,7 +101,7 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.str(m.chargingMove.str());
         k.num(m.transformed);  // the snapshot itself is implied by the species
         k.num(m.bondTriggered);
-        k.str(m.consumedBerry);
+        k.str(m.consumedBerry.str());
         k.num(m.lastHitPercent);
         k.num(m.lastHitPhysical);
         k.num(m.c.timesAttacked);
@@ -128,8 +128,8 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.num(static_cast<int64_t>(m.roostTypes.size()));
         for (const data::Type t : m.roostTypes) k.str(data::typeName(t));
         k.str(data::typeName(m.c.teraType));
-        k.str(m.c.ability);
-        k.str(m.c.item);
+        k.str(m.c.ability.str());
+        k.str(m.c.item.str());
         // Impostor rewrites stats and moves on switch-in.
         k.num(m.c.stats.atk);
         k.num(m.c.stats.def);

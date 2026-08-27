@@ -41,7 +41,7 @@ inline bool isPivotMove(data::MoveId id) {
            id == "teleport" || id == "batonpass" || id == "shedtail" || id == "chillyreception";
 }
 
-inline bool isChoiceItem(const std::string& item) {
+inline bool isChoiceItem(data::ItemId item) {
     return item == "choiceband" || item == "choicespecs" || item == "choicescarf";
 }
 
@@ -223,12 +223,12 @@ struct SimMon {
     battle::calc::Stats preTransformStats;
     data::TypeList preTransformTypes;
     data::MoveList preTransformMoves;
-    std::string preTransformAbility;
+    data::AbilityId preTransformAbility;
     // Battle Bond fired (once per battle): +1 Atk / SpA / Spe on a KO.
     bool bondTriggered = false;
     // The berry this mon consumed (Harvest re-issues it: certain in sun,
     // 50% otherwise). Empty when no berry was eaten.
-    std::string consumedBerry;
+    data::ItemId consumedBerry;
     // Damage (% of THIS mon's max HP) the last move that hit it this turn
     // dealt, and whether that move was physical — Counter / Mirror Coat /
     // Metal Burst read it; cleared at end of turn.
