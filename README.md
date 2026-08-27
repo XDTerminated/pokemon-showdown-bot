@@ -1,6 +1,6 @@
 # pokemon-showdown-bot
 
-A C++20 bot that plays Gen 9 Random Battles on [Pokémon Showdown](https://play.pokemonshowdown.com) by connecting directly to the simulator's WebSocket protocol. The per-turn decision pipeline, validation methodology and project history live in `CLAUDE.md`; this file covers building, running and configuring.
+A C++20 bot that plays Gen 9 Random Battles on [Pokémon Showdown](https://play.pokemonshowdown.com) by connecting directly to the simulator's WebSocket protocol. The rules and current state live in `CLAUDE.md`; the per-turn decision pipeline is `docs/pipeline.md`, the project history `docs/history.md`, and `docs/README.md` indexes the rest. This file covers building, running and configuring.
 
 ## How it works (high level)
 
@@ -25,22 +25,26 @@ A C++20 bot that plays Gen 9 Random Battles on [Pokémon Showdown](https://play.
 │   ├── battle/           # battle_state (observed), battle_manager, calc, opponent_model, request
 │   ├── bot/agent/        # smart_agent (the choose() pipeline), effective/random baselines
 │   ├── bot/search/       # search (eval, maximin), search_sim (turn simulator), mcts, endgame
-│   ├── bot/eval/         # policy_prior (imitation net), win_prob calibration, gated leaf net
+│   ├── bot/eval/         # policy_prior (imitation net) + shared featurizer, win_prob calibration
 │   ├── data/             # Dex: loads/indexes the game data below
-│   └── util/             # Config loading, id normalization
-├── data/                 # Pokedex, moves, items, abilities, randbats sets, type chart
-├── scripts/              # update-data.ps1 refreshes the downloaded data files
-├── tests/                # 8 ctest suites (dex, battle-state, calc, search, agent, mcts,
-│                         #   policy-prior, send-queue); check.h + fixtures.h are shared plumbing
-├── tools/                # replay_extract / sim_fidelity / policy_featurize (C++), audit/, ml/, ops/
+│   └── util/             # Config loading, id normalization, parallelFor
+├── data/                 # Pokedex, moves, items, abilities, randbats sets, role abilities, type chart
+├── scripts/              # update-data.ps1 refreshes the downloaded data files (+ monthly scheduler)
+├── tests/                # 10 ctest suites (dex, battle-state, calc, search, agent, mcts,
+│                         #   policy-prior, request, send-queue, selfplay-smoke); check.h +
+│                         #   fixtures.h are shared plumbing
+├── tools/                # C++: replay_extract / sim_fidelity / policy_featurize / golden_replay /
+│                         #   sampler_check / selfplay / turn_fidelity / think_calibration;
+│                         #   gen_sample.js; audit/, ml/, ops/ (see tools/README.md)
 ├── ab/                   # run-ab.ps1 local A/B harness (+ git-ignored server clone, logs, bin/)
 ├── ml/                   # replay scraper + imitation-row corpus
-└── docs/                 # Design notes; ROADMAP/strategy/round1-plan are historical
+└── docs/                 # pipeline.md, known-gaps.md, history.md, the plan and audits;
+                          #   docs/README.md is the index; docs/archive/ is historical
 ```
 
-Repo size note: the measurement provenance (`decisions.jsonl`, ~90 MB of
+Repo size note: the measurement provenance (`decisions.jsonl`, 94 MB of
 every ladder decision of the main account, and `ml/imitation_rows*.jsonl`,
-~80-220 MB each) was untracked on 2026-08-26 (master plan Step 0). It lives
+82 / 94 / 233 MB) was untracked on 2026-08-26 (master plan Step 0). It lives
 in the git-ignored `archive/` directory (`archive/decisions-sessions22-37.jsonl`,
 `archive/ml/imitation_rows*.jsonl`) and in git history before that commit.
 
@@ -62,7 +66,7 @@ From PowerShell:
 ```powershell
 cmake -S . -B build/release --preset mingw-release   # once; vcpkg builds deps (minutes)
 cmake --build build/release -j 8
-Set-Location build/release; ctest                    # 8 suites; data/ path is passed explicitly
+Set-Location build/release; ctest                    # 10 suites; data/ path is passed explicitly
 ```
 
 The exes are statically linked (`-static`): no MSYS2 DLLs needed to run them.
@@ -120,9 +124,10 @@ All keys (defaults from `src/util/config.h`):
 
 ## Tooling
 
-- `ab/run-ab.ps1` — offline A/B of two binaries against a local Showdown server.
-- `tools/audit/` — post-session report, paired-run comparison, conditionals.
-- `tools/ops/` — paired-run launcher and stop-loss watcher.
-- `tools/ml/`, `ml/` — policy-net / calibration pipelines and the replay scraper.
+- `ab/run-ab.ps1` — offline A/B of two binaries against a local Showdown server (`-Sprt` for the sequential stop).
+- `tools/audit/` — post-session report, paired-run comparison with bootstrap CI, SPRT, conditionals.
+- `tools/ops/` — `paired-run.ps1` (a whole paired ladder run in one command), launcher, stop-loss watcher.
+- `tools/ml/`, `ml/` — policy-net / calibration / candidate-table pipelines and the replay scraper.
+- `golden-replay`, `selfplay`, `turn-fidelity`, `sim-fidelity`, `think-calibration`, `sampler-check` — the offline regression and measurement tools (built by CMake).
 
 See `tools/README.md` and `ml/README.md`.
