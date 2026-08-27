@@ -3439,5 +3439,80 @@ int main(int argc, char** argv) {
         CHECK(fb.pick->index == 0 && fb.revengeFallback);  // highest revenge
     }
 
+    // --- Step 7 flags (docs/gates.md): tree replacement, the shared
+    // information-set tree and interior RM run the same position through
+    // the MCTS stage, deterministically under a seed; all three off is the
+    // shipped pipeline (golden-replay pins that byte-for-byte). ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-step7\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Heatran, L80|100/100\n"
+            "|-damage|p2a: Foe|70/100\n"
+            "|switch|p2a: Bench|Corviknight, L80|100/100\n"
+            "|switch|p2a: Foe|Heatran, L80|70/100\n"
+            "|turn|3\n");
+        battle::Request req;
+        req.moves.push_back({"earthquake", 16, false});
+        req.moves.push_back({"dragonclaw", 16, false});
+        req.moves.push_back({"swordsdance", 32, false});
+        req.team.push_back(
+            makeSlot(dex, "Garchomp", 80, {"earthquake", "dragonclaw", "swordsdance"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald", "slackoff"}, 100, false));
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
+
+        bot::SmartAgentOptions base;
+        base.useMcts = true;
+        base.sampleWorlds = 4;
+        base.searchIterations = 200;
+        base.seed = 11;
+        base.searchThreads = 1;
+        const auto run = [&](const bot::SmartAgentOptions& o) {
+            bot::SmartAgent agent(dex, o);
+            const std::string choice = agent.choose(req, state);
+            const bot::DecisionReadout r = agent.readout();
+            CHECK(!choice.empty());
+            CHECK(r.stage == bot::Stage::Mcts || r.stage == bot::Stage::MctsMix);
+            CHECK(!r.candidates.empty());
+            return std::make_pair(choice, r);
+        };
+        bot::SmartAgentOptions tree = base;
+        tree.gates.treeReplacement = true;
+        const auto t1 = run(tree), t2 = run(tree);
+        CHECK(t1.first == t2.first && t1.second.chosenKey == t2.second.chosenKey);
+        CHECK(t1.second.worldIterations == std::vector<int>(4, 200));
+
+        bot::SmartAgentOptions shared = base;
+        shared.gates.sharedTree = true;
+        const auto s1 = run(shared), s2 = run(shared);
+        CHECK(s1.first == s2.first && s1.second.chosenKey == s2.second.chosenKey);
+        // One search over the K worlds: the pooled iteration count sits in
+        // slot 0 (200 per world x 4), the other slots ran nothing.
+        CHECK(s1.second.worldIterations == std::vector<int>({800, 0, 0, 0}));
+        double visits = 0;
+        for (const auto& c : s1.second.candidates) visits += c.visits;
+        CHECK(std::abs(visits - 800.0) < 1e-9);
+        bool tablesEqual = s1.second.candidates.size() == s2.second.candidates.size();
+        for (size_t i = 0; tablesEqual && i < s1.second.candidates.size(); ++i) {
+            tablesEqual = s1.second.candidates[i].key == s2.second.candidates[i].key &&
+                          s1.second.candidates[i].visits == s2.second.candidates[i].visits &&
+                          s1.second.candidates[i].mixProb == s2.second.candidates[i].mixProb;
+        }
+        CHECK(tablesEqual);
+        // Replicas (search_threads > 1) still total the budget and stay
+        // deterministic under the seed.
+        bot::SmartAgentOptions sharedT = shared;
+        sharedT.searchThreads = 2;
+        const auto st1 = run(sharedT), st2 = run(sharedT);
+        CHECK(st1.first == st2.first && st1.second.chosenKey == st2.second.chosenKey);
+        CHECK(st1.second.worldIterations[0] == 800);
+
+        bot::SmartAgentOptions all = base;
+        all.gates.treeReplacement = all.gates.sharedTree = all.gates.interiorRm = true;
+        const auto a1 = run(all), a2 = run(all);
+        CHECK(a1.first == a2.first && a1.second.chosenKey == a2.second.chosenKey);
+    }
+
     return finishSuite("agent");
 }

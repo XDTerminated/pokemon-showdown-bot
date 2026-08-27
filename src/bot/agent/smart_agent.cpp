@@ -1380,6 +1380,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     for (const auto& e : evals) activeMoveIds.push_back(e.option->id);
     search::RootContext ctx;  // union threat flags + the switch vetoes below
     search::SimState sim = buildRootSim(req, state, activeMoveIds, &ctx);
+    // Step 7 (gate_tree_replacement): every sampled world's context copies
+    // this, so MCTS and both solvers decide replacements / pivot targets.
+    ctx.treeReplacement = gates_.treeReplacement;
     const size_t activeIdx = sim.us.active;
 
     // Root switch veto: never generate a switch into a bench mon the opponent's
@@ -1713,15 +1716,38 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // aggregate in world order afterwards — bit-identical to serial.
         std::vector<std::vector<mcts::PolicyEntry>> policies(sampleWorlds_);
         std::vector<int> worldIterations(sampleWorlds_, 0);
-        util::parallelFor(
-            sampleWorlds_, util::threadsFor(searchThreads_, sampleWorlds_), [&](int w) {
-                mcts::SearchOptions opts;
-                opts.timeBudgetMs = searchIterations_ > 0 ? 0 : budget;
-                opts.maxIterations = searchIterations_;
-                opts.seed = worldSeeds[w];
-                policies[w] =
-                    mcts::runSearch(sampledWorlds[w], dex_, opts, &worldIterations[w], worldCtx[w]);
-            });
+        if (gates_.sharedTree) {
+            // --- Step 7 (gate_shared_tree): ONE information-set tree over
+            // the K worlds; the "world loop" runs once. The pooled policy
+            // lands in slot 0 (the other slots stay empty, so the
+            // aggregation below is unchanged); the whole decision budget
+            // is one search, iterations are the per-world count times K,
+            // and `search_threads` replicas merge at the root. ---
+            std::vector<const search::SimState*> roots;
+            std::vector<const search::RootContext*> ctxs;
+            for (int w = 0; w < sampleWorlds_; ++w) {
+                roots.push_back(&sampledWorlds[w]);
+                ctxs.push_back(&worldCtx[w]);
+            }
+            mcts::SearchOptions opts;
+            opts.timeBudgetMs = searchIterations_ > 0 ? 0 : searchTimeMs_;
+            opts.maxIterations = searchIterations_ * sampleWorlds_;
+            opts.seed = worldSeeds[0];
+            opts.interiorRm = gates_.interiorRm;
+            opts.threads = util::threadsFor(searchThreads_, 64);
+            policies[0] = mcts::runSharedSearch(roots, ctxs, dex_, opts, &worldIterations[0]);
+        } else {
+            util::parallelFor(sampleWorlds_, util::threadsFor(searchThreads_, sampleWorlds_),
+                              [&](int w) {
+                                  mcts::SearchOptions opts;
+                                  opts.timeBudgetMs = searchIterations_ > 0 ? 0 : budget;
+                                  opts.maxIterations = searchIterations_;
+                                  opts.seed = worldSeeds[w];
+                                  opts.interiorRm = gates_.interiorRm;
+                                  policies[w] = mcts::runSearch(sampledWorlds[w], dex_, opts,
+                                                                &worldIterations[w], worldCtx[w]);
+                              });
+        }
         // Weighted worlds: each world's regret-matching mix enters the
         // average by the world's likelihood (the product of its revealed
         // mons' draw likelihoods, sampleWorld -> RootContext::worldWeight),

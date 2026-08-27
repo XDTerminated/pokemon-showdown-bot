@@ -12,7 +12,11 @@
 //   selfplay --data <dir> --games N --seed S [--agent-a mcts|smart|random]
 //            [--agent-b ...] [--iterations K] [--worlds W] [--time-ms T]
 //            [--threads T] [--max-turns 200] [--quick] [--verbose]
-//            [--dump-game I]
+//            [--dump-game I] [--gates-a LIST] [--gates-b LIST]
+//
+// --gates-a / --gates-b: comma-separated Step 7 search flags for that agent
+// (docs/gates.md): tree (gate_tree_replacement), shared (gate_shared_tree),
+// rm (gate_interior_rm). Empty = the shipped search.
 //
 // Deterministic under (seed, iterations > 0): game g uses rng seed(S, g),
 // agent A seed(S, g) + 1, agent B seed(S, g) + 2, and the per-thread schedule
@@ -72,6 +76,8 @@ struct Options {
     unsigned seed = 1;
     std::string agentA = "mcts";
     std::string agentB = "mcts";
+    std::string gatesA;  // Step 7 flags for A (see the header comment)
+    std::string gatesB;
     int iterations = 300;  // per world; 0 = wall clock (timeMs)
     int worlds = 2;
     int timeMs = 0;
@@ -181,8 +187,32 @@ struct Player {
     }
 };
 
-Player makePlayer(const std::string& kind, const data::Dex& dex, const Options& opt,
-                  unsigned seed) {
+// "tree,shared,rm" -> the Step 7 gate flags (unknown names are fatal).
+Gates gatesFrom(const std::string& list) {
+    Gates g;
+    size_t pos = 0;
+    while (pos <= list.size() && !list.empty()) {
+        const size_t comma = list.find(',', pos);
+        const std::string name =
+            list.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        if (name == "tree") {
+            g.treeReplacement = true;
+        } else if (name == "shared") {
+            g.sharedTree = true;
+        } else if (name == "rm") {
+            g.interiorRm = true;
+        } else if (!name.empty()) {
+            std::fprintf(stderr, "unknown gate flag '%s' (tree|shared|rm)\n", name.c_str());
+            std::exit(2);
+        }
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    return g;
+}
+
+Player makePlayer(const std::string& kind, const data::Dex& dex, const Options& opt, unsigned seed,
+                  const std::string& gates) {
     Player p;
     if (kind == "random") {
         p.isRandom = true;
@@ -197,6 +227,7 @@ Player makePlayer(const std::string& kind, const data::Dex& dex, const Options& 
     ao.searchTimeMs = opt.timeMs > 0 ? opt.timeMs : 2000;
     ao.searchThreads = 1;
     ao.seed = seed;
+    ao.gates = gatesFrom(gates);
     p.smart = std::make_unique<SmartAgent>(dex, ao);
     return p;
 }
@@ -682,6 +713,10 @@ int main(int argc, char** argv) {
             opt.agentA = next("--agent-a");
         else if (!std::strcmp(argv[i], "--agent-b"))
             opt.agentB = next("--agent-b");
+        else if (!std::strcmp(argv[i], "--gates-a"))
+            opt.gatesA = next("--gates-a");
+        else if (!std::strcmp(argv[i], "--gates-b"))
+            opt.gatesB = next("--gates-b");
         else if (!std::strcmp(argv[i], "--iterations"))
             opt.iterations = std::atoi(next("--iterations"));
         else if (!std::strcmp(argv[i], "--worlds"))
@@ -702,7 +737,8 @@ int main(int argc, char** argv) {
             std::fprintf(stderr,
                          "usage: selfplay --data <dir> [--games N] [--seed S] [--agent-a K] "
                          "[--agent-b K] [--iterations I] [--worlds W] [--time-ms T] "
-                         "[--threads T] [--max-turns N] [--quick] [--verbose] [--dump-game I]\n"
+                         "[--threads T] [--max-turns N] [--quick] [--verbose] [--dump-game I] "
+                         "[--gates-a LIST] [--gates-b LIST]\n"
                          "  agent kinds: mcts (default), smart (maximin), random\n");
             return 2;
         }
@@ -732,10 +768,11 @@ int main(int argc, char** argv) {
     }
 
     std::printf(
-        "selfplay: A(%s) vs B(%s) games=%d seed=%u iterations=%d worlds=%d time_ms=%d "
+        "selfplay: A(%s%s%s) vs B(%s%s%s) games=%d seed=%u iterations=%d worlds=%d time_ms=%d "
         "threads=%d max_turns=%d\n",
-        opt.agentA.c_str(), opt.agentB.c_str(), opt.games, opt.seed, opt.iterations, opt.worlds,
-        opt.timeMs, opt.threads, opt.maxTurns);
+        opt.agentA.c_str(), opt.gatesA.empty() ? "" : "+", opt.gatesA.c_str(), opt.agentB.c_str(),
+        opt.gatesB.empty() ? "" : "+", opt.gatesB.c_str(), opt.games, opt.seed, opt.iterations,
+        opt.worlds, opt.timeMs, opt.threads, opt.maxTurns);
     std::fflush(stdout);
 
     std::vector<GameResult> results(opt.games);
@@ -747,8 +784,8 @@ int main(int argc, char** argv) {
             const int g = nextGame.fetch_add(1);
             if (g >= opt.games) return;
             const unsigned gs = gameSeed(opt.seed, g);
-            Player a = makePlayer(opt.agentA, dex, opt, gs + 1);
-            Player b = makePlayer(opt.agentB, dex, opt, gs + 2);
+            Player a = makePlayer(opt.agentA, dex, opt, gs + 1, opt.gatesA);
+            Player b = makePlayer(opt.agentB, dex, opt, gs + 2, opt.gatesB);
             Game game(dex, opt, g, a, b);
             results[g] = game.play();
             if (opt.verbose) {

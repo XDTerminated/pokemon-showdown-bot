@@ -7,6 +7,13 @@
 // behaviour-identical iff their dumps are byte-identical:
 //
 //   golden-replay <data_dir> <out.txt> [--positions N] [--agent M] [--iters I]
+//                 [--gates tree,shared,rm] [--bench T [--benchpos K]]
+//
+// --gates: Step 7 search flags (docs/gates.md) applied to every stage that
+// takes them — tree = gate_tree_replacement (solvers + MCTS), shared =
+// gate_shared_tree, rm = gate_interior_rm (MCTS). The flags-off dump is the
+// behaviour pin of the shipped tree; a flags-on dump pins that flag's
+// behaviour.
 //
 // The logged decisions.jsonl archive carries state summaries, not requests,
 // so a replay of real positions is not reconstructible from it; this is the
@@ -62,12 +69,19 @@ int main(int argc, char** argv) {
     int positions = 300, agentPositions = 120, iters = 1500, benchThreads = 0, benchPos = 7;
     bool belief = false;  // --belief: gate_belief on for the agent positions (Step 7 pin)
     int seedOffset = 0;
+    Gates gates;
     for (int i = 3; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--belief")) {
             belief = true;
             continue;  // a bare flag
         }
         if (i + 1 >= argc) break;
+        if (!std::strcmp(argv[i], "--gates")) {
+            const std::string list = argv[i + 1];
+            gates.treeReplacement = list.find("tree") != std::string::npos;
+            gates.sharedTree = list.find("shared") != std::string::npos;
+            gates.interiorRm = list.find("rm") != std::string::npos;
+        }
         if (!std::strcmp(argv[i], "--positions")) positions = std::atoi(argv[i + 1]);
         if (!std::strcmp(argv[i], "--agent")) agentPositions = std::atoi(argv[i + 1]);
         if (!std::strcmp(argv[i], "--iters")) iters = std::atoi(argv[i + 1]);
@@ -99,18 +113,20 @@ int main(int argc, char** argv) {
         std::fprintf(f, "eval=%.6f census=%.6f\n", search::evaluate(s, dex),
                      search::activeSweepCensus(s, dex));
         std::mt19937 band(7u + k);
+        search::RootContext ctx;
+        ctx.treeReplacement = gates.treeReplacement;
         const search::SearchResult mm = search::bestAction(s, dex, 2, &band);
         std::fprintf(f, "maximin %s v=%.6f bestMove=%s v=%.6f\n", key(mm.action).c_str(), mm.value,
                      mm.hasBestMove ? key(mm.bestMove).c_str() : "-", mm.bestMoveValue);
         const size_t total = s.us.mons.size() + s.them.mons.size();
         if (total <= 3 && s.them.hiddenCount == 0) {
-            const search::EndgameResult r = search::endgameSolve1v1(s, dex, 24, 0);
+            const search::EndgameResult r = search::endgameSolve1v1(s, dex, 24, 0, ctx);
             std::fprintf(f, "solve1v1 solved=%d\n", r.solved ? 1 : 0);
             for (const auto& e : r.entries) {
                 std::fprintf(f, "  %-24s %.6f\n", key(e.action).c_str(), e.value);
             }
         } else if (s.us.mons.size() <= 2 && s.them.mons.size() <= 2 && s.them.hiddenCount == 0) {
-            const search::EndgameResult r = search::endgameSolve(s, dex, 14, 0);
+            const search::EndgameResult r = search::endgameSolve(s, dex, 14, 0, ctx);
             std::fprintf(f, "solve2v2 solved=%d\n", r.solved ? 1 : 0);
             for (const auto& e : r.entries) {
                 std::fprintf(f, "  %-24s %.6f\n", key(e.action).c_str(), e.value);
@@ -119,8 +135,9 @@ int main(int argc, char** argv) {
         mcts::SearchOptions o;
         o.maxIterations = iters;
         o.seed = 77u + static_cast<unsigned>(k);
+        o.interiorRm = gates.interiorRm;
         std::fprintf(f, "mcts\n");
-        dumpPolicy(f, mcts::runSearch(s, dex, o));
+        dumpPolicy(f, mcts::runSearch(s, dex, o, nullptr, ctx));
     }
 
     // ---- Section B: agent-level positions (the whole choose() pipeline) ----
@@ -143,6 +160,8 @@ int main(int argc, char** argv) {
         ao.searchIterations = std::max(200, iters / 3);
         ao.searchThreads = 1;
         ao.seed = 900u + static_cast<unsigned>(k + seedOffset);
+        ao.gates = gates;
+        ao.gates.belief = belief;
         if (benchThreads > 0 && k < benchPos) continue;
         if (benchThreads > 0) {
             // --bench T [--benchpos K]: one production-budget decision (6 s,

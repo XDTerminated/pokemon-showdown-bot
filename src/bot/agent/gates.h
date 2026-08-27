@@ -30,6 +30,17 @@ struct Gates {
     // item, single-candidate pin, the Scarf read) come from the belief's
     // support and marginals. Off = every world and pin exactly as before.
     bool belief = false;
+    // --- Step 7 search features: default FALSE = the shipped search. ---
+    bool treeReplacement = false;  // gate_tree_replacement: a faint's replacement and a
+                                   // pivot's target are tree decisions (MCTS forced-choice
+                                   // nodes, solver max/min enumeration), not the sim's
+                                   // greedy pick
+    bool sharedTree = false;       // gate_shared_tree: ONE information-set MCTS tree over
+                                   // the K sampled worlds (canonical action keys, RM+ once
+                                   // on the pooled root table) instead of K trees
+    bool interiorRm = false;       // gate_interior_rm: regret matching at interior nodes
+                                   // (shared or per-world tree) once a node's joint table
+                                   // is populated; UCB1 / PUCT before that
 };
 
 }  // namespace bot

@@ -10,9 +10,11 @@
 #include <memory>
 #include <random>
 #include <tuple>
+#include <unordered_map>
 
 #include "bot/eval/policy_prior.h"
 #include "bot/search/search_internal.h"
+#include "util/parallel.h"
 
 namespace bot::mcts {
 
@@ -24,33 +26,59 @@ using search::RootContext;
 using search::sideAlive;
 using search::SimState;
 
+// One sampled world of a (shared) search: its root, context and the eval
+// the leaf sigmoid is centred on. K = 1 for the per-world tree.
+struct World {
+    const SimState* root = nullptr;
+    const RootContext* ctx = nullptr;
+    double rootEval = 0;
+    int index = 0;
+};
+
+// Per-side statistics of a node. `actions` is the UNION over the worlds
+// that reached the node (Step 7 shared tree; a single-world tree's union is
+// just that world's list), `keys` the canonical id per entry. Visits and
+// values pool across worlds — the information-set abstraction: one
+// statistic per action WE can tell apart, whatever the hidden set behind it.
 struct SideStats {
     std::vector<Action> actions;
+    std::vector<uint64_t> keys;
     std::vector<double> visits;
-    std::vector<double> total;  // accumulated score (our-side perspective per side)
-    // Imitation-model action prior (THEM side only; empty = uniform): PUCT
-    // spends their simulation budget where a human would actually click.
-    std::vector<double> priors;
+    std::vector<double> total;   // accumulated score (our-side perspective per side)
+    std::vector<double> regret;  // interior RM+: cumulative positive regret
 
-    // Random unvisited action, or SIZE_MAX once every action has a visit.
-    size_t pickUnvisited(std::mt19937& rng) const {
+    size_t add(const Action& a, uint64_t key) {
+        for (size_t i = 0; i < keys.size(); ++i) {
+            if (keys[i] == key) return i;
+        }
+        actions.push_back(a);
+        keys.push_back(key);
+        visits.push_back(0);
+        total.push_back(0);
+        regret.push_back(0);
+        return keys.size() - 1;
+    }
+
+    // Random unvisited legal action, or SIZE_MAX once every legal action
+    // has a visit.
+    size_t pickUnvisited(const std::vector<size_t>& legal, std::mt19937& rng) const {
         std::vector<size_t> unvisited;
-        unvisited.reserve(actions.size());
-        for (size_t i = 0; i < actions.size(); ++i) {
+        unvisited.reserve(legal.size());
+        for (const size_t i : legal) {
             if (visits[i] == 0) unvisited.push_back(i);
         }
         if (unvisited.empty()) return SIZE_MAX;
         return unvisited[std::uniform_int_distribution<size_t>(0, unvisited.size() - 1)(rng)];
     }
 
-    size_t pickUcb(double parentVisits, std::mt19937& rng) const {
+    size_t pickUcb(const std::vector<size_t>& legal, double parentVisits, std::mt19937& rng) const {
         // Try unvisited first (random order breaks ties).
-        const size_t u = pickUnvisited(rng);
+        const size_t u = pickUnvisited(legal, rng);
         if (u != SIZE_MAX) return u;
         double best = -1e18;
-        size_t bestIdx = 0;
+        size_t bestIdx = legal.front();
         const double logN = std::log(std::max(1.0, parentVisits));
-        for (size_t i = 0; i < actions.size(); ++i) {
+        for (const size_t i : legal) {
             const double ucb = total[i] / visits[i] + std::sqrt(2.0 * logN / visits[i]);
             if (ucb > best) {
                 best = ucb;
@@ -61,16 +89,19 @@ struct SideStats {
     }
 
     // PUCT with the imitation prior (AlphaZero form, c_puct = 1.25): same
-    // unvisited-first policy, then Q + c * P * sqrt(N) / (1 + n).
-    size_t pickPuct(double parentVisits, std::mt19937& rng) const {
-        const size_t u = pickUnvisited(rng);
+    // unvisited-first policy, then Q + c * P * sqrt(N) / (1 + n). `priors`
+    // is per LEGAL entry (empty = uniform).
+    size_t pickPuct(const std::vector<size_t>& legal, const std::vector<double>& priors,
+                    double parentVisits, std::mt19937& rng) const {
+        const size_t u = pickUnvisited(legal, rng);
         if (u != SIZE_MAX) return u;
         double best = -1e18;
-        size_t bestIdx = 0;
+        size_t bestIdx = legal.front();
         const double sqrtN = std::sqrt(parentVisits);
-        const double flatP = 1.0 / static_cast<double>(actions.size());
-        for (size_t i = 0; i < actions.size(); ++i) {
-            const double p = priors.empty() ? flatP : priors[i];
+        const double flatP = 1.0 / static_cast<double>(legal.size());
+        for (size_t k = 0; k < legal.size(); ++k) {
+            const size_t i = legal[k];
+            const double p = priors.empty() ? flatP : priors[k];
             const double puct = total[i] / visits[i] + 1.25 * p * sqrtN / (1.0 + visits[i]);
             if (puct > best) {
                 best = puct;
@@ -78,6 +109,30 @@ struct SideStats {
             }
         }
         return bestIdx;
+    }
+
+    // Interior regret matching (gate_interior_rm): the RM+ strategy over
+    // the legal entries, 10% uniform exploration mixed in; falls back to
+    // the caller's bandit pick (SIZE_MAX) until every legal entry has a
+    // visit and the node has seen enough samples for the regrets to mean
+    // anything.
+    size_t pickRegret(const std::vector<size_t>& legal, double parentVisits,
+                      std::mt19937& rng) const {
+        if (parentVisits < 4.0 * static_cast<double>(legal.size())) return SIZE_MAX;
+        std::vector<double> w(legal.size(), 0.0);
+        double sum = 0;
+        for (size_t k = 0; k < legal.size(); ++k) {
+            if (visits[legal[k]] == 0) return SIZE_MAX;
+            w[k] = std::max(0.0, regret[legal[k]]);
+            sum += w[k];
+        }
+        const double eps = 0.10;
+        for (size_t k = 0; k < legal.size(); ++k) {
+            w[k] = (sum > 0 ? (1.0 - eps) * w[k] / sum : 0.0) +
+                   eps / static_cast<double>(legal.size());
+        }
+        std::discrete_distribution<size_t> dist(w.begin(), w.end());
+        return legal[dist(rng)];
     }
 };
 
@@ -91,76 +146,205 @@ struct Child {
     double n = 0;
 };
 
-// Child key: the joint action pair PLUS the resulting active pair. Open-loop
-// re-simulation means one joint action can lead to different actives (a KO
-// and its greedy replacement in one sample, a survive in another); a child
-// node's action lists are built from the first state that reaches it, so a
-// node must only ever see states with the actives it was built for. The
-// root's payoff matrix sums every child of a pair regardless of actives.
+// Child key: the joint action pair (union indices) PLUS the resulting active
+// pair and legality fingerprint. Open-loop re-simulation means one joint
+// action can lead to different actives (a KO and its replacement in one
+// sample, a survive in another); a child node's action lists are built
+// from the first state that reaches it, so a node must only ever see states
+// with the actives (and legal-action shape) it was built for. The root's
+// payoff matrix sums every child of a pair regardless of actives.
 using ChildKey = std::tuple<size_t, size_t, size_t, size_t, uint64_t>;
 
+// One world's slice of a node: which union entries are legal for it (in
+// that world's own generation order) and the prior over its legal THEM
+// entries. Built the first time the world reaches the node.
+struct WorldView {
+    bool built = false;
+    std::vector<size_t> us, them;
+    std::vector<double> themPriors;  // per `them` entry; empty = uniform
+};
+
 struct Node {
+    explicit Node(size_t worlds) : views(worlds) {}
     SideStats us, them;
     double visits = 0;
+    // Step 7 forced-choice node: a side (or both) owes a replacement; the
+    // transition is applyReplacement, not a turn, and costs no depth.
+    bool replacement = false;
+    std::vector<WorldView> views;
     // Children keyed by joint action + resulting actives. No cached child
     // STATES: the turn is re-simulated with sampled chance events on every
     // visit (open-loop MCTS), so a node's statistics average over the real
     // outcome distribution — an 80%-accurate lethal hit shows up as ~80%
     // losses instead of one frozen "expected damage" state that survives it.
     std::map<ChildKey, Child> children;
+    // Interior RM only: the joint table (ui << 32 | ti) -> (sum, n).
+    std::unordered_map<uint64_t, std::pair<double, double>> pairs;
 };
 
-void initNode(Node& node, const SimState& s, const data::Dex& dex, const RootContext& ctx) {
-    node.us.actions =
-        search::legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
-    node.them.actions =
-        search::legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
-    search::filterUselessMoves(node.us.actions, s, true, dex, ctx);
-    search::filterUselessMoves(node.them.actions, s, false, dex, ctx);
-    if (node.us.actions.empty()) node.us.actions.push_back(Action::noop());
-    if (node.them.actions.empty()) node.them.actions.push_back(Action::noop());
-    node.us.visits.assign(node.us.actions.size(), 0);
-    node.us.total.assign(node.us.actions.size(), 0);
-    node.them.visits.assign(node.them.actions.size(), 0);
-    node.them.total.assign(node.them.actions.size(), 0);
-    // Imitation prior over THEIR actions, once per node (our side stays UCB1).
-    node.them.priors = policy::opponentActionPriors(s, node.them.actions, dex);
+uint64_t mixKey(uint64_t h, uint64_t v) {
+    h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    return h;
 }
 
-// One MCTS iteration: descend by decoupled UCB1 / PUCT, expand, evaluate,
-// backprop. Returns the leaf value from OUR perspective in [0,1].
-double iterate(Node& node, const SimState& s, const data::Dex& dex, const RootContext& ctx,
-               double rootEval, int depthLeft, std::mt19937& rng) {
-    // Terminal or depth cap. Their side is tested FIRST so a simultaneous
-    // last-mon double KO (Explosion / recoil / Life Orb trades) scores the
-    // 0.5 tie the server gives it, not a loss (audit S20).
+// The union action lists of a node grow by appending, so a world's legal
+// entries are recorded as union indices in the world's own order — the
+// per-world tree's pick order is unchanged by construction.
+void buildView(Node& node, const SimState& s, const World& w, const data::Dex& dex) {
+    WorldView& view = node.views[static_cast<size_t>(w.index)];
+    const RootContext& ctx = *w.ctx;
+    const bool usPending = s.deferReplacement && search::replacementPending(s.us);
+    const bool themPending = s.deferReplacement && search::replacementPending(s.them);
+    const bool firstBuild = node.us.actions.empty() && node.them.actions.empty();
+    if (firstBuild) node.replacement = usPending || themPending;
+    std::vector<Action> ours, theirs;
+    if (node.replacement) {
+        const auto bench = [](const search::SimSide& side, bool pending) {
+            std::vector<Action> out;
+            if (pending) {
+                for (size_t i = 0; i < side.mons.size(); ++i) {
+                    if (i != side.active && !side.mons[i].fainted()) {
+                        out.push_back(Action::switchIn(i));
+                    }
+                }
+            }
+            if (out.empty()) out.push_back(Action::noop());
+            return out;
+        };
+        ours = bench(s.us, usPending);
+        theirs = bench(s.them, themPending);
+    } else {
+        ours = search::legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto,
+                                       &s.them.mons[s.them.active]);
+        theirs = search::legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
+        search::filterUselessMoves(ours, s, true, dex, ctx);
+        search::filterUselessMoves(theirs, s, false, dex, ctx);
+        if (ctx.treeReplacement) {
+            ours = search::expandPivotTargets(ours, s.us);
+            theirs = search::expandPivotTargets(theirs, s.them);
+        }
+        if (ours.empty()) ours.push_back(Action::noop());
+        if (theirs.empty()) theirs.push_back(Action::noop());
+    }
+    for (const Action& a : ours) view.us.push_back(node.us.add(a, canonicalActionKey(a, s.us)));
+    for (const Action& a : theirs) {
+        view.them.push_back(node.them.add(a, canonicalActionKey(a, s.them)));
+    }
+    // Imitation prior over THEIR actions, once per (node, world); our side
+    // stays UCB1. A replacement node's prior is uniform over the bench.
+    if (!node.replacement) {
+        view.themPriors = policy::opponentActionPriors(s, theirs, dex);
+        // A pivot expanded into per-target rows keeps the MOVE's prior mass:
+        // split it evenly over the targets.
+        if (ctx.treeReplacement && view.themPriors.size() == theirs.size()) {
+            for (size_t i = 0; i < theirs.size(); ++i) {
+                if (theirs[i].pivotTo < 0) continue;
+                int count = 0;
+                for (const Action& b : theirs) {
+                    if (b.kind == Action::Move && b.moveId == theirs[i].moveId &&
+                        b.tera == theirs[i].tera) {
+                        ++count;
+                    }
+                }
+                if (count > 1) view.themPriors[i] /= count;
+            }
+        }
+    }
+    view.built = true;
+}
+
+// Leaf value of a sampled state: a pending replacement (Step 7) is priced
+// as the greedy physics would have resolved it, so leaves sit on the same
+// scale as the shipped tree's.
+double leafOf(const SimState& s, const World& w, const data::Dex& dex) {
+    if (s.deferReplacement &&
+        (search::replacementPending(s.us) || search::replacementPending(s.them))) {
+        const auto r = std::make_unique<SimState>(s);  // heap: under the tree recursion
+        search::resolvePendingReplacements(*r, dex);
+        return leafValue(*r, dex, *w.ctx, w.rootEval);
+    }
+    return leafValue(s, dex, *w.ctx, w.rootEval);
+}
+
+double terminalOrLeaf(const SimState& s, const World& w, const data::Dex& dex) {
+    // Their side is tested FIRST so a simultaneous last-mon double KO
+    // (Explosion / recoil / Life Orb trades) scores the 0.5 tie the server
+    // gives it, not a loss (audit S20).
     if (themDefeated(s)) return sideAlive(s.us) ? 1.0 : 0.5;
     if (!sideAlive(s.us)) return 0.0;
-    if (depthLeft <= 0) return leafValue(s, dex, ctx, rootEval);
+    return leafOf(s, w, dex);
+}
 
-    if (node.us.actions.empty()) initNode(node, s, dex, ctx);
+struct Tree {
+    const data::Dex& dex;
+    std::vector<World> worlds;
+    bool interiorRm = false;
+    SearchStats stats;
+    // The root's joint pick of the current iteration (tripwire above).
+    Action lastRootUs, lastRootThem;
+};
 
-    const size_t ui = node.us.pickUcb(node.visits, rng);
-    const size_t ti = node.them.pickPuct(node.visits, rng);
+// One MCTS iteration in world `w`: descend by decoupled UCB1 / PUCT (or the
+// interior RM+ strategy), expand, evaluate, backprop. Returns the leaf value
+// from OUR perspective in [0,1].
+double iterate(Node& node, const SimState& s, const World& w, Tree& t, int depthLeft,
+               std::mt19937& rng) {
+    if (themDefeated(s)) return sideAlive(s.us) ? 1.0 : 0.5;
+    if (!sideAlive(s.us)) return 0.0;
+    if (depthLeft <= 0) return leafOf(s, w, t.dex);
 
-    // Re-simulate this joint action with sampled chance events — every visit
-    // draws a fresh outcome (hit/miss, damage roll, full-turn status loss).
-    const SimState next =
-        search::simulateTurn(s, node.us.actions[ui], node.them.actions[ti], dex, &rng);
+    WorldView& view = node.views[static_cast<size_t>(w.index)];
+    if (!view.built) buildView(node, s, w, t.dex);
+    if (node.replacement) ++t.stats.replacementNodes;
+
+    size_t ui = SIZE_MAX, ti = SIZE_MAX;
+    bool rmPick = false;
+    if (t.interiorRm && !node.replacement) {
+        ui = node.us.pickRegret(view.us, node.visits, rng);
+        if (ui != SIZE_MAX) {
+            ti = node.them.pickRegret(view.them, node.visits, rng);
+            rmPick = ti != SIZE_MAX;
+        }
+    }
+    if (!rmPick) {
+        ui = node.us.pickUcb(view.us, node.visits, rng);
+        ti = node.them.pickPuct(view.them, view.themPriors, node.visits, rng);
+    } else {
+        ++t.stats.interiorRmPicks;
+    }
+
+    if (depthLeft == 12) {  // the root
+        t.lastRootUs = node.us.actions[ui];
+        t.lastRootThem = node.them.actions[ti];
+    }
+    SimState next;
+    int childDepth = depthLeft - 1;
+    if (node.replacement) {
+        // Forced choice: the chosen mons come in, no turn passes.
+        next = s;
+        const Action& a = node.us.actions[ui];
+        const Action& b = node.them.actions[ti];
+        if (a.kind == Action::Switch) search::applyReplacement(next, true, a.switchTo, t.dex);
+        if (b.kind == Action::Switch) search::applyReplacement(next, false, b.switchTo, t.dex);
+        childDepth = depthLeft;
+    } else {
+        // Re-simulate this joint action with sampled chance events — every
+        // visit draws a fresh outcome (hit/miss, damage roll, full-turn
+        // status loss).
+        next = search::simulateTurn(s, node.us.actions[ui], node.them.actions[ti], t.dex, &rng);
+    }
     const ChildKey key{ui, ti, next.us.active, next.them.active, legalityKey(next)};
     double value;
     auto child = node.children.find(key);
     if (child == node.children.end()) {
         // Expand: evaluate this sampled outcome as the leaf.
-        value = themDefeated(next)    ? (sideAlive(next.us) ? 1.0 : 0.5)
-                : !sideAlive(next.us) ? 0.0
-                                      : leafValue(next, dex, ctx, rootEval);
+        value = terminalOrLeaf(next, w, t.dex);
         child = node.children.emplace(key, Child{}).first;
-        child->second.node = std::make_unique<Node>();
+        child->second.node = std::make_unique<Node>(t.worlds.size());
     } else {
         // Descend into the child with THIS visit's sampled state (iterate's
         // entry checks handle a sample that ended the game).
-        value = iterate(*child->second.node, next, dex, ctx, rootEval, depthLeft - 1, rng);
+        value = iterate(*child->second.node, next, w, t, childDepth, rng);
     }
     child->second.sum += value;
     child->second.n += 1;
@@ -170,7 +354,254 @@ double iterate(Node& node, const SimState& s, const data::Dex& dex, const RootCo
     node.us.total[ui] += value;
     node.them.visits[ti] += 1;
     node.them.total[ti] += 1.0 - value;  // decoupled: they maximize our loss
+
+    if (t.interiorRm && !node.replacement) {
+        // Joint table + regret update (RM+): each legal row's counterfactual
+        // value against the sampled column is its pair mean when the pair
+        // has been sampled, else its marginal mean.
+        auto& pr = node.pairs[(static_cast<uint64_t>(ui) << 32) | ti];
+        pr.first += value;
+        pr.second += 1;
+        const auto pairMean = [&](size_t i, size_t j, double fallback) {
+            const auto it = node.pairs.find((static_cast<uint64_t>(i) << 32) | j);
+            return it != node.pairs.end() && it->second.second > 0
+                       ? it->second.first / it->second.second
+                       : fallback;
+        };
+        for (const size_t i : view.us) {
+            const double marginal =
+                node.us.visits[i] > 0 ? node.us.total[i] / node.us.visits[i] : value;
+            const double u = pairMean(i, ti, marginal);
+            node.us.regret[i] = std::max(0.0, node.us.regret[i] + (u - value));
+        }
+        for (const size_t j : view.them) {
+            const double marginal =
+                node.them.visits[j] > 0 ? node.them.total[j] / node.them.visits[j] : 1.0 - value;
+            const double u = 1.0 - pairMean(ui, j, 1.0 - marginal);
+            node.them.regret[j] = std::max(0.0, node.them.regret[j] + (u - (1.0 - value)));
+        }
+    }
     return value;
+}
+
+// The root's raw statistics, mergeable across replicas by canonical key.
+struct RootTable {
+    std::vector<Action> us, them;
+    std::vector<uint64_t> usKeys, themKeys;
+    std::vector<double> usVisits, usTotal;
+    // Joint sums per (us index, them index) of THIS table.
+    std::vector<std::vector<double>> pairSum, pairN;
+};
+
+RootTable tableOf(const Node& root) {
+    RootTable t;
+    t.us = root.us.actions;
+    t.them = root.them.actions;
+    t.usKeys = root.us.keys;
+    t.themKeys = root.them.keys;
+    t.usVisits = root.us.visits;
+    t.usTotal = root.us.total;
+    const size_t m = t.us.size(), n = t.them.size();
+    t.pairSum.assign(m, std::vector<double>(n, 0.0));
+    t.pairN.assign(m, std::vector<double>(n, 0.0));
+    // Every child of a joint pair, whatever actives it led to.
+    for (const auto& [key, child] : root.children) {
+        t.pairSum[std::get<0>(key)][std::get<1>(key)] += child.sum;
+        t.pairN[std::get<0>(key)][std::get<1>(key)] += child.n;
+    }
+    return t;
+}
+
+// Merge `from` into `into` by canonical key (replica merge of the shared
+// tree). A single table merges into an empty one as itself.
+void mergeTable(RootTable& into, const RootTable& from) {
+    const auto index = [](std::vector<Action>& acts, std::vector<uint64_t>& keys, const Action& a,
+                          uint64_t key) {
+        for (size_t i = 0; i < keys.size(); ++i) {
+            if (keys[i] == key) return i;
+        }
+        acts.push_back(a);
+        keys.push_back(key);
+        return keys.size() - 1;
+    };
+    std::vector<size_t> mapUs(from.us.size()), mapThem(from.them.size());
+    for (size_t i = 0; i < from.us.size(); ++i) {
+        mapUs[i] = index(into.us, into.usKeys, from.us[i], from.usKeys[i]);
+    }
+    for (size_t j = 0; j < from.them.size(); ++j) {
+        mapThem[j] = index(into.them, into.themKeys, from.them[j], from.themKeys[j]);
+    }
+    into.usVisits.resize(into.us.size(), 0.0);
+    into.usTotal.resize(into.us.size(), 0.0);
+    for (auto& row : into.pairSum) row.resize(into.them.size(), 0.0);
+    for (auto& row : into.pairN) row.resize(into.them.size(), 0.0);
+    into.pairSum.resize(into.us.size(), std::vector<double>(into.them.size(), 0.0));
+    into.pairN.resize(into.us.size(), std::vector<double>(into.them.size(), 0.0));
+    for (size_t i = 0; i < from.us.size(); ++i) {
+        into.usVisits[mapUs[i]] += from.usVisits[i];
+        into.usTotal[mapUs[i]] += from.usTotal[i];
+        for (size_t j = 0; j < from.them.size(); ++j) {
+            into.pairSum[mapUs[i]][mapThem[j]] += from.pairSum[i][j];
+            into.pairN[mapUs[i]][mapThem[j]] += from.pairN[i][j];
+        }
+    }
+}
+
+// Root payoff matrix from the joint table. A pair the tree never sampled
+// falls back to our row's marginal average (0.5 if unvisited): unknown, not
+// adversarially bad.
+std::vector<PolicyEntry> policyOf(const RootTable& t) {
+    const size_t m = t.us.size(), n = t.them.size();
+    std::vector<std::vector<double>> q(m, std::vector<double>(n, 0.5));
+    for (size_t i = 0; i < m; ++i) {
+        const double rowAvg = t.usVisits[i] > 0 ? t.usTotal[i] / t.usVisits[i] : 0.5;
+        for (size_t j = 0; j < n; ++j) {
+            q[i][j] = t.pairN[i][j] > 0 ? t.pairSum[i][j] / t.pairN[i][j] : rowAvg;
+        }
+    }
+    const std::vector<double> mix = regretMatchRow(q);
+
+    std::vector<PolicyEntry> policy;
+    for (size_t i = 0; i < m; ++i) {
+        PolicyEntry e;
+        e.action = t.us[i];
+        e.weight = t.usVisits[i];
+        e.avgScore = t.usVisits[i] > 0 ? t.usTotal[i] / t.usVisits[i] : 0;
+        e.mixProb = i < mix.size() ? mix[i] : 0.0;
+        policy.push_back(e);
+    }
+    // Step 7: a pivot's per-target rows fold into ONE row per move (the
+    // agent's root table is keyed by move): visits and mix summed, the
+    // score visit-weighted, the action the most-visited target's.
+    std::vector<PolicyEntry> folded;
+    for (const PolicyEntry& e : policy) {
+        PolicyEntry* row = nullptr;
+        if (e.action.kind == Action::Move && e.action.pivotTo >= 0) {
+            for (PolicyEntry& f : folded) {
+                if (f.action.kind == Action::Move && f.action.moveId == e.action.moveId &&
+                    f.action.tera == e.action.tera && f.action.pivotTo >= 0) {
+                    row = &f;
+                }
+            }
+        }
+        if (!row) {
+            folded.push_back(e);
+            continue;
+        }
+        const double w = row->weight + e.weight;
+        row->avgScore = w > 0 ? (row->avgScore * row->weight + e.avgScore * e.weight) / w : 0;
+        if (e.weight > row->weight) row->action = e.action;
+        row->weight = w;
+        row->mixProb += e.mixProb;
+    }
+    return folded;
+}
+
+// Deterministic world schedule: the world furthest below its weight quota
+// runs next (round-robin when the weights are equal).
+size_t nextWorld(const std::vector<double>& weights, const std::vector<int>& counts,
+                 int iterations) {
+    size_t best = 0;
+    double bestDeficit = -1e300;
+    for (size_t w = 0; w < weights.size(); ++w) {
+        const double deficit = weights[w] * iterations - counts[w];
+        if (deficit > bestDeficit) {
+            bestDeficit = deficit;
+            best = w;
+        }
+    }
+    return best;
+}
+
+// One replica: its own tree over every world, its own generator.
+RootTable runReplica(Tree& t, const std::vector<SimState>& roots, const SearchOptions& opts,
+                     std::optional<unsigned> seed, int maxIterations, int* iterationsOut) {
+    static thread_local std::mt19937 threadRng{std::random_device{}()};
+    std::mt19937 seededRng;
+    if (seed) seededRng.seed(*seed);
+    std::mt19937& rng = seed ? seededRng : threadRng;
+    const int timeBudgetMs = opts.timeBudgetMs;
+    // Fresh damage memo per search (the memo is also size-capped; this just
+    // keeps the CALC_PROFILE hit rate a clean per-search number).
+    battle::calc::clearDamageMemo();
+#ifdef BOT_BENCH
+    const uint64_t calcCalls0 = battle::calc::estimateDamageCalls();
+    const uint64_t calcHits0 = battle::calc::estimateDamageMemoHits();
+#endif
+    const size_t K = t.worlds.size();
+    std::vector<double> weights(K, 1.0);
+    {
+        double sum = 0;
+        for (size_t w = 0; w < K; ++w) sum += std::max(0.0, t.worlds[w].ctx->worldWeight);
+        if (sum > 0) {
+            for (size_t w = 0; w < K; ++w) {
+                weights[w] = std::max(0.0, t.worlds[w].ctx->worldWeight) / sum;
+            }
+        } else {
+            for (double& x : weights) x = 1.0 / static_cast<double>(K);
+        }
+    }
+    std::vector<int> counts(K, 0);
+    Node rootNode(K);
+
+    const auto start = std::chrono::steady_clock::now();
+    int iterations = 0;
+    while (true) {
+        const size_t w = K == 1 ? 0 : nextWorld(weights, counts, iterations);
+        ++counts[w];
+        iterate(rootNode, roots[w], t.worlds[w], t, /*depthLeft=*/12, rng);
+        ++iterations;
+        if (K > 1) {
+            const WorldView& v = rootNode.views[w];
+            t.stats.illegalSkips += static_cast<int>(rootNode.them.actions.size() - v.them.size()) +
+                                    static_cast<int>(rootNode.us.actions.size() - v.us.size());
+            // Tripwire: the root pick this iteration made must be a click the
+            // drawn world's actives can actually make.
+            const auto canMake = [](const Action& a, const search::SimSide& side) {
+                const search::SimMon& m = side.mons[side.active];
+                if (a.kind == Action::Switch) {
+                    return a.switchTo < side.mons.size() && !side.mons[a.switchTo].fainted();
+                }
+                return a.moveId.empty() || search::contains(m.moves, a.moveId);
+            };
+            if (!canMake(t.lastRootUs, roots[w].us) || !canMake(t.lastRootThem, roots[w].them)) {
+                ++t.stats.illegalPicks;
+            }
+        }
+        if (maxIterations > 0 && iterations >= maxIterations) break;
+        if (timeBudgetMs > 0 && iterations % 256 == 0) {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - start)
+                                .count();
+            if (ms >= timeBudgetMs) break;
+        }
+        // Runaway backstop, far above what a 750 ms world budget reaches
+        // (was 200k, which the calc-memo speedup turned into the binding
+        // limit).
+        if (iterations >= 2000000) break;
+    }
+    if (iterationsOut) *iterationsOut = iterations;
+    t.stats.iterations += iterations;
+#ifdef BOT_BENCH
+    // Throughput instrumentation (-DBOT_BENCH=ON builds only).
+    if (std::getenv("MCTS_ITER_LOG")) {
+        std::fprintf(stderr, "[mcts] iterations=%d budget=%dms\n", iterations, timeBudgetMs);
+    }
+    // Damage-calc profile (benchmarks only): estimateDamage volume and memo
+    // hit rate for THIS runSearch call.
+    if (std::getenv("CALC_PROFILE")) {
+        const uint64_t calls = battle::calc::estimateDamageCalls() - calcCalls0;
+        const uint64_t hits = battle::calc::estimateDamageMemoHits() - calcHits0;
+        std::fprintf(stderr,
+                     "[calc] estimateDamage calls=%llu perIter=%.1f memoHits=%llu "
+                     "hitRate=%.3f\n",
+                     static_cast<unsigned long long>(calls),
+                     iterations > 0 ? static_cast<double>(calls) / iterations : 0.0,
+                     static_cast<unsigned long long>(hits),
+                     calls > 0 ? static_cast<double>(hits) / calls : 0.0);
+    }
+#endif
+    return tableOf(rootNode);
 }
 
 }  // namespace
@@ -219,94 +650,90 @@ std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q, in
     return avg;
 }
 
+std::vector<PolicyEntry> runSharedSearch(const std::vector<const SimState*>& rootPtrs,
+                                         const std::vector<const RootContext*>& ctxPtrs,
+                                         const data::Dex& dex, const SearchOptions& opts,
+                                         int* iterationsOut) {
+    const size_t K = rootPtrs.size();
+    if (K == 0 || ctxPtrs.size() != K) return {};
+    // Root copies carry the Step 7 physics switch; the rest is read-only.
+    std::vector<SimState> roots;
+    roots.reserve(K);
+    std::vector<World> worlds(K);
+    for (size_t w = 0; w < K; ++w) {
+        roots.push_back(*rootPtrs[w]);
+        roots.back().deferReplacement = ctxPtrs[w]->treeReplacement;
+        worlds[w].root = &roots[w];
+        worlds[w].ctx = ctxPtrs[w];
+        worlds[w].rootEval = search::evaluate(roots[w], dex, *ctxPtrs[w]);
+        worlds[w].index = static_cast<int>(w);
+    }
+    const int threads = std::max(1, opts.threads);
+    // Root-parallel replicas: independent trees (no locks, no shared
+    // mutable state), seeds derived from the search seed, root tables
+    // merged by canonical key before the one RM+. T = 1 is the serial
+    // search unchanged.
+    std::vector<RootTable> tables(threads);
+    std::vector<SearchStats> stats(threads);
+    std::vector<int> iters(threads, 0);
+    const int perReplica =
+        opts.maxIterations > 0 ? (opts.maxIterations + threads - 1) / threads : 0;
+    util::parallelFor(threads, threads, [&](int r) {
+        Tree t{dex, worlds, opts.interiorRm, SearchStats{}, Action{}, Action{}};
+        std::optional<unsigned> seed;
+        if (opts.seed) seed = *opts.seed + 0x9E3779B1u * static_cast<unsigned>(r);
+        tables[r] = runReplica(t, roots, opts, seed, perReplica, &iters[r]);
+        stats[r] = t.stats;
+    });
+    RootTable merged;
+    int total = 0;
+    SearchStats sum;
+    for (int r = 0; r < threads; ++r) {
+        if (r == 0) {
+            merged = tables[0];
+        } else {
+            mergeTable(merged, tables[r]);
+        }
+        total += iters[r];
+        sum.iterations += stats[r].iterations;
+        sum.replacementNodes += stats[r].replacementNodes;
+        sum.illegalSkips += stats[r].illegalSkips;
+        sum.illegalPicks += stats[r].illegalPicks;
+        sum.interiorRmPicks += stats[r].interiorRmPicks;
+    }
+    if (iterationsOut) *iterationsOut = total;
+    if (opts.stats) *opts.stats = sum;
+    return policyOf(merged);
+}
+
 std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,
                                    const SearchOptions& opts, int* iterationsOut,
                                    const RootContext& ctx) {
-    static thread_local std::mt19937 threadRng{std::random_device{}()};
-    std::mt19937 seededRng;
-    if (opts.seed) seededRng.seed(*opts.seed);
-    std::mt19937& rng = opts.seed ? seededRng : threadRng;
-    const int timeBudgetMs = opts.timeBudgetMs;
-    // Fresh damage memo per search (the memo is also size-capped; this just
-    // keeps the CALC_PROFILE hit rate a clean per-search number).
-    battle::calc::clearDamageMemo();
-#ifdef BOT_BENCH
-    const uint64_t calcCalls0 = battle::calc::estimateDamageCalls();
-    const uint64_t calcHits0 = battle::calc::estimateDamageMemoHits();
-#endif
-    Node rootNode;
-    initNode(rootNode, root, dex, ctx);
-    const double rootEval = search::evaluate(root, dex, ctx);
+    SearchOptions o = opts;
+    o.threads = 1;
+    return runSharedSearch({&root}, {&ctx}, dex, o, iterationsOut);
+}
 
-    const auto start = std::chrono::steady_clock::now();
-    int iterations = 0;
-    while (true) {
-        iterate(rootNode, root, dex, ctx, rootEval, /*depthLeft=*/12, rng);
-        ++iterations;
-        if (opts.maxIterations > 0 && iterations >= opts.maxIterations) break;
-        if (timeBudgetMs > 0 && iterations % 256 == 0) {
-            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now() - start)
-                                .count();
-            if (ms >= timeBudgetMs) break;
-        }
-        // Runaway backstop, far above what a 750 ms world budget reaches
-        // (was 200k, which the calc-memo speedup turned into the binding
-        // limit).
-        if (iterations >= 2000000) break;
+uint64_t canonicalActionKey(const Action& a, const search::SimSide& side) {
+    uint64_t h = 0x243F6A8885A308D3ull;
+    if (a.kind == Action::Switch) {
+        h = mixKey(h, 1);
+        const uint32_t species =
+            a.switchTo < side.mons.size() ? side.mons[a.switchTo].c.species.h : 0xFFFFFFFFu;
+        h = mixKey(h, species);
+        h = mixKey(h, a.switchTo);  // two slots of one species stay distinct
+        return h;
     }
-    if (iterationsOut) *iterationsOut = iterations;
-#ifdef BOT_BENCH
-    // Throughput instrumentation (-DBOT_BENCH=ON builds only).
-    if (std::getenv("MCTS_ITER_LOG")) {
-        std::fprintf(stderr, "[mcts] iterations=%d budget=%dms\n", iterations, timeBudgetMs);
+    h = mixKey(h, 2);
+    h = mixKey(h, a.moveId.h);
+    h = mixKey(h, a.tera ? 1 : 0);
+    if (a.pivotTo >= 0) {
+        const size_t p = static_cast<size_t>(a.pivotTo);
+        h = mixKey(h, 3);
+        h = mixKey(h, p < side.mons.size() ? side.mons[p].c.species.h : 0xFFFFFFFFu);
+        h = mixKey(h, p);
     }
-    // Damage-calc profile (benchmarks only): estimateDamage volume and memo
-    // hit rate for THIS runSearch call.
-    if (std::getenv("CALC_PROFILE")) {
-        const uint64_t calls = battle::calc::estimateDamageCalls() - calcCalls0;
-        const uint64_t hits = battle::calc::estimateDamageMemoHits() - calcHits0;
-        std::fprintf(stderr,
-                     "[calc] estimateDamage calls=%llu perIter=%.1f memoHits=%llu "
-                     "hitRate=%.3f\n",
-                     static_cast<unsigned long long>(calls),
-                     iterations > 0 ? static_cast<double>(calls) / iterations : 0.0,
-                     static_cast<unsigned long long>(hits),
-                     calls > 0 ? static_cast<double>(hits) / calls : 0.0);
-    }
-#endif
-
-    // Root payoff matrix from the joint table (every child of a joint pair,
-    // whatever actives it led to). A pair the tree never sampled falls back
-    // to our row's marginal average (0.5 if unvisited): unknown, not
-    // adversarially bad.
-    const size_t m = rootNode.us.actions.size(), n = rootNode.them.actions.size();
-    std::vector<std::vector<double>> pairSum(m, std::vector<double>(n, 0.0));
-    std::vector<std::vector<double>> pairN(m, std::vector<double>(n, 0.0));
-    for (const auto& [key, child] : rootNode.children) {
-        pairSum[std::get<0>(key)][std::get<1>(key)] += child.sum;
-        pairN[std::get<0>(key)][std::get<1>(key)] += child.n;
-    }
-    std::vector<std::vector<double>> q(m, std::vector<double>(n, 0.5));
-    for (size_t i = 0; i < m; ++i) {
-        const double rowAvg =
-            rootNode.us.visits[i] > 0 ? rootNode.us.total[i] / rootNode.us.visits[i] : 0.5;
-        for (size_t j = 0; j < n; ++j) {
-            q[i][j] = pairN[i][j] > 0 ? pairSum[i][j] / pairN[i][j] : rowAvg;
-        }
-    }
-    const std::vector<double> mix = regretMatchRow(q);
-
-    std::vector<PolicyEntry> policy;
-    for (size_t i = 0; i < m; ++i) {
-        PolicyEntry e;
-        e.action = rootNode.us.actions[i];
-        e.weight = rootNode.us.visits[i];
-        e.avgScore = rootNode.us.visits[i] > 0 ? rootNode.us.total[i] / rootNode.us.visits[i] : 0;
-        e.mixProb = i < mix.size() ? mix[i] : 0.0;
-        policy.push_back(e);
-    }
-    return policy;
+    return h;
 }
 
 uint64_t legalityKey(const search::SimState& s) {
@@ -329,7 +756,10 @@ uint64_t legalityKey(const search::SimState& s) {
             (static_cast<uint64_t>(m.lockedMoveTurns > 0) << 4) |
             (static_cast<uint64_t>(!m.chargingMove.empty()) << 5) |
             (static_cast<uint64_t>(m.partialTrapTurns > 0) << 6) |
-            (static_cast<uint64_t>(m.turnsOnField > 0) << 7));
+            (static_cast<uint64_t>(m.turnsOnField > 0) << 7) |
+            // Step 7: a side owing a replacement has a different action set
+            // (its bench) than the same actives after the greedy pick.
+            (static_cast<uint64_t>(s.deferReplacement && search::replacementPending(*side)) << 8));
         str(m.lastMove.str());  // cantusetwice
         mix(0x77);
     }

@@ -70,3 +70,92 @@ Later candidates, in no fixed order: `gate_tera_rewrite` (the played action
 is not the evaluated one), `gate_withdraw_block`, `gate_scored_sack`,
 `gate_priority_finisher`, `gate_root_switch_veto` (the largest: the search
 would then see every switch row and price the arrival itself).
+
+## Step 7 search flags (default OFF — the shipped search)
+
+Three search-feature switches, opposite polarity to the heuristic gates
+above: `false` is the shipped behaviour and golden-replay is byte-identical
+with all three off. Config keys / `Gates` fields / selfplay + golden-replay
+short names:
+
+| Key | Short | What `true` does |
+| --- | --- | --- |
+| `gate_tree_replacement` | `tree` | A faint's replacement and a pivot's incoming mon are decisions of the tree, not the simulator's greedy `bestReplacement`. MCTS expands a forced-choice node after any turn that leaves a side with a fainted active and a living bench (the owing side chooses among its bench, the other passes; our side UCB1, theirs uniform PUCT; the transition is `applyReplacement`, no depth is spent). Both endgame solvers value the same state as an explicit enumeration — theirs a min over their bench, ours a max, both pending a max-min — at no depth cost. Pivot moves (U-turn class) become one row per target (`Action::pivotTo`); the root folds them back into one row per move (`actionKey` ignores the target). Within the solvers' ≤3-mon scope no side ever has more than one bench mon, so the enumeration there is degenerate today; it matters in the MCTS. |
+| `gate_shared_tree` | `shared` | One information-set MCTS tree per decision instead of K independent trees (`mcts::runSharedSearch`). Nodes key their action lists by canonical id (move symbol + tera + pivot-target species; a switch by the slot's species), each iteration draws a world by a deterministic quota schedule over `RootContext::worldWeight` (round-robin when equal) and descends re-simulating in that world; union actions illegal in the drawn world are skipped for that iteration. The root joint table pools every world and RM+ runs once on it; the agent's world loop runs once (the pooled policy sits in slot 0 of the readout, `worldIterations[0]` = per-world iterations × K, the whole `search_time_ms` is one search). |
+| `gate_interior_rm` | `rm` | Regret matching at interior nodes: once every legal row of a node has a visit and the node has ≥ 4·|A| visits, the descent samples the RM+ strategy (10% uniform exploration) instead of UCB1/PUCT; regrets are updated from the node's joint-table pair means. Works in both the per-world and the shared tree. |
+
+**Parallelism under the shared tree.** `search_threads` keeps its meaning
+(1 = serial, 0 = logical CPUs). The per-world tree threads the K worlds
+(each with its per-world budget, aggregated in world order: bit-identical
+to serial). The shared tree has one tree, so it uses *root-parallel
+replicas*: T independent trees, each over all K worlds with the full
+budget, seeds derived from the search seed, root tables merged by
+canonical key before the single RM+. Chosen over a per-node lock because
+the per-visit work is one turn simulation (~15 µs) — a lock per node or a
+virtual-loss scheme would serialize on the root's few children and add
+memory traffic to a trivially-copyable state — and over copy-and-merge of
+subtrees because only the root table is consumed. Consequence: T = 1 is
+a pure function of (roots, seed, iterations) (the identity tests), a
+given T is deterministic under a seed, but T = 4 is a different (4x
+larger) sample than T = 1, not the same one — unlike the per-world tree.
+`opts.maxIterations` is the total; replicas split it evenly.
+
+**Bench** (golden-replay `--bench T --gates ...`, agent position 7, 6 s /
+8 worlds, fix34 tree at 3f27bcf, this 8-CPU box; one decision each, so ±10%):
+
+| gates | T=1 wall / iterations | T=4 wall / iterations |
+| --- | --- | --- |
+| none (shipped) | 7.5 s / 482k | 2.0 s / 385k |
+| tree | 7.8 s / 493k | 1.9 s / 504k |
+| shared | 7.0 s / 500k | 6.6 s / 1,289k |
+| shared,tree | 7.6 s / 402k | 6.5 s / 1,286k |
+| rm | 7.4 s / 332k | 2.0 s / 262k |
+| shared,rm | 7.3 s / 235k | 6.7 s / 613k |
+
+Per iteration the shared tree costs about the same as a per-world tree
+(the per-(node, world) view build replaces the per-node init); interior RM
+costs ~30% (a regret sweep over both legal lists per visit). The shared
+tree banks threads as iterations (2.6x at T=4), the per-world tree as wall
+clock — the trade CLAUDE.md's `search_threads` note describes, now with a
+mode that can actually use the nodes.
+
+**Pool-leg recipes** (each flag alone vs the champion; 60 games; the
+decision rule is CLAUDE.md's — a lost leg blocks, an even leg is not a win;
+exploitability-shaped changes want the ladder):
+
+```
+ab\run-ab.ps1 -BinaryA ab\bin\botFix35.exe -BinaryB ab\bin\botFix34.exe -Games 60 -Concurrent 3 `
+    -ExtraConfigA '{"gate_tree_replacement": true}'
+ab\run-ab.ps1 -BinaryA ab\bin\botFix35.exe -BinaryB ab\bin\botFix34.exe -Games 60 -Concurrent 3 `
+    -ExtraConfigA '{"gate_shared_tree": true}'
+ab\run-ab.ps1 -BinaryA ab\bin\botFix35.exe -BinaryB ab\bin\botFix34.exe -Games 60 -Concurrent 3 `
+    -ExtraConfigA '{"gate_shared_tree": true, "gate_interior_rm": true}'
+```
+
+(`botFix35` = this branch built; with all flags off it is fix34 behaviour,
+so A-with-flag vs B-without is the flag's effect. `search_threads` stays
+at its default 1 on both sides unless the leg is about threads.)
+Pre-registered conditionals: `tree` — win rate in games with ≥ 3 opponent
+faints and the "search mix" rate (pivot rows folded should not change it);
+`shared` — the mixedPick rate (the pooled table has 8x the samples; the
+0.10 floor may become too coarse) and win rate at ≥ 15 decisions; `rm` —
+`interiorRmPicks` share (not logged yet: read it from a golden `--gates rm`
+run) and the same headline.
+
+**Selfplay sanity** (`selfplay --games 100 --seed 1 --threads 2 --gates-b
+<flag>`, fix34 vs fix34+flag, NOT a decision rule — it cannot see
+exploitability and inherits the sim's gaps; 300 iterations x 2 worlds per
+decision, ~22 turns / game), run at 3f27bcf, A = fix34, B = fix34 + flag:
+
+| B's flag | A-B-T | B's WR | p (exact binomial) |
+| --- | --- | --- | --- |
+| tree | 48-52-0 | 52.0% | 0.76 |
+| shared | 53-46-1 | 46.5% | 0.55 |
+| rm | 55-44-1 | 44.4% | 0.31 |
+
+All three inside noise at n = 100 (±10%); the pool legs above are the
+first real read, the paired run the judge.
+
+**Pins**: `golden-replay data out.txt --gates <flag>` dumps are the
+behaviour pin of each flag (reproducible run-to-run under the fixed seeds);
+keep them next to the flags-off pin when a refactor touches mcts.cpp.

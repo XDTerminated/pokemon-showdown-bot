@@ -37,6 +37,11 @@ param(
     # $SprtP1 (defaults 0.5 vs the +35 Elo rate 0.55) at $SprtAlpha /
     # $SprtBeta; the run stops as soon as a boundary is crossed. Verdict and
     # LLR land in summary.txt. -Games stays the hard cap.
+    # Per-side extra config: a JSON object fragment merged into the generated
+    # config.json (e.g. '{"gate_shared_tree": true}') — the gate-flag pool
+    # legs of docs/gates.md. Keys override the generated ones.
+    [string]$ExtraConfigA = "",
+    [string]$ExtraConfigB = "",
     [switch]$Sprt,
     [double]$SprtP0 = 0.5,
     [double]$SprtP1 = 0.55,
@@ -81,23 +86,34 @@ $nameB = "ABBotBeta"
 $wsUrl = "ws://127.0.0.1:$Port/showdown/websocket"
 
 # --- bot configs -------------------------------------------------------------
-@{
+function Merge-ExtraConfig($cfg, [string]$extra) {
+    if ([string]::IsNullOrWhiteSpace($extra)) { return $cfg }
+    $obj = $extra | ConvertFrom-Json
+    foreach ($p in $obj.PSObject.Properties) { $cfg[$p.Name] = $p.Value }
+    return $cfg
+}
+
+$cfgA = @{
     server_url = $wsUrl; local = $true; username = $nameA; password = ""
     format = $FormatId; agent = $AgentA
     search_time_ms = $SearchTimeMs; sample_worlds = $SampleWorlds
     challenge_user = $nameB; ladder = $false; max_battles = $Games
     concurrent_battles = $Concurrent
     data_dir = $dataDir; log_protocol = $false
-} | ConvertTo-Json | Out-File (Join-Path $dirA "config.json") -Encoding utf8
+}
+$cfgA = Merge-ExtraConfig $cfgA $ExtraConfigA
+$cfgA | ConvertTo-Json | Out-File (Join-Path $dirA "config.json") -Encoding utf8
 
-@{
+$cfgB = @{
     server_url = $wsUrl; local = $true; username = $nameB; password = ""
     format = $FormatId; agent = $AgentB
     search_time_ms = $SearchTimeMsB; sample_worlds = $SampleWorldsB
     accept_from = @($nameA); ladder = $false; max_battles = $Games
     concurrent_battles = $Concurrent
     data_dir = $dataDir; log_protocol = $false
-} | ConvertTo-Json | Out-File (Join-Path $dirB "config.json") -Encoding utf8
+}
+$cfgB = Merge-ExtraConfig $cfgB $ExtraConfigB
+$cfgB | ConvertTo-Json | Out-File (Join-Path $dirB "config.json") -Encoding utf8
 
 $server = $null; $procA = $null; $procB = $null
 $sprtVerdict = ''

@@ -315,6 +315,11 @@ struct SimState {
     int weatherTurns = 0;
     int terrainTurns = 0;
     int trickRoomTurns = 0;  // > 0: slower moves first
+    // Step 7 search hook (see "replacement / pivot target as tree decisions"
+    // below Action): true = simulateTurn leaves a fainted active in place
+    // for the tree to replace instead of the greedy pick. Never set at the
+    // root by the agent; the search sets it on its own root copy.
+    bool deferReplacement = false;
     // Battle turn number: set from BattleState at the root, +1 per simulated
     // turn. Only consumed by the imitation policy prior's turn feature.
     int turn = 0;
@@ -361,6 +366,11 @@ struct RootContext {
     double worldWeight = 1.0;
     std::vector<bool> usSwitchVeto;  // per OUR mon: dies on arrival — never
                                      // generate the switch row (any depth)
+    // Step 7 (gate_tree_replacement): MCTS and both endgame solvers make a
+    // faint's replacement and a pivot's target explicit decisions (forced-
+    // choice nodes / a max-min enumeration) instead of the sim's greedy
+    // pick. False = the shipped physics.
+    bool treeReplacement = false;
     const ThreatFlags& them(size_t i) const {
         static const ThreatFlags none;
         return i < themFlags.size() ? themFlags[i] : none;
@@ -405,6 +415,12 @@ struct Action {
     data::MoveId moveId;  // Move
     size_t switchTo = 0;  // Switch: index into side.mons
     bool tera = false;    // Move only: terastallize while using it
+    // Move only, Step 7 (gate_tree_replacement): the bench index a pivot
+    // move (U-turn class) brings in, chosen by the tree instead of the
+    // sim's greedy pick; -1 = greedy (the shipped path). Only
+    // expandPivotTargets() sets it; the agent's action keys ignore it, so
+    // the root rows of one pivot move's targets aggregate into one row.
+    int pivotTo = -1;
 
     // Named constructors (still an aggregate: brace-init keeps working).
     // noop() is the empty Move every "no legal click" path uses: the sim
@@ -413,6 +429,36 @@ struct Action {
     static Action move(data::MoveId id, bool withTera = false) { return {Move, id, 0, withTera}; }
     static Action switchIn(size_t index) { return {Switch, "", index, false}; }
 };
+
+// --- Step 7: replacement / pivot target as tree decisions -------------------
+// Shipped physics: a faint's replacement and a pivot's incoming mon are the
+// greedy bestReplacement() inside the simulator. With SimState::
+// deferReplacement set (the search sets it on its root copy when
+// RootContext::treeReplacement is on), simulateTurn leaves a fainted active
+// IN PLACE — the side has a pending replacement (replacementPending) — and
+// the tree expands a forced-choice node whose transition is
+// applyReplacement(). simulateTurn on a state that is still pending resolves
+// it greedily first (defensive: the physics never run with a fainted active).
+
+// True when the side's active has fainted while the side still has a living
+// bench mon: the tree owes it a replacement decision.
+[[nodiscard]] bool replacementPending(const SimSide& side);
+// The sim's greedy pick (best expected damage into the other side's active);
+// returns side.active when nobody is left to bring in.
+[[nodiscard]] size_t greedyReplacement(const SimSide& side, const SimSide& other, const SimState& s,
+                                       const data::Dex& dex);
+// Bring bench mon `to` in for a fainted active: the death ends the stay,
+// the arrival pays entry (hazards, Imposter/Intimidate). No-op when `to` is
+// not a living bench mon. Their side's stay streak restarts at 0.
+void applyReplacement(SimState& s, bool ours, size_t to, const data::Dex& dex);
+// Resolve every pending replacement greedily (what the shipped physics do
+// at the end of every turn).
+void resolvePendingReplacements(SimState& s, const data::Dex& dex);
+// Expand each pivot-move row (U-turn class, tera or not) into one row per
+// living bench mon with Action::pivotTo set; a pivot with no bench stays a
+// single greedy row. Non-pivot rows pass through unchanged, in order.
+[[nodiscard]] std::vector<Action> expandPivotTargets(const std::vector<Action>& actions,
+                                                     const SimSide& side);
 
 // Static position evaluation, our-side minus their-side, using the
 // poke-engine weights from the strategy research (docs/strategy.md). `ctx`

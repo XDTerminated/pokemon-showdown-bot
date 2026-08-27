@@ -48,6 +48,9 @@ Config Config::load(const std::string& path) {
     cfg.gates.teraRewrite = j.value("gate_tera_rewrite", true);
     cfg.gates.withdrawBlock = j.value("gate_withdraw_block", true);
     cfg.gates.belief = j.value("gate_belief", false);
+    cfg.gates.treeReplacement = j.value("gate_tree_replacement", false);
+    cfg.gates.sharedTree = j.value("gate_shared_tree", false);
+    cfg.gates.interiorRm = j.value("gate_interior_rm", false);
     cfg.data_dir = j.value("data_dir", "data");
     cfg.challenge_user = j.value("challenge_user", "");
     if (j.contains("accept_from")) {
@@ -102,6 +105,9 @@ static const char* const kKnownKeys[] = {
     "gate_tera_rewrite",
     "gate_withdraw_block",
     "gate_belief",
+    "gate_tree_replacement",
+    "gate_shared_tree",
+    "gate_interior_rm",
     "data_dir",
     "challenge_user",
     "accept_from",
