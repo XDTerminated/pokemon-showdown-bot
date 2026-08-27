@@ -16,7 +16,7 @@
 #   powershell -File tools\ops\paired-launch.ps1 -HomeDir <dir> -ExeA botFix31.exe -ExeB botFix30.exe -OutName out18
 param(
     [Parameter(Mandatory = $true)][string]$HomeDir,
-    [string]$BinDir = (Join-Path $PSScriptRoot '..\..\ab\bin'),
+    [string]$BinDir = '',   # default <repo>\ab\bin, resolved below ($PSScriptRoot is empty in param() under -File)
     [Parameter(Mandatory = $true)][string]$ExeA,
     [Parameter(Mandatory = $true)][string]$ExeB,
     [string]$SideA = 'acctA',
@@ -27,6 +27,7 @@ param(
     [int]$MaxTries = 20,
     [int]$RetryWaitSec = 600
 )
+if (-not $BinDir) { $BinDir = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) '..\..\ab\bin' }
 
 $errName = 'err' + ($OutName -replace '^out', '')
 $sides = @(

@@ -32,7 +32,7 @@ param(
     [string]$AccountB = 'ExistingBalance377',
     [string]$SideA = 'acctA',
     [string]$SideB = 'acctB',
-    [string]$BinDir = (Join-Path $PSScriptRoot '..\..\ab\bin'),
+    [string]$BinDir = '',   # default <repo>\ab\bin, resolved below ($PSScriptRoot is empty in param() under -File)
     [string]$Format = 'gen9randombattle',
     [int]$SearchTimeMs = 6000,
     [int]$SampleWorlds = 8,
@@ -46,6 +46,7 @@ param(
     [string]$Label = '',
     [switch]$WhatIf
 )
+if (-not $BinDir) { $BinDir = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) '..\..\ab\bin' }
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
