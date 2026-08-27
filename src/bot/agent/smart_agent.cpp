@@ -90,6 +90,22 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::B
     c.itemGone = slot.item.empty();
     // Disguise approximation: any HP loss means the disguise is gone.
     if (slot.maxHp() > 0 && slot.currentHp() < slot.maxHp()) c.disguiseBusted = true;
+    // Our transformed Ditto (S7): the request keeps reporting Ditto's own
+    // baseStoredStats, but Transform copied the TARGET's stats (at the
+    // target's level), types and weight — HP stays Ditto's. The moves,
+    // ability and boosts already arrive copied (request / |-transform|).
+    if (active && !state.ourTransformedInto().empty()) {
+        if (const data::Species* ts = dex_.species(state.ourTransformedInto())) {
+            const int hpStat = c.stats.hp;
+            const int level =
+                state.ourTransformedLevel() > 0 ? state.ourTransformedLevel() : c.level;
+            c.stats = battle::calc::estimateRandbatsStats(ts->baseStats, level);
+            c.stats.hp = hpStat;
+            c.types = ts->types;
+            c.weightKg = ts->weightkg;
+            c.nfe = ts->nfe;
+        }
+    }
     // Our active's live typechange (Protean / Libero, Soak): the request
     // never states types, so battle_state tracks the server's |-start|
     // typechange line for our side too. A standing change means the
@@ -237,6 +253,58 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
     return buildRootSim(req, state, ids, ctx);
 }
 
+namespace {
+
+// Failing sleep turns the sim should count down, from what the log exposed
+// (S18): Rest = exactly 2, an inflicted sleep 1-3 (the EV pick is 2, as
+// the sim's own roll), each served |cant|X|slp taken off. Early Bird
+// halves the server's counter, so Rest is 1 and an inflicted sleep 1-then-
+// wake. 0 = the mon wakes for CERTAIN on its next click (Rest after two
+// lost turns, an inflicted sleep after three) — the caller clears the
+// status then, because the sim's 0 means "unknown: 45% act, wake on act".
+int sleepTurnsLeft(const battle::SleepTimer& s, bool earlyBird) {
+    int left = 0;
+    if (earlyBird) {
+        left = s.rest ? 1 - s.failed : (s.failed == 0 ? 1 : 0);
+    } else if (s.rest) {
+        left = 2 - s.failed;
+    } else {
+        left = s.failed == 0 ? 2 : s.failed <= 2 ? 1 : 0;
+    }
+    return std::max(0, left);
+}
+
+// Confused attempts left (plus the snap-out attempt) for the sim's
+// per-click countdown: the server rolls 1-4 confused attempts, so given
+// `attempts` already served the expected remainder is 2.5, 1.5, 1, 0.5, 0.
+int confusedTurnsLeft(int attempts) {
+    static constexpr int kLeft[5] = {3, 3, 2, 2, 1};
+    return kLeft[std::clamp(attempts, 0, 4)];
+}
+
+// The stay's counted volatiles onto a root SimMon.
+void importTimers(search::SimMon& m, const battle::MonTimers& t) {
+    m.tauntTurns = t.tauntTurns;
+    m.encoreTurns = t.encoreTurns;
+    m.yawnTurns = t.yawnTurns;
+    m.saltCure = t.saltCure;
+    m.mustRecharge = t.mustRecharge;
+    if (m.c.status == "tox") m.toxCounter = t.toxTicks;
+    if (m.confused) m.confusedTurns = confusedTurnsLeft(t.confusionAttempts);
+    // No move executed last turn: the Protect chain is broken, so lastMove is
+    // stale for the sim (an Encore still targets it; a Choice lock is set
+    // from the observed lastMove separately and survives a |cant|).
+    if (t.cantLastTurn && !m.encored) m.lastMove.clear();
+}
+
+void importSleep(search::SimMon& m, const battle::SleepTimer& s) {
+    if (m.c.status != "slp") return;
+    m.sleepTurns = sleepTurnsLeft(s, m.c.ability == "earlybird");
+    if (m.sleepTurns == 0) m.c.status.clear();  // wakes for certain on its next click
+}
+
+}  // namespace
+
 search::SimState SmartAgent::buildRootSim(const battle::Request& req,
                                           const battle::BattleState& state,
                                           const std::vector<std::string>& activeMoves,
@@ -248,9 +316,19 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
     sim.turn = state.turn();
     sim.weather = state.weather();
     sim.terrain = state.terrain();
-    sim.trickRoomTurns = state.trickRoom() ? 3 : 0;
+    // Counted field / side durations (S18): remaining turns as the log
+    // exposes them; 0 keeps the sim's "unknown, never expires".
+    sim.weatherTurns = state.weatherTurns();
+    sim.terrainTurns = state.terrainTurns();
+    sim.trickRoomTurns = state.trickRoomTurns();
     sim.us.cond = state.ourConditions();
     sim.them.cond = state.opponentConditions();
+    for (search::SimSide* side : {&sim.us, &sim.them}) {
+        side->reflectTurns = side->cond.reflectTurns;
+        side->lightScreenTurns = side->cond.lightScreenTurns;
+        side->auroraVeilTurns = side->cond.auroraVeilTurns;
+        side->tailwindTurns = side->cond.tailwindTurns;
+    }
 
     // Our side: the full team; the active mon only gets its currently-usable moves.
     size_t activeIdx = 0;
@@ -271,6 +349,16 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
                 }
             }
             m.moves = activeMoves;
+            // What it can still click after a switch-out-and-back-in (S17):
+            // the full moveset minus whatever the request says is out of PP
+            // (Encore / Taunt / lock disables end with the stay).
+            for (const auto& id : slot.moves) {
+                bool out = false;
+                for (const auto& option : req.moves) {
+                    if (option.id == id) out = option.pp <= 0;
+                }
+                if (!out) m.fullMoves.push_back(id);
+            }
             // Once-per-stay moves already spent this stay fail in the sim too.
             for (const auto& usedOnce : usedOnceThisStay_) {
                 m.usedOnceMoves.push_back(usedOnce);
@@ -287,9 +375,16 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
             if (search::isChoiceItem(m.c.item) && !state.ourLastMove().empty()) {
                 m.choiceLock = state.ourLastMove();
             }
+            importTimers(m, state.ourTimers());
         } else {
-            m.moves = slot.moves;
+            // A benched mon's PP is what the last request that had it active
+            // reported (the request carries PP for the active slot only).
+            for (const auto& id : slot.moves) {
+                if (state.ourKnownPp(slot.ident, id) != 0) m.moves.push_back(id);
+            }
+            if (m.moves.empty()) m.moves = slot.moves;
         }
+        importSleep(m, state.ourSleep(slot.ident));
         if (slot.terastallized) sim.us.teraUsed = true;
         sim.us.mons.push_back(std::move(m));
     }
@@ -380,6 +475,8 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         if (mon.active && search::isChoiceItem(mon.item) && !mon.lastMove.empty()) {
             m.choiceLock = mon.lastMove;
         }
+        if (mon.active) importTimers(m, mon.timers);
+        importSleep(m, mon.sleep);
         if (!mon.teraType.empty()) sim.them.teraUsed = true;
         if (&mon == opp) oppIdx = i;
         sim.them.mons.push_back(std::move(m));

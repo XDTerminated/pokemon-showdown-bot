@@ -173,6 +173,10 @@ constexpr const char* kAllTypes[] = {
 // cost a second PP unless the move only targets the user/its side. std::min
 // guards: test-built ObservedPokemon may carry moves without parallel ledgers.
 bool ppExhausted(const ObservedPokemon& mon, const std::string& moveId, const data::Dex& dex) {
+    // |cant|X|nopp|Move: the server's own proof, whatever the ledger says.
+    for (const auto& out : mon.ppOut) {
+        if (out == moveId) return true;
+    }
     const size_t n = std::min(mon.moves.size(), mon.moveUses.size());
     for (size_t i = 0; i < n; ++i) {
         if (mon.moves[i] != moveId) continue;

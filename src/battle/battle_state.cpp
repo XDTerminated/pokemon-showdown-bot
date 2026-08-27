@@ -73,9 +73,12 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         ++ourTurnsOnField_;
         lastMoveWasOurs_ = false;  // nobody has clicked yet this turn
         oppSwitchForced_ = false;
+        ourMovedThisTurn_ = oppMovedThisTurn_ = false;
+        ourSwitchedThisTurn_ = oppSwitchedThisTurn_ = false;
         turn_ = args.empty() ? turn_ + 1 : std::atoi(args[0].c_str());
         if (ourFutureSightPending_ > 0) --ourFutureSightPending_;
         if (ourWishPending_ > 0) --ourWishPending_;
+        tickTimers();
         return;
     }
     if (msg.type == "-weather") {
@@ -86,9 +89,19 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // (audit M1: observed snow did nothing — Falinks CC into Abomasnow
         // priced 260-308 vs the server's 174-206).
         if (!args.empty()) {
-            weather_ = (args[0] == "none")                             ? ""
-                       : (args[0] == "Snowscape" || args[0] == "Hail") ? "Snow"
-                                                                       : args[0];
+            const std::string next = (args[0] == "none")                             ? ""
+                                     : (args[0] == "Snowscape" || args[0] == "Hail") ? "Snow"
+                                                                                     : args[0];
+            bool upkeep = false;
+            for (const auto& a : args) upkeep = upkeep || a == "[upkeep]";
+            // A fresh weather runs 5 turns (8 with a rock, read retroactively
+            // in tickTimers when it outlives 5); upkeep lines change nothing.
+            if (next.empty()) {
+                weatherTurns_ = 0;
+            } else if (!upkeep && next != weather_) {
+                weatherTurns_ = 5;
+            }
+            weather_ = next;
         }
         harvestSourceTags(msg);
         return;
@@ -101,8 +114,10 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             if (id.rfind("move", 0) == 0) id = id.substr(4);
             if (id.find("terrain") != std::string::npos) {
                 terrain_ = start ? id : "";
+                terrainTurns_ = start ? 5 : 0;  // 8 with Terrain Extender (tickTimers)
             } else if (id == "trickroom") {
                 trickRoom_ = start;
+                trickRoomTurns_ = start ? 5 : 0;
             }
         }
         return;
@@ -157,6 +172,43 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         }
         return;
     }
+    if (msg.type == "-invertboost") {
+        // |-invertboost|p2a: X|[from] move: Topsy-Turvy: every stage flips sign.
+        if (!args.empty()) {
+            Boosts& b = isOpponent(args[0]) ? oppBoosts_ : ourBoosts_;
+            b = Boosts{-b.atk, -b.def, -b.spa, -b.spd, -b.spe};
+        }
+        return;
+    }
+    if (msg.type == "-copyboost") {
+        // |-copyboost|SOURCE|TARGET|[from] move: Psych Up: SOURCE takes
+        // TARGET's stages. Both actives in singles, so it is a side copy.
+        if (args.size() > 1) {
+            Boosts& src = isOpponent(args[0]) ? oppBoosts_ : ourBoosts_;
+            const Boosts& tgt = isOpponent(args[1]) ? oppBoosts_ : ourBoosts_;
+            src = tgt;
+        }
+        return;
+    }
+    if (msg.type == "-swapboost") {
+        // |-swapboost|SOURCE|TARGET|atk, spa|[from] move: Power Swap — the
+        // listed stats swap (Heart Swap lists none: all of them).
+        if (args.size() > 1) {
+            Boosts& a = isOpponent(args[0]) ? oppBoosts_ : ourBoosts_;
+            Boosts& b = isOpponent(args[1]) ? oppBoosts_ : ourBoosts_;
+            const std::string list =
+                args.size() > 2 && args[2].rfind("[", 0) != 0 ? args[2] : "atk, def, spa, spd, spe";
+            const auto listed = [&](const char* stat) {
+                return list.find(stat) != std::string::npos;
+            };
+            if (listed("atk")) std::swap(a.atk, b.atk);
+            if (listed("def")) std::swap(a.def, b.def);
+            if (listed("spa")) std::swap(a.spa, b.spa);
+            if (listed("spd")) std::swap(a.spd, b.spd);
+            if (listed("spe")) std::swap(a.spe, b.spe);
+        }
+        return;
+    }
 
     if (args.empty()) return;
 
@@ -178,6 +230,12 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             ourConfused_ = keepPassed && ourConfused_;
             ourEncored_ = false;
             ourTypesOverride_.clear();  // typechange reverts on switch-out
+            ourTimers_.leaveField();
+            ourTransformedInto_.clear();  // Transform ends on switch-out
+            ourTransformedLevel_ = 0;
+            ourSwitchedThisTurn_ = true;
+            ourMovedThisTurn_ = false;
+            ourActiveNick_ = nicknameOf(args[0]);
             ourTurnsOnField_ = 0;
             ourActiveAbility_.clear();
             if (args.size() > 1) {  // -transform snapshots these
@@ -201,6 +259,12 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             oppBoosts_ = ourBoosts_;
         } else {
             ourBoosts_ = oppBoosts_;
+            // Our Ditto copies THEIR active: species and level for the stat
+            // rebuild (the request keeps sending Ditto's baseStoredStats, S7).
+            if (const ObservedPokemon* target = findOpponent(args[1])) {
+                ourTransformedInto_ = target->species;
+                ourTransformedLevel_ = target->level();
+            }
         }
         harvestSourceTags(msg);  // [from] ability: Imposter
     }
@@ -224,10 +288,13 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // new typing, slash-joined ("Water/Flying"). Every typechange start
         // looks the same regardless of its [from]. Tracked for BOTH sides:
         // the request never states our own types either.
+        // A start line with no types arg (the next field is a "[from]" tag)
+        // states nothing: fall back to the species typing rather than
+        // parsing the tag as a type.
         const auto applyTypechange = [&](std::vector<std::string>& override) {
             if (what != "typechange") return;
             override.clear();
-            if (start && args.size() > 2) {
+            if (start && args.size() > 2 && args[2].rfind("[", 0) != 0) {
                 const std::string& joined = args[2];
                 for (size_t pos = 0; pos < joined.size();) {
                     size_t slash = joined.find('/', pos);
@@ -248,6 +315,10 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         }
         harvestSourceTags(msg);  // |-start|...|confusion|[from] ability: Poison Puppeteer|[of]
     }
+
+    // Turn-counted volatiles, sleep / toxic counters, recharge, |cant| — for
+    // whichever side the line names.
+    observeTimers(msg);
 
     // A delayed move landing is its own action, not ours. Future Sight / Doom
     // Desire resolve in the RESIDUAL phase and announce themselves with
@@ -282,6 +353,7 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
             ourLastMoveImmune_ = false;
             ourLastMoveFailTarget_.clear();
             lastMoveWasOurs_ = true;
+            ourMovedThisTurn_ = true;
             // Delayed-move locks: legal again on the 3rd (FS) / 2nd (Wish)
             // |turn| after the click. Don't extend on a re-click that -failed
             // against an existing pending (would push the window out).
@@ -310,7 +382,9 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
         // |replace|p1a: Zoroark|Zoroark, L80: OUR Illusion broke. Nothing
         // switched (boosts, volatiles, turn counters all stay); only the
         // species the -transform snapshot reads changes.
-        if (msg.type == "replace" && args.size() > 1) {
+        // |detailschange|p1a: Us|Terapagos-Terastal, L80: same mon, new
+        // forme — what an Impostor would copy from now on (LOW list).
+        if ((msg.type == "replace" || msg.type == "detailschange") && args.size() > 1) {
             ourActiveSpecies_ = speciesFromDetails(args[1]);
             size_t pos = args[1].find(", L");
             ourActiveLevel_ = pos == std::string::npos ? 100 : std::atoi(args[1].c_str() + pos + 3);
@@ -379,11 +453,44 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
                 comma == std::string::npos ? species : species + mon->details.substr(comma);
             mon->species = species;
         }
+    } else if (msg.type == "cant") {
+        // |cant|p2a: X|slp / par / flinch / recharge / nopp|Move / move:
+        // Taunt|Move ... — a turn they held the field without choosing (the
+        // stay streak counts it, the tendency rates skip it: `called`), and
+        // no executed move: a stale lastMove would price their next Protect
+        // as a 1/3 repeat. A named move is a reveal (no PP spent); "nopp"
+        // is the server's proof that its PP is gone. The sleep / recharge
+        // counters are kept by observeTimers.
+        if (ObservedPokemon* mon = findOpponent(args[0])) {
+            std::string revealed;
+            if (args.size() > 2 && !args[2].empty() && args[2][0] != '[') {
+                revealed = util::toId(args[2]);
+                if (mon->transformedInto.empty() && revealed != "struggle") {
+                    bool known = false;
+                    for (const auto& m : mon->moves) known = known || m == revealed;
+                    if (!known) {
+                        mon->moves.push_back(revealed);
+                        mon->moveUses.push_back(0);
+                        mon->moveUsesPressured.push_back(0);
+                    }
+                    if (args[1] == "nopp") {
+                        bool listed = false;
+                        for (const auto& m : mon->ppOut) listed = listed || m == revealed;
+                        if (!listed) mon->ppOut.push_back(revealed);
+                    }
+                }
+            }
+            oppActions_.push_back({turn_, /*isSwitch=*/false, revealed, false, ourActiveSpecies_,
+                                   mon->species, /*called=*/true});
+            // lastMove itself is kept: a Choice lock still keys on it. The
+            // root import blanks the SIM's lastMove off timers.cantLastTurn.
+        }
     } else if (msg.type == "move") {
         // |move|p2a: Nick|Knock Off|p1a: Us[|[from] ...]
         ObservedPokemon* mon = findOpponent(args[0]);
         lastMoveWasOurs_ = false;  // their click is now the most recent action
         oppSwitchForced_ = false;  // they acted: whatever popped is resolved
+        oppMovedThisTurn_ = true;
         if (mon && args.size() > 1) {
             const std::string moveId = util::toId(args[1]);
             // Classify the line once by its [from] tag (protocol::fromTag —
@@ -410,7 +517,10 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
                 oppActions_.push_back({turn_, /*isSwitch=*/false, moveId, false, ourActiveSpecies_,
                                        mon->species,
                                        /*called=*/from != nullptr || isStruggle});
-                mon->lastMove = moveId;
+                // A Sleep Talk callee is not what they are locked into: the
+                // Sleep Talk line before it already set lastMove.
+                const bool sleepTalkCallee = from && from->find("Sleep Talk") != std::string::npos;
+                if (!sleepTalkCallee) mon->lastMove = moveId;
                 if (!isStruggle && mon->transformedInto.empty()) {
                     size_t idx = mon->moves.size();
                     for (size_t i = 0; i < mon->moves.size(); ++i) {
@@ -426,7 +536,12 @@ void BattleState::observe(const protocol::Message& msg, const std::string& ourUs
                     }
                     if (from == nullptr) {
                         ++mon->moveUses[idx];
-                        if (ourActiveAbility_ == "pressure") ++mon->moveUsesPressured[idx];
+                        // Pressure's extra PP needs a target on our side or the
+                        // `mustpressure` flag (Stealth Rock / Spikes / Toxic
+                        // Spikes carry it; Sticky Web does not: 1 PP).
+                        if (ourActiveAbility_ == "pressure" && moveId != "stickyweb") {
+                            ++mon->moveUsesPressured[idx];
+                        }
                     }
                 }
             }
@@ -608,8 +723,8 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
     // pivot READ only if their previous active was still standing; a
     // fainted previous active (its faint handler cleared the active flag,
     // so nobody is active now) makes the switch rule-forced.
+    const std::string outgoingSpecies = outgoing ? outgoing->species : "";
     if (msg.type == "switch") {
-        const std::string outgoingSpecies = outgoing ? outgoing->species : "";
         const bool afterOwnFaint = !hadActive && !opponents_.empty();
         // Their LEAD is not a decision anyone can read (no team preview in
         // randbats) — the offline extractor skips it, so the population
@@ -621,10 +736,22 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
                                    /*called=*/forced});
         }
         oppLeadSwitchSeen_ = true;
+    } else {
+        // |drag| (Roar / Whirlwind / Dragon Tail / Circle Throw): nobody
+        // decided, but their active DID change — logged as a called switch
+        // so the stay streak and the arrival's turnsOnField restart (S10:
+        // the Roar'd-in mon inherited the departed mon's streak, and the
+        // fix15 multiplier was applied at the wrong index right after we
+        // phazed).
+        oppActions_.push_back({turn_, /*isSwitch=*/true, "", false, ourActiveSpecies_,
+                               outgoingSpecies, /*called=*/true});
     }
+    oppSwitchedThisTurn_ = true;
+    oppMovedThisTurn_ = false;
     for (auto& mon : opponents_) {
         mon.active = false;
         mon.substitute = mon.leechSeed = mon.confused = mon.encored = false;
+        mon.timers.leaveField();
         mon.transformedInto.clear();  // Transform ends on switch-out
         mon.transformedLevel = 0;
         mon.typesOverride.clear();  // typechange reverts on switch-out
@@ -920,23 +1047,199 @@ void BattleState::applySideCondition(const std::string& sideArg, const std::stri
         name = name.substr(colon + 2);
     }
     const std::string id = util::toId(name);
+    const bool ours = &side == &ourConditions_;
 
-    if (id == "reflect")
+    // Screen duration: 5, or 8 when the setter (that side's active) holds
+    // Light Clay — ours from the stored request, theirs only when revealed
+    // (an unrevealed one is read retroactively when the screen outlives 5).
+    const auto screenTurns = [&]() {
+        if (!start) return 0;
+        bool clay = false;
+        if (ours) {
+            if (latestRequest_) {
+                for (const auto& slot : latestRequest_->team) {
+                    if (slot.active) clay = slot.item == "lightclay";
+                }
+            }
+        } else if (const ObservedPokemon* them = opponentActive()) {
+            clay = them->item == "lightclay";
+        }
+        return clay ? 8 : 5;
+    };
+
+    if (id == "reflect") {
         side.reflect = start;
-    else if (id == "lightscreen")
+        side.reflectTurns = screenTurns();
+    } else if (id == "lightscreen") {
         side.lightScreen = start;
-    else if (id == "auroraveil")
+        side.lightScreenTurns = screenTurns();
+    } else if (id == "auroraveil") {
         side.auroraVeil = start;
-    else if (id == "stealthrock")
+        side.auroraVeilTurns = screenTurns();
+    } else if (id == "stealthrock")
         side.stealthRock = start;
     else if (id == "stickyweb")
         side.stickyWeb = start;
-    else if (id == "tailwind")
+    else if (id == "tailwind") {
         side.tailwind = start;
-    else if (id == "spikes")
+        side.tailwindTurns = start ? 4 : 0;
+    } else if (id == "safeguard") {
+        side.safeguard = start;
+        side.safeguardTurns = start ? 5 : 0;
+    } else if (id == "mist") {
+        side.mist = start;
+        side.mistTurns = start ? 5 : 0;
+    } else if (id == "spikes")
         side.spikes = start ? std::min(side.spikes + 1, 3) : 0;
     else if (id == "toxicspikes")
         side.toxicSpikes = start ? std::min(side.toxicSpikes + 1, 2) : 0;
+}
+
+void BattleState::tickTimers() {
+    // A timed condition still flagged when its count runs out was set with
+    // the long duration (Light Clay / weather rock / Terrain Extender: 8)
+    // we could not see at the time — `extended` is what is left of 8.
+    const auto tick = [](bool up, int& turns, int extended) {
+        if (!up) {
+            turns = 0;
+            return;
+        }
+        if (turns > 0 && --turns == 0) turns = extended;
+    };
+    for (SideConditions* side : {&ourConditions_, &oppConditions_}) {
+        tick(side->reflect, side->reflectTurns, 3);
+        tick(side->lightScreen, side->lightScreenTurns, 3);
+        tick(side->auroraVeil, side->auroraVeilTurns, 3);
+        tick(side->tailwind, side->tailwindTurns, 0);
+        tick(side->safeguard, side->safeguardTurns, 0);
+        tick(side->mist, side->mistTurns, 0);
+    }
+    tick(!weather_.empty(), weatherTurns_, 3);
+    tick(!terrain_.empty(), terrainTurns_, 3);
+    tick(trickRoom_, trickRoomTurns_, 0);
+    const auto tickMon = [](MonTimers& t) {
+        t.tauntTurns = std::max(0, t.tauntTurns - 1);
+        t.encoreTurns = std::max(0, t.encoreTurns - 1);
+        t.yawnTurns = std::max(0, t.yawnTurns - 1);
+    };
+    tickMon(ourTimers_);
+    if (ObservedPokemon* them = opponentActiveMutable()) tickMon(them->timers);
+}
+
+MonTimers* BattleState::timersFor(const std::string& identArg) {
+    if (identArg.size() < 2 || identArg[0] != 'p') return nullptr;
+    if (!isOpponent(identArg)) return ourSide_.empty() ? nullptr : &ourTimers_;
+    ObservedPokemon* mon = findOpponent(identArg);
+    return mon ? &mon->timers : nullptr;
+}
+
+SleepTimer* BattleState::sleepFor(const std::string& identArg) {
+    if (identArg.size() < 2 || identArg[0] != 'p') return nullptr;
+    if (!isOpponent(identArg)) return ourSide_.empty() ? nullptr : &ourSleep_[nicknameOf(identArg)];
+    ObservedPokemon* mon = findOpponent(identArg);
+    return mon ? &mon->sleep : nullptr;
+}
+
+SleepTimer BattleState::ourSleep(const std::string& ident) const {
+    auto it = ourSleep_.find(nicknameOf(ident));
+    return it == ourSleep_.end() ? SleepTimer{} : it->second;
+}
+
+void BattleState::setRequest(const Request& req) {
+    latestRequest_ = req;
+    for (const auto& slot : req.team) {
+        if (!slot.active) continue;
+        auto& ledger = ourPp_[nicknameOf(slot.ident)];
+        for (const auto& option : req.moves) ledger[option.id] = option.pp;
+    }
+}
+
+int BattleState::ourKnownPp(const std::string& ident, const std::string& moveId) const {
+    auto mon = ourPp_.find(nicknameOf(ident));
+    if (mon == ourPp_.end()) return -1;
+    auto pp = mon->second.find(moveId);
+    return pp == mon->second.end() ? -1 : pp->second;
+}
+
+void BattleState::observeTimers(const protocol::Message& msg) {
+    const auto& args = msg.args;
+    if (args.empty()) return;
+    const bool opponentSide = isOpponent(args[0]);
+    const std::string* from = protocol::fromTag(args, 1);
+    if ((msg.type == "-start" || msg.type == "-end") && args.size() > 1) {
+        MonTimers* t = timersFor(args[0]);
+        if (!t) return;
+        const bool start = msg.type == "-start";
+        const std::string what = util::toId(args[1]);  // "movetaunt", "encore", ...
+        const bool moved = opponentSide ? oppMovedThisTurn_ : ourMovedThisTurn_;
+        const bool entered = opponentSide ? oppSwitchedThisTurn_ : ourSwitchedThisTurn_;
+        if (what == "movetaunt") {
+            // Server: 3, +1 when the target is not switching in this turn
+            // and has not moved yet (its remaining turn counts as one).
+            t->tauntTurns = start ? (moved || entered ? 3 : 4) : 0;
+        } else if (what == "encore") {
+            t->encoreTurns = start ? (moved ? 3 : 4) : 0;  // same +1 rule
+        } else if (what == "moveyawn") {
+            t->yawnTurns = start ? 2 : 0;
+        } else if (what == "saltcure") {
+            t->saltCure = start;
+        } else if (what == "confusion") {
+            t->confusionAttempts = 0;
+        }
+        return;
+    }
+    if (msg.type == "-activate" && args.size() > 1 && util::toId(args[1]) == "confusion") {
+        if (MonTimers* t = timersFor(args[0])) ++t->confusionAttempts;
+        return;
+    }
+    if (msg.type == "-status" && args.size() > 1) {
+        if (args[1] == "slp") {
+            if (SleepTimer* s = sleepFor(args[0])) {
+                s->rest = from && from->find("Rest") != std::string::npos;
+                s->failed = 0;
+            }
+        } else if (args[1] == "tox") {
+            if (MonTimers* t = timersFor(args[0])) t->toxTicks = 0;
+        }
+        return;
+    }
+    if (msg.type == "-curestatus") {
+        if (SleepTimer* s = sleepFor(args[0])) *s = SleepTimer{};
+        if (MonTimers* t = timersFor(args[0])) t->toxTicks = 0;
+        return;
+    }
+    // Toxic residual: |-damage|X|70/100 tox|[from] psn, or the Poison Heal
+    // |-heal| that replaces it (the server's stage still advances).
+    if ((msg.type == "-damage" || msg.type == "-heal") && args.size() > 2 &&
+        statusFromCondition(args[1]) == "tox") {
+        const bool residual = args[2].find("[from] psn") != std::string::npos ||
+                              args[2].find("[from] tox") != std::string::npos ||
+                              args[2].find("Poison Heal") != std::string::npos;
+        if (residual) {
+            if (MonTimers* t = timersFor(args[0])) ++t->toxTicks;
+        }
+        return;
+    }
+    if (msg.type == "-mustrecharge") {
+        if (MonTimers* t = timersFor(args[0])) t->mustRecharge = true;
+        return;
+    }
+    if (msg.type == "move") {
+        if (MonTimers* t = timersFor(args[0])) {
+            t->cantLastTurn = false;
+            t->mustRecharge = false;
+        }
+        return;
+    }
+    if (msg.type == "cant" && args.size() > 1) {
+        if (MonTimers* t = timersFor(args[0])) {
+            t->cantLastTurn = true;
+            if (args[1] == "recharge") t->mustRecharge = false;
+        }
+        if (args[1] == "slp") {
+            if (SleepTimer* s = sleepFor(args[0])) ++s->failed;
+        }
+    }
 }
 
 }  // namespace battle

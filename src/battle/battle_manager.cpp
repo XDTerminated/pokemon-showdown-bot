@@ -499,6 +499,8 @@ void BattleManager::handleRequest(ActiveBattle& state, const std::string& room,
                                   const std::string& json) {
     auto parsed = Request::parse(json);
     if (!parsed) return;
+    // The state keeps our exact side (items, PP) for the root import.
+    state.state.setRequest(*parsed);
 
     // A reconnect re-delivers the CURRENT request with its rqid unchanged
     // (server/room-battle.ts onConnect; every other |request| carries a new

@@ -1113,6 +1113,9 @@ void leaveField(SimMon& out) {
     out.lastMove.clear();
     out.choiceLock.clear();
     out.usedOnceMoves.clear();  // No Retreat-class moves work again next stay
+    // The root's filtered candidate list ends with the stay: the mon comes
+    // back with everything it can still click (S17).
+    if (!out.fullMoves.empty()) out.moves = out.fullMoves;
     // Protean/Libero: the retype ENDS when its user leaves the field (gen 9),
     // so the pre-retype typing comes back. Without this the bench mon kept the
     // phantom single type for the rest of the search — and bench typing is
