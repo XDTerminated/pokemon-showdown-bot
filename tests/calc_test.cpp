@@ -866,19 +866,22 @@ int main(int argc, char** argv) {
         infiltrator.ability = "infiltrator";
         CHECK(dmg(infiltrator, toxapex, wbRef, reflectCtx) == dmg(urshifu, toxapex, wbRef));
 
-        // Foul Play uses the TARGET's Attack modifiers (its Choice Band), not
-        // the user's; Body Press ignores the user's Choice Band.
+        // Foul Play / Body Press modifier chains (audit M2/M3): the stat and
+        // stages come from the override, the modifier chain is ALWAYS the
+        // user's. The hand-reasoned pins that used to sit here asserted the
+        // opposite; the server-derived vectors live in the step1/calc block
+        // below. Kept here: a Choice Band on the USER boosts all three.
         const auto* foulplay = dex.move("Foul Play");
         const auto* bodypress = dex.move("Body Press");
         Combatant bandedTusk = makeMon(dex, "Great Tusk", 80);
         bandedTusk.item = "choiceband";
         Combatant plainTusk = bandedTusk;
         plainTusk.item.clear();
-        CHECK(dmg(blissey, bandedTusk, *foulplay) > dmg(blissey, plainTusk, *foulplay));
+        CHECK(dmg(blissey, bandedTusk, *foulplay) == dmg(blissey, plainTusk, *foulplay));
         Combatant bandedBlissey = blissey;
         bandedBlissey.item = "choiceband";
-        CHECK(dmg(bandedBlissey, plainTusk, *foulplay) == dmg(blissey, plainTusk, *foulplay));
-        CHECK(dmg(bandedBlissey, plainTusk, *bodypress) == dmg(blissey, plainTusk, *bodypress));
+        CHECK(dmg(bandedBlissey, plainTusk, *foulplay) > dmg(blissey, plainTusk, *foulplay));
+        CHECK(dmg(bandedBlissey, plainTusk, *bodypress) > dmg(blissey, plainTusk, *bodypress));
         CHECK(dmg(bandedBlissey, plainTusk, *earthquake) > dmg(blissey, plainTusk, *earthquake));
 
         // Tera Blast goes physical when the user's Attack beats its Special
@@ -1001,6 +1004,287 @@ int main(int argc, char** argv) {
         Combatant orbChomp = garchomp;
         orbChomp.item = "lifeorb";
         CHECK(dmg(orbChomp, toxapex, *earthquake, reflectCtx) == 118);
+    }
+
+    // --- step1/calc (master plan Step 1, fix31): server-derived vectors.
+    // Every number below was measured on the vendored server (simcheck.js /
+    // simcheck2.js: gen9customgame, L80, 85 EV / 31 IV / neutral, crits
+    // disabled, rolls pinned to 85 and 100), so a check names the exact
+    // min..max the sim produced. ---
+    {
+        const auto range = [&](const Combatant& a, const Combatant& d, const data::MoveData& m,
+                               int expLo, int expHi, const DamageContext& c = {}) {
+            const auto est = battle::calc::estimateDamage(a, d, m, dex, c);
+            return est.minDamage == expLo && est.maxDamage == expHi;
+        };
+        const auto dmg = [&](const Combatant& a, const Combatant& d, const data::MoveData& m,
+                             const DamageContext& c = {}) {
+            return battle::calc::estimateDamage(a, d, m, dex, c).maxDamage;
+        };
+        const auto mon = [&](const char* species, const char* ability, const char* item = "") {
+            Combatant c = makeMon(dex, species, 80);
+            c.ability = ability;
+            c.item = item;
+            return c;
+        };
+        const Combatant chomp = mon("Garchomp", "roughskin");
+        const Combatant pex = mon("Toxapex", "regenerator");
+
+        // M2 Body Press: user's Def + Def stages, then the USER's Atk chain.
+        const auto* bodypress = dex.move("Body Press");
+        CHECK(range(mon("Corviknight", "pressure"), chomp, *bodypress, 51, 60));
+        CHECK(range(mon("Corviknight", "pressure", "choiceband"), chomp, *bodypress, 76, 90));
+        Combatant gutsCorv = mon("Corviknight", "guts");
+        gutsCorv.status = "brn";
+        CHECK(range(gutsCorv, chomp, *bodypress, 76, 90));  // Guts, and no burn halving
+        CHECK(range(mon("Corviknight", "hugepower"), chomp, *bodypress, 101, 119));
+        // No Def-side modifier touches it: Fur Coat, Eviolite, Sword of Ruin,
+        // snow's Ice Def boost all read like their plain counterparts.
+        CHECK(range(mon("Persian-Alola", "furcoat"), chomp, *bodypress, 34, 41));
+        CHECK(range(mon("Persian-Alola", "technician"), chomp, *bodypress, 34, 41));
+        CHECK(range(mon("Dusclops", "pressure", "eviolite"), chomp, *bodypress, 60, 71));
+        CHECK(range(mon("Dusclops", "pressure"), chomp, *bodypress, 60, 71));
+        {  // 228-259 on the server, 259 being Chien-Pao's max HP (a KO)
+            const auto ruin = battle::calc::estimateDamage(
+                mon("Corviknight", "pressure"), mon("Chien-Pao", "swordofruin"), *bodypress, dex);
+            const auto plain = battle::calc::estimateDamage(
+                mon("Corviknight", "pressure"), mon("Chien-Pao", "pressure"), *bodypress, dex);
+            CHECK(ruin.minDamage == 228 && ruin.maxDamage >= 259);
+            CHECK(plain.minDamage == ruin.minDamage && plain.maxDamage == ruin.maxDamage);
+        }
+        // ...but the opposing Tablets of Ruin (an Atk-chain aura) does.
+        CHECK(range(mon("Corviknight", "pressure"), mon("Wo-Chien", "tabletsofruin"), *bodypress,
+                    74, 88));
+        DamageContext snowCtx;
+        snowCtx.weather = "Snow";
+        CHECK(range(mon("Avalugg", "sturdy"), chomp, *bodypress, 80, 95, snowCtx));
+        CHECK(range(mon("Avalugg", "sturdy"), chomp, *bodypress, 80, 95));
+        // Def stages count, Atk stages do not.
+        Combatant lowDefCorv = mon("Corviknight", "pressure");
+        lowDefCorv.boosts.def = -1;
+        CHECK(range(lowDefCorv, chomp, *bodypress, 34, 41));
+        Combatant atkUpCorv = mon("Corviknight", "pressure");
+        atkUpCorv.boosts.atk = 1;
+        CHECK(range(atkUpCorv, chomp, *bodypress, 51, 60));
+
+        // M3 Foul Play: target's Atk + target's Atk stages, then the USER's
+        // chain — the target's Band / Huge Power / Guts count for nothing.
+        const auto* foulplay = dex.move("Foul Play");
+        const Combatant buzz = mon("Mandibuzz", "overcoat");
+        CHECK(range(buzz, chomp, *foulplay, 106, 126));
+        CHECK(range(buzz, mon("Garchomp", "roughskin", "choiceband"), *foulplay, 106, 126));
+        CHECK(range(mon("Mandibuzz", "overcoat", "choiceband"), chomp, *foulplay, 160, 189));
+        CHECK(range(buzz, mon("Azumarill", "hugepower"), *foulplay, 30, 36));
+        CHECK(range(mon("Mandibuzz", "hugepower"), chomp, *foulplay, 211, 250));
+        Combatant burnedConk = mon("Conkeldurr", "guts");
+        burnedConk.status = "brn";
+        CHECK(range(buzz, burnedConk, *foulplay, 57, 67));
+        CHECK(range(buzz, mon("Conkeldurr", "ironfist"), *foulplay, 57, 67));
+        Combatant burnedBuzz = buzz;
+        burnedBuzz.status = "brn";  // the USER's burn halves it
+        CHECK(range(burnedBuzz, chomp, *foulplay, 53, 63));
+        Combatant boostedClod = mon("Clodsire", "waterabsorb");
+        boostedClod.boosts.atk = 2;
+        CHECK(range(buzz, boostedClod, *foulplay, 195, 229));
+        CHECK(range(buzz, mon("Clodsire", "waterabsorb"), *foulplay, 97, 115));
+        Combatant unawareClod = boostedClod;
+        unawareClod.ability = "unaware";  // Unaware target: its own stages zeroed
+        CHECK(range(buzz, unawareClod, *foulplay, 97, 115));
+
+        // M4 Mold Breaker class suppresses ONLY `breakable` abilities (loaded
+        // from abilities.json flags): the Ruin auras, Shadow Shield and
+        // Prism Armor survive; Multiscale does not.
+        CHECK(dex.ability("multiscale") && dex.ability("multiscale")->breakable);
+        CHECK(dex.ability("disguise") && dex.ability("disguise")->breakable);
+        CHECK(dex.ability("tabletsofruin") && !dex.ability("tabletsofruin")->breakable);
+        CHECK(dex.ability("shadowshield") && !dex.ability("shadowshield")->breakable);
+        CHECK(dex.ability("prismarmor") && !dex.ability("prismarmor")->breakable);
+        const auto* ironhead = dex.move("Iron Head");
+        const auto* crunch = dex.move("Crunch");
+        const Combatant mbDrill = mon("Excadrill", "moldbreaker");
+        const Combatant plainDrill = mon("Excadrill", "sandrush");
+        CHECK(range(mbDrill, mon("Wo-Chien", "tabletsofruin"), *ironhead, 67, 79));
+        CHECK(range(plainDrill, mon("Wo-Chien", "tabletsofruin"), *ironhead, 67, 79));
+        CHECK(range(mbDrill, mon("Lunala", "shadowshield"), *crunch, 130, 154));
+        CHECK(range(plainDrill, mon("Lunala", "shadowshield"), *crunch, 130, 154));
+        CHECK(range(mbDrill, mon("Necrozma", "prismarmor"), *ironhead, 88, 105));
+        CHECK(range(plainDrill, mon("Necrozma", "prismarmor"), *ironhead, 88, 105));
+        CHECK(range(mbDrill, mon("Dragonite", "multiscale"), *crunch, 62, 73));
+        CHECK(dmg(plainDrill, mon("Dragonite", "multiscale"), *crunch) < 62);
+
+        // ignoreAbility moves follow the same breakable rule.
+        const auto* sunsteel = dex.move("Sunsteel Strike");
+        const auto* moongeist = dex.move("Moongeist Beam");
+        const Combatant dusk = mon("Necrozma-Dusk-Mane", "prismarmor");
+        CHECK(range(dusk, mon("Dragonite", "multiscale"), *sunsteel, 132, 156));
+        CHECK(range(dusk, mon("Dragonite", "innerfocus"), *sunsteel, 132, 156));
+        CHECK(range(dusk, mon("Dragonite", "multiscale"), *ironhead, 52, 62));
+        CHECK(range(mon("Lunala", "shadowshield"), mon("Lunala", "shadowshield"), *moongeist, 216,
+                    254));
+        CHECK(dmg(mon("Lunala", "shadowshield"), mon("Lunala", "pressure"), *moongeist) >= 350);
+
+        // Tera Shift (the predicted / announced ability) IS Tera Shell in the
+        // calc: a fresh Terapagos-Terastal resists everything.
+        const Combatant shift = mon("Terapagos-Terastal", "terashift");
+        const Combatant shell = mon("Terapagos-Terastal", "terashell");
+        CHECK(range(chomp, shift, *earthquake, 50, 59));
+        CHECK(range(chomp, shell, *earthquake, 50, 59));
+        Combatant chippedShift = shift;
+        chippedShift.hpPercent = 99;
+        CHECK(range(chomp, chippedShift, *earthquake, 100, 118));
+
+        // Ice Face: the first PHYSICAL hit into a fresh Eiscue is nothing;
+        // special hits land; later hits of a multi-hit move land; a busted
+        // face takes full damage; Mold Breaker goes straight through. An
+        // unknown ability on Eiscue is priced as the shield (it is the only
+        // ability the species has).
+        const auto* dracometeor = dex.move("Draco Meteor");
+        const auto* rockblast = dex.move("Rock Blast");
+        const Combatant eiscue = mon("Eiscue", "iceface");
+        CHECK(range(chomp, eiscue, *earthquake, 0, 0));
+        CHECK(range(chomp, mon("Eiscue", ""), *earthquake, 0, 0));
+        CHECK(range(chomp, eiscue, *dracometeor, 103, 123));
+        CHECK(dmg(chomp, eiscue, *rockblast) > 0);
+        CHECK(dmg(chomp, eiscue, *rockblast) < dmg(chomp, mon("Eiscue", "pressure"), *rockblast));
+        Combatant bustedEiscue = eiscue;
+        bustedEiscue.disguiseBusted = true;
+        CHECK(dmg(chomp, bustedEiscue, *earthquake) > 0);
+        CHECK(range(mbDrill, eiscue, *ironhead, 168, 198));
+        CHECK(dmg(chomp, mon("Eiscue-Noice", "iceface"), *earthquake) > 0);
+
+        // Punk Rock: 1.3x on the user's sound moves.
+        const auto* boomburst = dex.move("Boomburst");
+        CHECK(range(mon("Toxtricity", "punkrock"), chomp, *boomburst, 133, 157));
+        CHECK(range(mon("Toxtricity", "plus"), chomp, *boomburst, 102, 121));
+        CHECK(range(mon("Toxtricity", "punkrock", "choicespecs"), chomp, *boomburst, 199, 235));
+
+        // Sacred Sword ignores the target's Def stages (both signs).
+        const auto* sacredsword = dex.move("Sacred Sword");
+        const Combatant gallade = mon("Gallade", "sharpness");
+        Combatant corvUp = mon("Corviknight", "pressure");
+        corvUp.boosts.def = 2;
+        Combatant corvDown = mon("Corviknight", "pressure");
+        corvDown.boosts.def = -2;
+        CHECK(range(gallade, corvUp, *sacredsword, 135, 160));
+        CHECK(range(gallade, mon("Corviknight", "pressure"), *sacredsword, 135, 160));
+        CHECK(range(gallade, corvDown, *sacredsword, 135, 160));
+        CHECK(dmg(gallade, corvUp, *ironhead) < dmg(gallade, corvDown, *ironhead));
+
+        // Supreme Overlord: 1 + 0.1 per fallen teammate, capped at 5.
+        const auto* kowtow = dex.move("Kowtow Cleave");
+        const Combatant gambit = mon("Kingambit", "supremeoverlord");
+        DamageContext fallen3, fallen5, fallen7;
+        fallen3.attackerFallen = 3;
+        fallen5.attackerFallen = 5;
+        fallen7.attackerFallen = 7;
+        CHECK(range(gambit, pex, *kowtow, 67, 81));
+        CHECK(range(gambit, pex, *kowtow, 88, 105, fallen3));
+        CHECK(range(gambit, pex, *kowtow, 102, 120, fallen5));
+        CHECK(range(gambit, pex, *kowtow, 102, 120, fallen7));
+        CHECK(range(mon("Kingambit", "defiant"), pex, *kowtow, 67, 81, fallen5));
+
+        // Analytic: 1.3x only when the user acts last (ctx.movesLast).
+        const auto* flashcannon = dex.move("Flash Cannon");
+        DamageContext last;
+        last.movesLast = true;
+        CHECK(range(mon("Magnezone", "analytic"), chomp, *flashcannon, 127, 150, last));
+        CHECK(range(mon("Magnezone", "analytic"), chomp, *flashcannon, 97, 115));
+        CHECK(range(mon("Magnezone", "magnetpull"), chomp, *flashcannon, 97, 115, last));
+
+        // Payback / Avalanche double when moving last — Payback not into a
+        // target that switched in this turn.
+        const auto* payback = dex.move("Payback");
+        const auto* avalanche = dex.move("Avalanche");
+        CHECK(range(mon("Ursaluna", "guts"), chomp, *payback, 79, 94, last));
+        CHECK(range(mon("Ursaluna", "guts"), chomp, *payback, 40, 48));
+        DamageContext lastIntoSwitch = last;
+        lastIntoSwitch.defenderSwitchedIn = true;
+        CHECK(range(mon("Ursaluna", "guts"), chomp, *payback, 40, 48, lastIntoSwitch));
+        CHECK(range(mon("Avalugg", "sturdy"), chomp, *avalanche, 252, 300));
+        CHECK(dmg(mon("Avalugg", "sturdy"), chomp, *avalanche, last) > 1.9 * 300);
+
+        // Protean / Libero: an unfired change STABs the next move at the calc
+        // level (root threat / gKO helpers see it, not just the sim); a burned
+        // change (proteanUsed) or a tera locks the typing.
+        const auto* uturn = dex.move("U-turn");
+        CHECK(range(mon("Greninja", "protean"), chomp, *uturn, 61, 73));
+        CHECK(range(mon("Greninja", "torrent"), chomp, *uturn, 41, 49));
+        Combatant usedGren = mon("Greninja", "protean");
+        usedGren.types = {"Ice"};  // retyped by an earlier Ice Beam
+        usedGren.proteanUsed = true;
+        CHECK(range(usedGren, chomp, *uturn, 41, 49));
+        Combatant teraGren = mon("Greninja", "libero");
+        teraGren.teraType = "Water";
+        CHECK(range(teraGren, chomp, *uturn, 41, 49));
+        // Same mon, same typing, ONLY proteanUsed differs from the fresh query
+        // above: the memo key must carry the flag (else this reads 61-73).
+        Combatant burnedGren = mon("Greninja", "protean");
+        burnedGren.proteanUsed = true;
+        CHECK(range(burnedGren, chomp, *uturn, 41, 49));
+
+        // Unburden: 2x Speed once the item is KNOWN gone — never off an
+        // unknown item.
+        Combatant lucha = mon("Hawlucha", "unburden");
+        const double luchaSpe = battle::calc::effectiveSpeed(lucha, false);
+        Combatant poppedLucha = lucha;
+        poppedLucha.itemGone = true;
+        CHECK(battle::calc::effectiveSpeed(poppedLucha, false) == 2 * luchaSpe);
+        Combatant holdingLucha = lucha;
+        holdingLucha.item = "sitrusberry";
+        CHECK(battle::calc::effectiveSpeed(holdingLucha, false) == luchaSpe);
+
+        // Paralysis order (server conditions.ts): the rounded modifier chain
+        // FIRST, then floor(spe / 2). Garchomp L79 (207 Spe) + Scarf + par:
+        // floor(pokeRound(310.5) / 2) = 155, not pokeRound(103 * 1.5) = 154.
+        Combatant slowChomp = makeMon(dex, "Garchomp", 79);
+        CHECK(slowChomp.stats.spe == 207);
+        slowChomp.item = "choicescarf";
+        slowChomp.status = "par";
+        CHECK(battle::calc::effectiveSpeed(slowChomp, false) == 155);
+
+        // Tera 60-BP floor: applied AFTER the BasePower chain (Technician's
+        // 75 is not floored, and not raised to 90 either), exempt for
+        // priority / multi-hit / bp-0-or-150 callbacks; Stored Power and
+        // Acrobatics ARE floored.
+        const auto* confusion = dex.move("Confusion");
+        const auto* psychic = dex.move("Psychic");
+        Combatant mimeTech = mon("Mr. Mime", "technician");
+        mimeTech.teraType = "Psychic";
+        Combatant mimeFilter = mon("Mr. Mime", "filter");
+        mimeFilter.teraType = "Psychic";
+        CHECK(range(mimeTech, chomp, *confusion, 100, 118));
+        CHECK(range(mimeFilter, chomp, *confusion, 80, 96));
+        CHECK(range(mimeFilter, chomp, *psychic, 120, 142));
+        Combatant luchaFlying = mon("Hawlucha", "unburden", "leftovers");
+        luchaFlying.teraType = "Flying";
+        Combatant luchaFighting = mon("Hawlucha", "unburden", "leftovers");
+        luchaFighting.teraType = "Fighting";
+        CHECK(range(luchaFlying, chomp, *acrobatics, 68, 82));
+        CHECK(range(luchaFighting, chomp, *acrobatics, 48, 57));
+        const auto* mudshot = dex.move("Mud Shot");
+        const auto* bulldoze = dex.move("Bulldoze");
+        const auto* lowkick = dex.move("Low Kick");
+        Combatant groundChomp = chomp;
+        groundChomp.teraType = "Ground";
+        CHECK(range(groundChomp, pex, *mudshot, 92, 112));
+        CHECK(range(groundChomp, pex, *bulldoze, 124, 148));
+        Combatant fightChomp = chomp;
+        fightChomp.teraType = "Fighting";
+        CHECK(range(fightChomp, pex, *lowkick, 15, 18));  // bp-0 callback: exempt
+        Combatant espeonTera = mon("Espeon", "magicbounce");
+        espeonTera.teraType = "Psychic";
+        CHECK(range(espeonTera, chomp, *storedpower, 98, 116));
+        CHECK(range(mon("Espeon", "magicbounce"), chomp, *storedpower, 25, 30));
+
+        // M1 at the calc end: "Snow" is the token every snow effect keys on
+        // (battle_state aliases the protocol's "Snowscape" to it).
+        CHECK(range(mon("Falinks", "defiant"), mon("Abomasnow", "soundproof"), *closecombat, 174,
+                    206, snowCtx));
+        {  // no weather: 260-275 on the server, the 275 being max HP (a KO)
+            const auto est = battle::calc::estimateDamage(
+                mon("Falinks", "defiant"), mon("Abomasnow", "soundproof"), *closecombat, dex);
+            CHECK(est.minDamage == 260 && est.maxDamage >= 275);
+        }
     }
 
     // --- Damage memo: a repeated identical query is a memo hit returning

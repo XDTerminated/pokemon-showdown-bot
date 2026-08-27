@@ -42,9 +42,16 @@ struct Combatant {
     bool boosterActivated = false;
     bool nfe = false;     // Eviolite eligibility
     double weightKg = 0;  // species weight (Grass Knot / Heavy Slam classes)
-    // Mimikyu only: Disguise already broken. While intact, the first hit only
+    // Mimikyu: Disguise already broken. While intact, the first hit only
     // busts the disguise (1/8 max HP); the sim flips this after the first hit.
+    // Eiscue: Ice Face already broken — while intact the first PHYSICAL hit
+    // deals nothing (special hits land and leave it intact).
     bool disguiseBusted = false;
+    // Protean / Libero already fired this stay (gen 9: once per switch-in).
+    // While false, a Protean user's next move gets fresh STAB in the calc
+    // (its typing becomes the move's type as it uses it). The sim flips this
+    // when it retypes; the root reads it off the observed typechange.
+    bool proteanUsed = false;
 };
 
 struct DamageContext {
@@ -52,6 +59,13 @@ struct DamageContext {
     std::string terrain;                           // "psychicterrain", "electricterrain", ...
     const SideConditions* defenderSide = nullptr;  // screens on the defender's side
     bool defenderSwitchedIn = false;               // Stakeout doubles into switch-ins
+    // The attacker's move is the last action of the turn (the defender has
+    // already moved or switched): Analytic 1.3x; Payback / Avalanche double
+    // (those two only when the defender did NOT switch in this turn).
+    bool movesLast = false;
+    // Fainted mons on the attacker's own side (Supreme Overlord: 1 + 0.1 per
+    // fallen, capped at 5).
+    int attackerFallen = 0;
 };
 
 // Not Flying-type / Levitate / Air Balloon (terrain and grounded-hazard checks).
@@ -78,9 +92,11 @@ struct DamageEstimate {
 // (Choice items, Life Orb, Expert Belt, type items, Guts, Huge Power,
 // Technician, Sheer Force, Tinted Lens, Mold Breaker, Unaware, Multiscale,
 // Filter, Thick Fat, Fluffy, Ice Scales, Sturdy / Focus Sash, Disguise,
-// Protosynthesis / Quark Drive, the Ruin auras, ...). Not modeled: random
-// crits, Analytic, Supreme Overlord, turn-order-conditional powers (Payback,
-// Avalanche, Lash Out).
+// Protosynthesis / Quark Drive, the Ruin auras, Punk Rock, Analytic and
+// Payback / Avalanche via ctx.movesLast, Supreme Overlord via
+// ctx.attackerFallen, Protean / Libero STAB via Combatant::proteanUsed, Ice
+// Face, Sacred Sword's stage bypass, the ignoreAbility moves). Not modeled:
+// random crits, Lash Out / Rage Fist class history callbacks.
 // Air Lock / Cloud Nine on either combatant suppresses every weather effect
 // (damage mods, sand SpD / snow Def, Weather Ball's type and power).
 DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defender,
@@ -117,7 +133,9 @@ double moveAccuracy(const data::MoveData& move, const std::string& weather,
 
 // Effective speed after boosts, item (Choice Scarf), weather abilities
 // (Swift Swim etc.), Protosynthesis / Quark Drive when Speed is their pick
-// (sun / Electric Terrain / Booster Energy), tailwind, and paralysis.
+// (sun / Electric Terrain / Booster Energy), Unburden (item gone), tailwind,
+// and paralysis — the server's order: one rounded modifier chain, THEN the
+// paralysis halving (conditions.ts par: finalModify then floor(spe/2)).
 double effectiveSpeed(const Combatant& mon, bool tailwind, const std::string& weather = "",
                       const std::string& terrain = "");
 
