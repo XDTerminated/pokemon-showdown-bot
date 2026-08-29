@@ -111,10 +111,46 @@ std::shared_ptr<bot::SmartAgent> BattleManager::agentFor(const std::string& room
     return it->second;
 }
 
+void BattleManager::onConnectionLost() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    disconnected_ = true;
+    // The session's server-side state dies with the socket: a queued search
+    // and outstanding challenges are cancelled, an accepted challenge never
+    // opens. Re-login re-issues whatever the refill logic still wants.
+    pendingSearch_ = false;
+    pendingAccept_ = false;
+    pendingChallenge_ = false;
+    pendingChallengeAt_ = {};
+}
+
 void BattleManager::onLoggedIn() {
     // Runs on the socket thread; pendingSearch_/pendingChallenge_/
     // lastSearchSent_ are read under mutex_ by tick() and the retry loop.
     std::lock_guard<std::mutex> lock(mutex_);
+    if (logins_++ > 0) {
+        // Re-login after a drop. The name may have merged back into the
+        // server's still-alive user (then the rooms re-|init| on their own
+        // and /join is a no-op) or landed on a fresh session (then /join
+        // reclaims a battle that is still running); either way a room that
+        // stays silent through the grace is gone and gets abandoned.
+        disconnected_ = false;
+        pendingSearch_ = false;
+        pendingAccept_ = false;
+        pendingChallenge_ = false;
+        pendingChallengeAt_ = {};
+        int liveRooms = 0;
+        for (auto& [room, st] : battles_) {
+            if (!st.started || st.over) continue;
+            st.awaitingRestore = true;
+            ++liveRooms;
+            client_.sendGlobal("/join " + room);
+        }
+        std::cout << "[battle] Re-login after reconnect: " << liveRooms
+                  << " live room(s) to restore; refilling to " << concurrent_ << "\n";
+        if (liveRooms > 0) restoreDeadline_ = std::chrono::steady_clock::now() + reconnectGrace_;
+        queueNext();
+        return;
+    }
     if (!challengeUser_.empty()) {
         std::cout << "[battle] Challenging " << challengeUser_ << " to " << format_ << "\n";
         client_.sendGlobal("/challenge " + challengeUser_ + ", " + format_);
@@ -262,6 +298,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
     }
 
     state.lastRoomMsg = std::chrono::steady_clock::now();  // watchdog: room is alive
+    state.awaitingRestore = false;                         // ...and survived the reconnect
     if (msg.type == "init" && state.started) {
         // Re-join after a reconnect: the server replays the whole battle log
         // after this second |init|. Observing it on top of the live state
@@ -403,6 +440,12 @@ void BattleManager::tick() {
         challengeRetryAt_ = {};
         queueNext();
     }
+    // Rooms live at a connection drop that never answered the re-join.
+    if (restoreDeadline_ != std::chrono::steady_clock::time_point{} && now >= restoreDeadline_) {
+        restoreDeadline_ = {};
+        abandonUnrestoredLocked();
+    }
+    if (disconnected_) return;  // nothing below can reach the server
     // An /accept whose |init| never came (challenger cancelled first) would
     // otherwise block every future accept — the room opens within seconds
     // when the accept is good, so 30s of silence means it is dead.
@@ -432,6 +475,25 @@ void BattleManager::tick() {
         state.pendingChoiceSent = now;
         client_.sendRoom(room, state.pendingChoice);
     }
+}
+
+void BattleManager::abandonUnrestoredLocked() {
+    std::vector<std::string> dead;
+    for (const auto& [room, st] : battles_) {
+        if (st.started && !st.over && st.awaitingRestore) dead.push_back(room);
+    }
+    for (const auto& room : dead) {
+        // Same exit as a |deinit| without a result: not counted as played,
+        // no longer live, tombstoned so a straggler cannot resurrect it. A
+        // worker mid-choose() for the room finds it gone and drops the pick.
+        std::cerr << "[battle] " << room << ": not restored " << (reconnectGrace_.count() / 1000)
+                  << "s after re-login; abandoning\n";
+        live_.fetch_sub(1);
+        smartAgents_.erase(room);
+        battles_.erase(room);
+        closedRooms_.insert(room);
+    }
+    if (!dead.empty()) queueNext();
 }
 
 // Choice Scarf inference (foul-play's highest-value trick): if the opponent

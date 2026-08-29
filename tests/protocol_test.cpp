@@ -13,6 +13,7 @@
 
 #include "check.h"
 #include "net/login_retry.h"
+#include "net/reconnect.h"
 #include "protocol/message.h"
 #include "util/config.h"
 
@@ -151,6 +152,42 @@ TEST_CASE(loginRetry_backoffAndRejections) {
     CHECK(net::LoginRetry::isPermanentRejection("You are banned"));
     CHECK(!net::LoginRetry::isPermanentRejection("This name is locked"));
     CHECK(!net::LoginRetry::isPermanentRejection("Someone is already using that name"));
+}
+
+// The socket-level tracker behind "[net] Reconnected (attempt N)": ixwebsocket
+// feeds it Error (failed connect), Open and Close in the order they happen;
+// it counts the run of failures, tells a recovery from the first connection
+// and spends the reconnect_max budget.
+TEST_CASE(reconnectTracker_countsRetriesAndGivesUp) {
+    net::ReconnectTracker t;
+    t.maxRetries = 3;
+    net::ReconnectTracker::Open o = t.onOpen();
+    CHECK(!o.reconnected && o.attempt == 1);
+    CHECK(t.everConnected && !t.dropped);
+    // The 2026-08-28 sequence: Close 1006, two DNS failures, then Open.
+    t.onClose();
+    CHECK(t.dropped);
+    CHECK(!t.onError());
+    CHECK(!t.onError());
+    CHECK(t.failures == 2);
+    o = t.onOpen();
+    CHECK(o.reconnected && o.attempt == 3);
+    CHECK(t.reconnects == 1 && t.failures == 0 && !t.dropped);
+    // The budget counts CONSECUTIVE failures: the run above reset it.
+    t.onClose();
+    CHECK(!t.onError());
+    CHECK(!t.onError());
+    CHECK(t.onError());  // third in a row = spent
+    // 0 = retry forever.
+    net::ReconnectTracker forever;
+    forever.maxRetries = 0;
+    for (int i = 0; i < 1000; ++i) CHECK(!forever.onError());
+    // A close before the first open is not a drop, and the open that follows
+    // is the first connection, not a recovery.
+    net::ReconnectTracker fresh;
+    fresh.onClose();
+    CHECK(!fresh.dropped);
+    CHECK(!fresh.onOpen().reconnected);
 }
 
 int main(int argc, char** argv) {

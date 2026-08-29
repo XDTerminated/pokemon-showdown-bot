@@ -35,7 +35,21 @@ public:
     BattleManager(net::ShowdownClient& client, const Config& cfg, const data::Dex& dex);
     ~BattleManager();  // stops the choice worker pool
 
-    void onLoggedIn();  // called once per login: start searching or challenging
+    // Called once per login handshake. First login: start searching or
+    // challenging. A re-login after a connection drop (2026-08-28: both
+    // paired-run bots reconnected fine but never searched again) instead
+    // re-joins every room that was live at the drop -- a battle still
+    // running server-side answers with |init| + its log -- forgets the
+    // session's dead search/challenge/accept state, and refills to the
+    // concurrency target through queueNext(). Rooms that stay silent past
+    // the restore grace are abandoned from tick() (aborted, not counted).
+    void onLoggedIn();
+    // The socket closed under us (socket thread). The server drops a
+    // disconnected user's search, challenges and pending accept.
+    void onConnectionLost();
+    // Test hook: how long a live room may stay silent after a re-login
+    // before it is abandoned (default 20 s).
+    void setReconnectGrace(std::chrono::milliseconds grace) { reconnectGrace_ = grace; }
     // Every server line. Runs under mutex_; an exception out of a handler
     // (a JSON shape surprise, a bad_alloc) is logged and the line dropped --
     // it must never unwind the websocket thread and take the process down
@@ -60,6 +74,9 @@ private:
         int defaultedRqid = -1;  // rqid we already fell back to /choose default for
         bool started = false;    // saw |init| (guards double-count on reconnect re-join)
         bool over = false;
+        // Set on re-login for every room live at the drop; cleared by the
+        // room's next message; still set at the restore deadline = abandon.
+        bool awaitingRestore = false;
         BattleState state;  // everything observed about this battle
 
         // Last "/choose ...|rqid" sent and still unanswered. Cleared by the
@@ -112,6 +129,9 @@ private:
     void handleChallenges(const std::string& json);
     void battleFinished(const std::string& room, const std::string& resultLine);
     void queueNext();  // start the next battle if we still owe some
+    // Restore grace expired: drop every room that never answered the
+    // re-join (tombstoned like a |deinit| abort) and refill. Caller holds mutex_.
+    void abandonUnrestoredLocked();
 
     // Declared first: the agents below take it in their constructors.
     const data::Dex& dex_;
@@ -179,7 +199,15 @@ private:
     // exactly as `over` used to ignore it (never re-processed on a fresh entry).
     std::unordered_set<std::string> closedRooms_;
     std::atomic<int> finished_{0};
-    std::atomic<int> live_{0};    // battles started but not yet over
+    std::atomic<int> live_{0};  // battles started but not yet over
+    // Reconnect bookkeeping (guarded by mutex_): logins_ tells a re-login
+    // from the first one; disconnected_ mutes the choice watchdog (a resend
+    // into a dead socket is lost, and after re-login the room may be gone);
+    // restoreDeadline_ is when tick() abandons the rooms still awaitingRestore.
+    int logins_ = 0;
+    bool disconnected_ = false;
+    std::chrono::milliseconds reconnectGrace_{20000};
+    std::chrono::steady_clock::time_point restoreDeadline_{};
     bool pendingAccept_ = false;  // accepted a challenge whose room hasn't opened yet
     // When the /accept went out. A challenger who cancels before the room
     // opens leaves no |init| and no updatechallenges signal for OUR side, so

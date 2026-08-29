@@ -153,7 +153,8 @@ eval/compute/prior work; the reopening bars are written there.
   "C:/ProgramFolder/pokemon-showdown-bot/data", "set_timer": true}`.
   Optional: `"seed"` (0 = random; with `"search_iterations": N` > 0 every
   decision is a pure function of position + seed), `"search_threads"` (1;
-  0 = logical CPUs), `"gate_*"` (docs/gates.md), `login_retry_*`.
+  0 = logical CPUs), `"gate_*"` (docs/gates.md), `login_retry_*`,
+  `"reconnect_max"` (360 consecutive failed connects ≈ 1 h; 0 = forever).
 - Ratings come from replay `|player|` lines (the rating API 404s for these
   accounts). Post-session report: `python tools/audit/audit.py --log <out>
   --cache <dir> --bot <account> [--decisions <that instance's file>]`.
