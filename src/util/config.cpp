@@ -71,6 +71,7 @@ Config Config::load(const std::string& path) {
     cfg.local = j.value("local", false);
     cfg.login_retry_max = j.value("login_retry_max", 24);
     cfg.login_retry_base_s = j.value("login_retry_base_s", 60);
+    cfg.reconnect_max = j.value("reconnect_max", 360);
 
     if (cfg.username.empty() || cfg.username == "YOUR_USERNAME") {
         throw std::runtime_error("Config '" + path + "' has no username set.");
@@ -120,6 +121,7 @@ static const char* const kKnownKeys[] = {
     "local",
     "login_retry_max",
     "login_retry_base_s",
+    "reconnect_max",
 };
 
 void validateConfig(const Config& cfg, const std::string& path, const nlohmann::json& j) {
@@ -147,4 +149,5 @@ void validateConfig(const Config& cfg, const std::string& path, const nlohmann::
             "concurrent_battles must be 1..12");
     require(cfg.login_retry_max >= 0, "login_retry_max must be >= 0");
     require(cfg.login_retry_base_s >= 1, "login_retry_base_s must be >= 1");
+    require(cfg.reconnect_max >= 0, "reconnect_max must be >= 0");
 }

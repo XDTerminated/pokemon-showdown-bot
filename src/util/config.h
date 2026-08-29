@@ -36,6 +36,9 @@ struct Config {
     bool local = false;           // local server (--no-security): log in without an assertion
     int login_retry_max = 24;     // |nametaken| retries before giving up (0 = exit on first)
     int login_retry_base_s = 60;  // first retry delay; doubles per attempt, capped at 600s
+    // Consecutive failed connects (DNS down, refused; ixwebsocket retries at
+    // 1..10 s) before the process exits; 0 = retry forever. 360 ~ 1 h outage.
+    int reconnect_max = 360;
 
     // Throws std::runtime_error with a human-readable message on failure.
     static Config load(const std::string& path);

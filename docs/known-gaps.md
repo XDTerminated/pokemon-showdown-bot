@@ -186,6 +186,12 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
   design.
 - **`|sentchoice|` on reconnect** is ignored → a duplicate 6 s search on
   the re-delivered request (harmless) — by design.
+- **Reconnect restore grace**: after a re-login every room live at the
+  drop gets a `/join`; one that stays silent 20 s is abandoned (aborted,
+  not counted) even if the server-side battle is still ticking — the
+  refill to `concurrent_battles` matters more than a game the timer is
+  already forfeiting. Fixed round 2 (2026-08-29): before, the un-answered
+  rooms stayed "live" forever and the ladder search never resumed.
 - **Watchdog resend on a `cantUndo` turn** draws a `default` the server
   ignores — by design.
 - **Pressure ledger** charges Sticky Web 2 PP (server: 1); a Sleep Talk

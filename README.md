@@ -119,6 +119,7 @@ All keys (defaults from `src/util/config.h`):
 | `local` | `false` | Local `--no-security` server: log in without an assertion (what `ab/run-ab.ps1` uses). |
 | `login_retry_max` | `24` | Retries on `\|nametaken\|` before giving up (`0` = exit on the first). Registered/banned/locked rejections always exit. |
 | `login_retry_base_s` | `60` | First retry delay in seconds; doubles per attempt, capped at 600 s. |
+| `reconnect_max` | `360` | Consecutive failed connects (DNS down, refused) before exiting; the socket retries every 1–10 s, so 360 ≈ 1 h of outage. `0` = retry forever. Every reconnect re-runs the login handshake and resumes the search; battles live at the drop are re-joined or abandoned after 20 s. |
 
 `config/config.json` is git-ignored so credentials never get committed.
 
