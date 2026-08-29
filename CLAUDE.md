@@ -187,8 +187,8 @@ Toxapex switched into a +2 Hydrapple instead of Shadow Ball first).
 
 Step 4 (code-quality pass) is DONE and merged: **fix33 = ab/bin/botFix33.exe
 (git 8358fc5, SHA-256 prefix BFCF00832F9C)**, 18 golden-identical commits,
-12 suites; its gauntlet vs fix32 (must read even) is queued behind the paired
-run. Left for later by design: choose() into stage objects (after Step 7's
+12 suites; its gauntlet vs fix32 read 27-33 (45.0%, p=0.52, run-20260829-172640;
+endgame conditionals ahead) — even within noise, accepted 2026-08-29. Left for later by design: choose() into stage objects (after Step 7's
 gate experiments), the P3 damage oracle (the agent mirrors differ in accuracy
 model + pessimistic-set loops — needs a measured change), maximin rng band,
 Q12 id normalization. Step 5 (docs) DONE. Step 6 (POD state) DONE and
