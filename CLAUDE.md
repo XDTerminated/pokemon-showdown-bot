@@ -205,7 +205,13 @@ BeliefTracker in BattleState, worldSets logged; belief-flip 3.2% overall /
 pivot target as forced-choice tree nodes / solver enumeration),
 `gate_shared_tree` (one information-set MCTS tree over the K worlds,
 root-parallel replicas: T=4 banks ~2.7x iterations), `gate_interior_rm`.
-Golden pins per flag in docs/golden-pins/. Queued measurements (pool legs via
+Golden pins per flag in docs/golden-pins/. Round-2 fixes merged 2026-08-29:
+reconnect + re-login after connect/DNS errors (dead rooms abandoned after a
+20 s grace so searches refill; config `reconnect_max`), and `gate_solver_hidden`
+(stochastic solver per sampled world when a mon is hidden; 2v2 at depth 4;
+regression = game 2672032604 t22) — **fix35 = ab/bin/botFix35.exe (git
+43261c8, SHA-256 prefix 1EF82A831F57)**, decisions golden-identical to fix34
+with every gate off. Queued measurements (pool legs via
 `ab/run-ab.ps1 -ExtraConfigA`, then paired #2/#3): gauntlets fix33 vs fix32
 and fix34 vs fix33 (must read even), the pre-registered gate-off legs (gKO
 first), fix34+each new flag vs fix34. Remaining Step 7 text (gate
