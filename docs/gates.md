@@ -73,9 +73,9 @@ would then see every switch row and price the arrival itself).
 
 ## Step 7 search flags (default OFF — the shipped search)
 
-Three search-feature switches, opposite polarity to the heuristic gates
+Four search-feature switches, opposite polarity to the heuristic gates
 above: `false` is the shipped behaviour and golden-replay is byte-identical
-with all three off. Config keys / `Gates` fields / selfplay + golden-replay
+with all four off. Config keys / `Gates` fields / selfplay + golden-replay
 short names:
 
 | Key | Short | What `true` does |
@@ -83,6 +83,34 @@ short names:
 | `gate_tree_replacement` | `tree` | A faint's replacement and a pivot's incoming mon are decisions of the tree, not the simulator's greedy `bestReplacement`. MCTS expands a forced-choice node after any turn that leaves a side with a fainted active and a living bench (the owing side chooses among its bench, the other passes; our side UCB1, theirs uniform PUCT; the transition is `applyReplacement`, no depth is spent). Both endgame solvers value the same state as an explicit enumeration — theirs a min over their bench, ours a max, both pending a max-min — at no depth cost. Pivot moves (U-turn class) become one row per target (`Action::pivotTo`); the root folds them back into one row per move (`actionKey` ignores the target). Within the solvers' ≤3-mon scope no side ever has more than one bench mon, so the enumeration there is degenerate today; it matters in the MCTS. |
 | `gate_shared_tree` | `shared` | One information-set MCTS tree per decision instead of K independent trees (`mcts::runSharedSearch`). Nodes key their action lists by canonical id (move symbol + tera + pivot-target species; a switch by the slot's species), each iteration draws a world by a deterministic quota schedule over `RootContext::worldWeight` (round-robin when equal) and descends re-simulating in that world; union actions illegal in the drawn world are skipped for that iteration. The root joint table pools every world and RM+ runs once on it; the agent's world loop runs once (the pooled policy sits in slot 0 of the readout, `worldIterations[0]` = per-world iterations × K, the whole `search_time_ms` is one search). |
 | `gate_interior_rm` | `rm` | Regret matching at interior nodes: once every legal row of a node has a visit and the node has ≥ 4·|A| visits, the descent samples the RM+ strategy (10% uniform exploration) instead of UCB1/PUCT; regrets are updated from the node's joint-table pair means. Works in both the per-world and the shared tree. |
+| `gate_solver_hidden` | `solverhidden` | Round 2 (2026-08-29). The stochastic endgame solver (stage 5, `Endgame1v1`) also runs when an opponent slot is still UNREVEALED, provided the position is endgame-small once the hidden slot(s) are counted: ours ≤ 2 living, theirs revealed + hidden ≤ 2 (a 2v2 with one hidden, a 1v2 with one hidden). The agent's world loop is unchanged — each sampled world already materializes the hidden slot as a concrete phantom set (`sampleWorld`: species / role / item / ability / moves / tera drawn per the generation rules, `hiddenCount` 0 in the world), so the solver solves every world at the same budget (`max(150, search_time_ms / 3 / worlds)` ms) and the per-world sheets average exactly like the revealed sweep's; it preempts on losing sheets too (honest probabilities). Depth: 24 when the counted total is ≤ 3 (a 1v1 + one hidden), **4** for a 2v2 — measured on the motivating position, a 2v2 stochastic tree does not converge through the memo the way a 1v1 heal-race does (depth 4: ~50 ms / world, solved; depth 6: 3-6 s; depth 8: unsolved at a 4M-node budget), so a 2v2 gets four turns of enumerated chance and the sigmoid leaf beyond, which is what resolves the KO race the MCTS was flat on; a world that blows its budget is dropped as today. The phantom carries only what the world drew — full HP (a never-seen mon), the sampled item, no pessimistic item guess, no Choice lock — so no KO / item claim the solver makes about it is a "revealed" fact; across worlds those draws average out. The chance-free ≤2v2 solver (stage 6) is NOT extended: its exact 0/1 claims must not rest on a sampled phantom. Motivation: paired run #1 game 2672032604 t22 (2v2, one hidden): both solvers skipped, MCTS saturated (every root row 0.014-0.020), the 100% mix put "switch to Toxapex" over Shadow Ball by 0.005 — noise; the switch-in took the +2 hit and died. The fix32-vs-fix30 conditionals also read true-1v1 30% vs 35% (within noise). Off = both solvers require `hiddenCount == 0`, byte-identical. Regression: `agent_test` rebuilds that turn (flag off: `mcts` stage; flag on: `endgame1v1`, Shadow Ball in three seeded phantom worlds). |
+
+**`gate_solver_hidden` pre-registered experiment** (round 2, 2026-08-29;
+the decision rule is fixed here, before the run, and the result is reported
+either way). (i) Pool leg: fix34 + `gate_solver_hidden` vs fix34, 60 games,
+3 concurrent, 6 s think time (a search change):
+
+```
+ab\run-ab.ps1 -BinaryA ab\bin\botFix35.exe -BinaryB ab\bin\botFix34.exe -Games 60 -Concurrent 3 `
+    -ExtraConfigA '{"gate_solver_hidden": true}'
+```
+
+A lost leg (pooled < 45%) blocks; an even leg is not disqualifying — the
+flag fires on a small fraction of decisions (2v2 / 1v2 with a hidden slot),
+so the headline cannot resolve it at n = 60. (ii) The conditional that can:
+`tools/audit/conditionals.py pool <runDir>` bucket **`2v2-hidden`** (games
+with a decision at ourAlive == 2, oppAlive == 2 counting the unrevealed
+slot, hidden >= 1) — A's win rate in that bucket vs B's, plus the
+`endgame1v1` stage share among those decisions in A (should be well above
+0; a share near 0 means the solves blow their budget and the flag is
+inert). (iii) Ship only via a paired ladder run (#2/#3 slot, ~400/side)
+whose bootstrap 95% CI excludes -20 Elo, with `true 1v1` and `2v1-ahead`
+not regressing. Golden pin: `docs/golden-pins/fix34-gate_solver_hidden.txt`
+(`golden-replay data out --gates solverhidden`). Selfplay sanity
+(`selfplay --games 100 --seed 1 --threads 2 --gates-b solverhidden`) is
+recorded in the table below — NOT a decision rule (it cannot see
+exploitability and its 300-iteration / 2-world decisions rarely reach a
+2v2 with a hidden slot at the solver's budget).
 
 **Parallelism under the shared tree.** `search_threads` keeps its meaning
 (1 = serial, 0 = logical CPUs). The per-world tree threads the K worlds
@@ -152,10 +180,20 @@ decision, ~22 turns / game), run at 3f27bcf, A = fix34, B = fix34 + flag:
 | tree | 48-52-0 | 52.0% | 0.76 |
 | shared | 53-46-1 | 46.5% | 0.55 |
 | rm | 55-44-1 | 44.4% | 0.31 |
+| solverhidden (round 2, at 8b7402c + the flag) | 52-47-1 | 47.5% | 0.69 |
 
-All three inside noise at n = 100 (±10%); the pool legs above are the
-first real read, the paired run the judge.
+All inside noise at n = 100 (±10%); the pool legs above are the
+first real read, the paired run the judge. (`solverhidden`: 5515
+decisions, 251 s wall; the driver's 300-iteration / 2-world decisions
+give the solver its node budget only, so 2v2-with-hidden solves run at
+depth 4 exactly as in the test.)
 
 **Pins**: `golden-replay data out.txt --gates <flag>` dumps are the
 behaviour pin of each flag (reproducible run-to-run under the fixed seeds);
 keep them next to the flags-off pin when a refactor touches mcts.cpp.
+`fix34-gate_solver_hidden.txt` is byte-equal to the flags-off dump at
+8b7402c: the synthetic agent positions reveal the whole opposing team
+whenever they are endgame-small (`golden_positions.h`, "the endgame solvers
+only qualify at hidden == 0"), so no golden position reaches the hidden
+branch — the flag's behaviour pin is the `agent_test` reconstruction of
+2672032604 t22, and this dump only proves the flag is inert elsewhere.

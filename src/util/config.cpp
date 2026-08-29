@@ -51,6 +51,7 @@ Config Config::load(const std::string& path) {
     cfg.gates.treeReplacement = j.value("gate_tree_replacement", false);
     cfg.gates.sharedTree = j.value("gate_shared_tree", false);
     cfg.gates.interiorRm = j.value("gate_interior_rm", false);
+    cfg.gates.solverHidden = j.value("gate_solver_hidden", false);
     cfg.data_dir = j.value("data_dir", "data");
     cfg.challenge_user = j.value("challenge_user", "");
     if (j.contains("accept_from")) {
@@ -109,6 +110,7 @@ static const char* const kKnownKeys[] = {
     "gate_tree_replacement",
     "gate_shared_tree",
     "gate_interior_rm",
+    "gate_solver_hidden",
     "data_dir",
     "challenge_user",
     "accept_from",

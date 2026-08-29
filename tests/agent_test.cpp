@@ -1775,6 +1775,84 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- gate_solver_hidden (round 2): paired run #1 game 2672032604, turn
+    // 22, our side, rebuilt from the replay. 2v2 with the opponent's second
+    // mon UNREVEALED: our Mismagius 53/243 (faster, Leftovers, Tera Blast
+    // set, tera Fighting unspent) vs a +2 SpA Hydrapple 151/312 (Leftovers,
+    // Nasty Plot / Fickle Beam revealed; their tera already spent on a dead
+    // Cramorant), Toxapex 150/216 (Regenerator, Leftovers) on our bench.
+    // Both solvers were skipped (hiddenCount 1) and MCTS decided in its
+    // saturated regime — every root row 0.014-0.020 — with the 100% mix on
+    // "switch to Toxapex" over Shadow Ball by 0.020 vs 0.015: noise. Toxapex
+    // took the +2 hit to 13% and died. With the flag ON the position is
+    // endgame-small counting the hidden slot (2 ours, 1 + 1 theirs), so the
+    // stochastic solver runs per sampled world (the phantom is the world's
+    // draw) and its honest probabilities rank the real gamble: Shadow Ball.
+    // With the flag OFF the decision is the shipped one (MCTS stage). ---
+    {
+        std::string frame = ">battle-gen9randombattle-hid22\n|player|p1|OurBot|169|\n";
+        frame += "|switch|p1a: Us|Mismagius, L86|53/243\n";
+        const char* deadHid[4] = {"Cramorant", "Hariyama", "Glaceon", "Slowking"};
+        for (int i = 0; i < 4; ++i) {
+            const std::string nick = "p2a: D" + std::to_string(i);
+            frame += "|switch|" + nick + "|" + deadHid[i] + ", L84|100/100\n";
+            if (i == 0) frame += "|-terastallize|" + nick + "|Ground\n";  // their tera: spent
+            frame += "|faint|" + nick + "\n";
+        }
+        frame += "|switch|p2a: Foe|Hydrapple, L83|312/312\n";
+        frame += "|move|p2a: Foe|Nasty Plot|p2a: Foe\n";
+        frame += "|-boost|p2a: Foe|spa|2\n";
+        frame += "|move|p2a: Foe|Fickle Beam|p1a: Us\n";
+        frame += "|-damage|p2a: Foe|132/312\n";
+        frame += "|-heal|p2a: Foe|151/312|[from] item: Leftovers\n";
+        const battle::BattleState state = makeState(frame);
+        CHECK(state.opponentTeam().size() == 5);  // one slot never revealed
+
+        battle::Request hidReq;
+        hidReq.moves.push_back({"nastyplot", 32, false});
+        hidReq.moves.push_back({"shadowball", 24, false});
+        hidReq.moves.push_back({"substitute", 16, false});
+        hidReq.moves.push_back({"terablast", 16, false});
+        hidReq.teraType = "Fighting";
+        hidReq.team.push_back(makeSlot(dex, "Mismagius", 86,
+                                       {"nastyplot", "shadowball", "substitute", "terablast"}, 22,
+                                       true));
+        hidReq.team.back().item = "leftovers";
+        hidReq.team.back().ability = "levitate";
+        hidReq.team.back().teraType = "Fighting";
+        hidReq.team.push_back(
+            makeSlot(dex, "Toxapex", 82, {"haze", "liquidation", "recover", "toxic"}, 69, false));
+        hidReq.team.back().item = "leftovers";
+        hidReq.team.back().ability = "regenerator";
+
+        const auto decide = [&](bool flag, unsigned seed) {
+            bot::SmartAgentOptions ao;
+            ao.useMcts = true;
+            ao.sampleWorlds = 2;
+            ao.searchIterations = 300;  // deterministic under the seed
+            ao.searchThreads = 1;
+            ao.seed = seed;
+            ao.gates.solverHidden = flag;
+            bot::SmartAgent agent(dex, ao);
+            const std::string choice = agent.choose(hidReq, state);
+            return std::make_pair(choice, agent.readout());
+        };
+        {  // Flag OFF: the shipped path — no solver with a hidden slot.
+            const auto [choice, ro] = decide(false, 11u);
+            CHECK(!bot::endgameStage(ro.stage));
+            CHECK(ro.stage == bot::Stage::Mcts);
+        }
+        {  // Flag ON: the stochastic solver decides, and picks a move —
+           // Shadow Ball — in every sampled phantom world (three seeds).
+            for (unsigned seed : {11u, 12u, 13u}) {
+                const auto [choice, ro] = decide(true, seed);
+                CHECK(ro.stage == bot::Stage::Endgame1v1);
+                CHECK(choice.rfind("move 2", 0) == 0);  // Shadow Ball is request slot 2
+                CHECK(ro.chosenKey == "mshadowball");
+            }
+        }
+    }
+
     // --- Endgame sheet tie-break: rows are aggregated into a std::map keyed
     // "m<move>" / "s<index>", and "m" sorts before "s" — so on an all-equal
     // sheet (an all-0.0 one especially) a move silently always beat a switch.

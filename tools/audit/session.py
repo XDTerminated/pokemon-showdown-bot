@@ -90,14 +90,20 @@ def outcomes(log_path):
 
 def endgame_buckets(decisions_path, battles):
     """Sets of battle ids that ever reached (all opponent mons revealed,
-    hidden == 0): <=3 living mons total, 2v1 ahead, and a true 1v1.
-    Returns {"reach<=3": set, "2v1-ahead": set, "true 1v1": set}."""
-    reach3, ahead21, one1 = set(), set(), set()
+    hidden == 0): <=3 living mons total, 2v1 ahead, and a true 1v1 — plus
+    the gate_solver_hidden bucket "2v2-hidden": ourAlive == 2, oppAlive == 2
+    counting the unrevealed slot(s) (oppAlive already includes hidden ones,
+    decision_log.cpp), hidden >= 1.
+    Returns {"reach<=3": set, "2v1-ahead": set, "true 1v1": set,
+    "2v2-hidden": set}."""
+    reach3, ahead21, one1, hid22 = set(), set(), set(), set()
     for r in iter_decisions(decisions_path, battles):
-        if r.get("hidden") != 0:
-            continue
         oa, pa = r.get("ourAlive"), r.get("oppAlive")
         if oa is None or pa is None:
+            continue
+        if (r.get("hidden") or 0) >= 1:
+            if oa == 2 and pa == 2:
+                hid22.add(r["battle"])
             continue
         if oa + pa <= 3:
             b = r["battle"]
@@ -106,7 +112,8 @@ def endgame_buckets(decisions_path, battles):
                 ahead21.add(b)
             if oa == 1 and pa == 1:
                 one1.add(b)
-    return {"reach<=3": reach3, "2v1-ahead": ahead21, "true 1v1": one1}
+    return {"reach<=3": reach3, "2v1-ahead": ahead21, "true 1v1": one1,
+            "2v2-hidden": hid22}
 
 
 def lead_buckets(decisions_path, battles, pwin_thr=0.7, late_turn=25):

@@ -7,13 +7,14 @@
 // behaviour-identical iff their dumps are byte-identical:
 //
 //   golden-replay <data_dir> <out.txt> [--positions N] [--agent M] [--iters I]
-//                 [--gates tree,shared,rm] [--bench T [--benchpos K]]
+//                 [--gates tree,shared,rm,solverhidden] [--bench T [--benchpos K]]
 //
 // --gates: Step 7 search flags (docs/gates.md) applied to every stage that
 // takes them — tree = gate_tree_replacement (solvers + MCTS), shared =
-// gate_shared_tree, rm = gate_interior_rm (MCTS). The flags-off dump is the
-// behaviour pin of the shipped tree; a flags-on dump pins that flag's
-// behaviour.
+// gate_shared_tree, rm = gate_interior_rm (MCTS), solverhidden =
+// gate_solver_hidden (the agent's stochastic-solver stage with an unrevealed
+// opponent slot). The flags-off dump is the behaviour pin of the shipped
+// tree; a flags-on dump pins that flag's behaviour.
 //
 // The logged decisions.jsonl archive carries state summaries, not requests,
 // so a replay of real positions is not reconstructible from it; this is the
@@ -81,6 +82,7 @@ int main(int argc, char** argv) {
             gates.treeReplacement = list.find("tree") != std::string::npos;
             gates.sharedTree = list.find("shared") != std::string::npos;
             gates.interiorRm = list.find("rm") != std::string::npos;
+            gates.solverHidden = list.find("solverhidden") != std::string::npos;
         }
         if (!std::strcmp(argv[i], "--positions")) positions = std::atoi(argv[i + 1]);
         if (!std::strcmp(argv[i], "--agent")) agentPositions = std::atoi(argv[i + 1]);
