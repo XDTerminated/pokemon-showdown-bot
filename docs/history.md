@@ -14,7 +14,8 @@ Nothing here is a plan — see `docs/master-plan-2026-08-26.md` for that.
 | 2026-08-18 | fix25 | 2v1/1v2 solver scope + Protect enumeration (on fix24, the 28 review fixes); paired v4 vs fix23 +16 Elo (p=0.52), three endgame conditionals aligned | promoted |
 | 2026-08-25 | fix28 | MCTS root regret-matching mix; paired v6 vs fix25 **+57 Elo (z=+2.22, p=0.027)** | the first significant paired win since fix15 |
 | 2026-08-26 | fix29 | base engineering on fix28 (login retry, room erase, Pressure PP); gauntlet 30-30 / 33-27 | champion for one day, never ladder-validated alone |
-| 2026-08-26 | fix30 | the deep-audit tree (docs/audit-2026-08-26.md); gauntlet 31-24 vs fix29, 31-28 vs fix28 | **champion.exe = botFix30.exe** (SHA-256 prefix 5C3BDFD6372D); ladder validation still owed |
+| 2026-08-26 | fix30 | the deep-audit tree (docs/audit-2026-08-26.md); gauntlet 31-24 vs fix29, 31-28 vs fix28 | champion 2026-08-26 to 2026-08-28; validated as the B side of paired run #1 |
+| 2026-08-28 | fix32 | master plan Steps 0-3 + 8 (correctness one-liners, Phase 0, state tracking, evidence + generator port + weighted worlds, sim volatiles + loader, measurement tools); gauntlet 31-29 vs fix30, 32-28 vs fix28 | **champion.exe = botFix32.exe** (git 67ff798, SHA-256 prefix 20D46AE0906A); paired run #1 vs fix30 pooled +94 Elo, CI [+45, +143], p=0.0002 over 387/411 games (docs/paired-runs.md) — the first paired ladder verdict since fix28 and the first 1500+ implied strength |
 | 2026-08-27 | (fix32 candidate) | fix31 + Step 3 + Step 8; gauntlet leg 1 vs fix30 started | the one open item (CLAUDE.md "Current state") |
 
 Champion-in-waiting rule that produced this table: a binary is promoted on

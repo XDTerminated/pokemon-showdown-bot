@@ -163,24 +163,26 @@ eval/compute/prior work; the reopening bars are written there.
   `worldSeeds`, `worldIterations`, `worldWeights`, `vetoedSwitches`, `chosen`.
 - Where the raw data lives (archive JSONL, the 2026-08 session scratchpad,
   `ab\logs\run-<stamp>\`, `ab\bin\`): docs/history.md "Where the raw data
-  lives". **champion.exe = botFix30.exe** (SHA-256 prefix 5C3BDFD6372D).
+  lives". **champion.exe = botFix32.exe** (SHA-256 prefix 20D46AE0906A; fix30 5C3BDFD6372D before 2026-08-28).
 
-## Current state (2026-08-27) — the ONE open item
+## Current state (2026-08-28) — the ONE open item
 
-**fix32's ladder validation.** fix32 = `ab/bin/botFix32.exe` (git 67ff798,
-SHA-256 prefix 20D46AE0906A) = fix31 (Steps 1-2) + Step 3 (state tracking,
-evidence + generator port + weighted worlds, simulator volatiles + loader)
-+ Step 8 (measurement tools). Gauntlet leg 1 vs fix30 PASSED 2026-08-27:
-31-29 (p=0.69, run-20260827-022525; 2v1-ahead 5/5 vs 12/17, 1v1 6/9 vs
-3/8); sim-fidelity envelope 0.962 (fix31 0.947); leg 2 vs fix28 PASSED 32-28
-(run-20260827-031725) — gauntlet cleared. **Paired run #1 fix32 (A/376) vs fix30 (B/377)**: fragment 1 played 2026-08-27 (home C:/ProgramFolder/psb-paired/run1, out1.txt per side: A 88-78, B 97-84), then STOPPED by the user during an unrecovered |nametaken| retry loop; resume with `-OutName out2 -Games 230` and pool the fragments. Runs via
-`tools/ops/paired-run.ps1` with the endgame + lead conditionals — the first
-ladder measurement since fix28, covering fix30's audit as well. Decision
-rule (pre-registered, master plan Step 3): promote on a positive paired
-difference with the bootstrap CI excluding −20 Elo and non-regressing
-conditionals. fix31 alone read 53-67 (44.2%, p=0.24) in its pool leg — if
-fix32 also reads negative, bisect (S1 world-local Choice lock, then the
-M2/M3 calc chains, then the data refresh).
+**The queued measurements for fix33/fix34 and the Step 7 gates.** fix32 is
+CHAMPION as of 2026-08-28: paired run #1 fix32 (A/376) vs fix30 (B/377),
+five fragments in C:/ProgramFolder/psb-paired/run1 (out1-out5), pooled
+**+94 Elo, sd 25, z=+3.78, p=0.0002, 95% CI [+45, +143]** over 387/411
+clipped games (per fragment -24 / +140 / +171 / +225 / +194); endgame
+conditionals within noise (2v1-ahead 65% vs 66%, 1v1 30% vs 35%); implied
+strength 1540-1579 on the main account in fragments 2-5 — the 1500 goal met
+on the live ladder as a paired verdict (docs/paired-runs.md). Gauntlet had
+passed 31-29 vs fix30 and 32-28 vs fix28; sim-fidelity envelope 0.962.
+**champion.exe = botFix32.exe (git 67ff798, SHA-256 prefix 20D46AE0906A).**
+Two gaps surfaced by the run, both round-2 items: the client does not
+reconnect after a DNS/connect error (only |nametaken| has retry logic —
+both bots sat idle 45 min on 2026-08-28), and the exact endgame solvers
+are skipped whenever an opponent mon is hidden, so 2v2-with-one-hidden
+decisions fall to MCTS in its saturated regime (game 2672032604: a 69%
+Toxapex switched into a +2 Hydrapple instead of Shadow Ball first).
 
 Step 4 (code-quality pass) is DONE and merged: **fix33 = ab/bin/botFix33.exe
 (git 8358fc5, SHA-256 prefix BFCF00832F9C)**, 18 golden-identical commits,
