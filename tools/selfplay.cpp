@@ -16,7 +16,8 @@
 //
 // --gates-a / --gates-b: comma-separated Step 7 search flags for that agent
 // (docs/gates.md): tree (gate_tree_replacement), shared (gate_shared_tree),
-// rm (gate_interior_rm). Empty = the shipped search.
+// rm (gate_interior_rm), solverhidden (gate_solver_hidden). Empty = the
+// shipped search.
 //
 // Deterministic under (seed, iterations > 0): game g uses rng seed(S, g),
 // agent A seed(S, g) + 1, agent B seed(S, g) + 2, and the per-thread schedule
@@ -187,7 +188,7 @@ struct Player {
     }
 };
 
-// "tree,shared,rm" -> the Step 7 gate flags (unknown names are fatal).
+// "tree,shared,rm,solverhidden" -> the gate flags (unknown names are fatal).
 Gates gatesFrom(const std::string& list) {
     Gates g;
     size_t pos = 0;
@@ -201,8 +202,11 @@ Gates gatesFrom(const std::string& list) {
             g.sharedTree = true;
         } else if (name == "rm") {
             g.interiorRm = true;
+        } else if (name == "solverhidden") {
+            g.solverHidden = true;
         } else if (!name.empty()) {
-            std::fprintf(stderr, "unknown gate flag '%s' (tree|shared|rm)\n", name.c_str());
+            std::fprintf(stderr, "unknown gate flag '%s' (tree|shared|rm|solverhidden)\n",
+                         name.c_str());
             std::exit(2);
         }
         if (comma == std::string::npos) break;

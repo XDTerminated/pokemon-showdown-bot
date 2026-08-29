@@ -1672,6 +1672,44 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     return search::endgameSolve1v1(world, dex_, /*maxDepth=*/24, budgetMs, wctx);
                 },
                 /*preemptMin=*/-1.0, Stage::Endgame1v1);
+        } else if (gates_.solverHidden && sim.them.hiddenCount > 0 && ourAliveCount <= 2 &&
+                   oppAliveCount + sim.them.hiddenCount <= 2) {
+            // gate_solver_hidden (round 2): the position is endgame-small
+            // once the UNREVEALED slot is counted (<= 2 ours, <= 2 theirs
+            // revealed + hidden), so the stochastic solver runs per sampled
+            // world exactly as above — every world materializes the hidden
+            // slot as a concrete phantom set (species / role / item /
+            // ability / moves drawn by sampleWorld, hiddenCount 0 in the
+            // world), and the per-world sheets average like the revealed
+            // sweep's. The phantom carries only what the world sampled: full
+            // HP (a never-seen mon), no pessimistic item guess, no lock, so
+            // every KO / item read the solver makes about it is the world's
+            // draw, never a "revealed" fact; across worlds those draws
+            // average out. Motivation: paired run #1 game 2672032604 t22 —
+            // 2v2 with one hidden fell to MCTS in its saturated regime (every
+            // root row 0.014-0.020) and the 100% "switch" mix was noise; the
+            // solver's honest probabilities rank the real gamble. The
+            // chance-free solver is NOT extended: its exact 0/1 claims must
+            // not rest on a sampled phantom.
+            //
+            // Depth: the <= 3-mon scope keeps its 24 (a 1v1 + one hidden is
+            // a 1v2, the trees the cap was sized for). A 2v2 (four living,
+            // both benches real) does not converge through the memo the way
+            // a 1v1 heal-race does: measured on the motivating position,
+            // depth 4 solves in ~50 ms / world, depth 6 in 3-6 s, depth 8
+            // blows even a 4M-node budget — so a 2v2 gets 4 turns of
+            // enumerated chance and the sigmoid leaf beyond, which is what
+            // resolves the KO race the MCTS was flat on. `solved` stays the
+            // honest verdict: a world that blows its node / wall budget is
+            // dropped and the sweep falls through to MCTS.
+            const int hiddenDepth =
+                ourAliveCount + oppAliveCount + sim.them.hiddenCount <= 3 ? 24 : 4;
+            endgameSweep(
+                150, 3,
+                [&](const search::SimState& world, int budgetMs, const search::RootContext& wctx) {
+                    return search::endgameSolve1v1(world, dex_, hiddenDepth, budgetMs, wctx);
+                },
+                /*preemptMin=*/-1.0, Stage::Endgame1v1);
         } else if (ourAliveCount <= 2 && oppAliveCount <= 2 && sim.them.hiddenCount == 0) {
             // The chance-free sheet may PREEMPT the MCTS only when it found a
             // winning or holding line. An exact-looking LOSS is far more often

@@ -92,6 +92,21 @@ shared with stage 7 when the solve declines. Measured: ~13% of games end
 1v1; the solver lifted conversion 33% vs 17% (paired v3) and 2v1-ahead
 66.7% vs 58.7% (paired v4).
 
+`gate_solver_hidden` (round 2, default off — docs/gates.md): the same
+solver also runs with an UNREVEALED opponent slot when the position is
+endgame-small once the hidden slot is counted (ours ≤ 2, theirs revealed +
+hidden ≤ 2, e.g. 2v2 with one hidden). Each sampled world already
+materializes the hidden slot as a concrete phantom set, so the world loop is
+unchanged (same budget rule, `Endgame1v1` stage, sheet averaging); depth 24
+when the counted total is ≤ 3, **4** for a 2v2 (measured: a 2v2 stochastic
+tree does not converge — depth 4 ~50 ms/world, depth 6 3-6 s, depth 8 blows
+4M nodes — so the KO race is enumerated exactly for 4 turns and the sigmoid
+leaf prices what is left); the phantom carries only what the world drew (full HP, the sampled item, no
+pessimistic guess or lock), so no KO / item claim about it is ever a
+"revealed" fact. Motivation: game 2672032604 t22 (paired run #1), a 2v2
+with one hidden that fell to MCTS in its saturated regime. Stage 6 is not
+extended: its exact 0/1 claims must not rest on a sampled phantom.
+
 ## 6. Chance-free ≤2v2 solver (`EndgameChanceFree`, `search::endgameSolve`)
 
 Both sides ≤2 living, nothing hidden. Exact 0/1 only on provably diceless

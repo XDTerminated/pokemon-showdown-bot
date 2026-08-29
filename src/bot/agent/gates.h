@@ -41,6 +41,16 @@ struct Gates {
     bool interiorRm = false;       // gate_interior_rm: regret matching at interior nodes
                                    // (shared or per-world tree) once a node's joint table
                                    // is populated; UCB1 / PUCT before that
+    // gate_solver_hidden (round 2, default FALSE = shipped): the stochastic
+    // endgame solver also runs when an opponent slot is still UNREVEALED,
+    // provided the position is endgame-small once the hidden slot(s) are
+    // counted (ours <= 2 living, theirs revealed + hidden <= 2). Each
+    // sampled world already materializes the hidden slot as a concrete
+    // phantom set, so the solver solves every world and the sheets are
+    // aggregated exactly as the revealed-only sweep's. The chance-free
+    // solver stays hidden-free: its exact 0/1 claims must not rest on a
+    // sampled phantom. Off = both solvers require hiddenCount == 0.
+    bool solverHidden = false;
 };
 
 }  // namespace bot
