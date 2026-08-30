@@ -195,7 +195,10 @@ Q12 id normalization. Step 5 (docs) DONE. Step 6 (POD state) DONE and
 merged: **fix34 = ab/bin/botFix34.exe (git eb2b6b3, SHA-256 prefix
 373CA9734420)**, 8 golden-identical commits, SimState trivially copyable,
 ~3.5x iterations/decision (not the 5-20x guess: memo hits, per-node maps and
-the prior's string features now dominate). Step 7a (belief state, offline
+the prior's string features now dominate); gauntlet vs fix33 27-33 (45.0%,
+p=0.52, run-20260829-182008) — even within noise, accepted 2026-08-29. Both
+golden-identical refactors read 27-33 on the A seat, so an A/A control leg
+(fix35 vs fix35) was run before the gate legs. Step 7a (belief state, offline
 half) DONE: item NLL -8% / role -3% / ability -2% vs the uniform sampler
 (docs/belief-state-2026-08-27.md) — under the 10% lane bar, so the live half
 is a paired-run EXPERIMENT. Step 7 code DONE and merged (bb000ec), all
