@@ -198,7 +198,8 @@ merged: **fix34 = ab/bin/botFix34.exe (git eb2b6b3, SHA-256 prefix
 the prior's string features now dominate); gauntlet vs fix33 27-33 (45.0%,
 p=0.52, run-20260829-182008) — even within noise, accepted 2026-08-29. Both
 golden-identical refactors read 27-33 on the A seat, so an A/A control leg
-(fix35 vs fix35) was run before the gate legs. Step 7a (belief state, offline
+(fix35 vs fix35) was run before the gate legs: 32-28 for seat A (p=0.28,
+run-20260829-191455) — no seat bias; the 27-33s were noise. Step 7a (belief state, offline
 half) DONE: item NLL -8% / role -3% / ability -2% vs the uniform sampler
 (docs/belief-state-2026-08-27.md) — under the 10% lane bar, so the live half
 is a paired-run EXPERIMENT. Step 7 code DONE and merged (bb000ec), all
