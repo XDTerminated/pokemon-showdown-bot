@@ -203,3 +203,4 @@ branch — the flag's behaviour pin is the `agent_test` reconstruction of
 | date | leg | A | B | record A-B | p | conditionals | verdict |
 |---|---|---|---|---|---|---|---|
 | 2026-09-05 | gate-off 1 | fix35 `gate_gko:false` | fix35 | 30-30 (run-20260905-170446) | 1.00 | control arm: gKO fired on 10.8% of decisions, in 55/60 games (29 won); off arm 2v1-ahead 7/12 vs 3/6, 1v1 4/9 vs 5/9 | NULL at 60 games: the search prices what the shortcut asserts; candidate for deletion / routing into a root prior (A P2) once legs 2-3 are in |
+| 2026-09-05 | gate-off 2 | fix35 `gate_finish_rule:false` + `gate_finish_discipline:false` | fix35 | 27-33 (run-20260905-180034) | 0.52 | games with the opponent <=15% at some decision: off arm 24/39 = 62% vs control 23/40 = 58% | not a loss (45.0%, at the line); no regression on the pre-registered conditional; treated as NULL at 60 games — the finish rules neither help nor hurt measurably |
