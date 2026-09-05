@@ -197,3 +197,9 @@ whenever they are endgame-small (`golden_positions.h`, "the endgame solvers
 only qualify at hidden == 0"), so no golden position reaches the hidden
 branch — the flag's behaviour pin is the `agent_test` reconstruction of
 2672032604 t22, and this dump only proves the flag is inert elsewhere.
+
+## Results ledger
+
+| date | leg | A | B | record A-B | p | conditionals | verdict |
+|---|---|---|---|---|---|---|---|
+| 2026-09-05 | gate-off 1 | fix35 `gate_gko:false` | fix35 | 30-30 (run-20260905-170446) | 1.00 | control arm: gKO fired on 10.8% of decisions, in 55/60 games (29 won); off arm 2v1-ahead 7/12 vs 3/6, 1v1 4/9 vs 5/9 | NULL at 60 games: the search prices what the shortcut asserts; candidate for deletion / routing into a root prior (A P2) once legs 2-3 are in |
