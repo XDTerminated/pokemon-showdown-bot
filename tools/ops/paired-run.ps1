@@ -44,6 +44,8 @@ param(
     [switch]$Sprt,
     [string]$Ledger = '',   # default <repo>\docs\paired-runs.md, resolved below
     [string]$Label = '',
+    [string]$ExtraConfigA = '',   # JSON fragment merged into side A's grind.json (e.g. '{"gate_belief":true}')
+    [string]$ExtraConfigB = '',   # same for side B
     [switch]$WhatIf
 )
 if (-not $BinDir) { $BinDir = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) '..\..\ab\bin' }
@@ -59,8 +61,8 @@ foreach ($exe in $ExeA, $ExeB) {
 
 # --- 1. configs ------------------------------------------------------------
 $sides = @(
-    @{ dir = $SideA; exe = $ExeA; account = $AccountA },
-    @{ dir = $SideB; exe = $ExeB; account = $AccountB }
+    @{ dir = $SideA; exe = $ExeA; account = $AccountA; extra = $ExtraConfigA },
+    @{ dir = $SideB; exe = $ExeB; account = $AccountB; extra = $ExtraConfigB }
 )
 foreach ($s in $sides) {
     $sideHome = Join-Path $HomeDir $s.dir
@@ -72,6 +74,11 @@ foreach ($s in $sides) {
         search_time_ms = $SearchTimeMs; sample_worlds = $SampleWorlds
         max_battles = $Games; ladder = $true; concurrent_battles = $Concurrent
         data_dir = $dataDir; set_timer = $true; seed = $Seed
+    }
+    if ($s.extra) {
+        # Merge the per-side JSON fragment (gate flags, search knobs) over the defaults.
+        $extraObj = $s.extra | ConvertFrom-Json
+        foreach ($prop in $extraObj.PSObject.Properties) { $cfg[$prop.Name] = $prop.Value }
     }
     $json = $cfg | ConvertTo-Json
     [IO.File]::WriteAllText((Join-Path $sideHome 'grind.json'), $json + "`n",
