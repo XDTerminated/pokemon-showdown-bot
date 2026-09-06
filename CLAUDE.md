@@ -70,11 +70,14 @@ Earlier stages preempt later ones; each writes a `Stage` id + `reason`.
 1. Forced situations (wait / preview / recharge / forced switch / trapped).
 2. Guaranteed-KO shortcut — provable over their items AND abilities, ~12
    vetoes (Sub, sleep, Ditto, unspent tera, heal-through, 15% headroom when
-   slower); never proposes tera. `gate_gko`.
+   slower); never proposes tera. `gate_gko` — OFF by default since fix36
+   (measured null, docs/gates.md ledger); the search prices the KO row.
 3. Priority finisher — slower, about to be KO'd, priority beats their lethal
    priority; Sucker Punch excluded. `gate_priority_finisher`.
 4. Switch stages — root switch veto, scored sack (2-sack cap), revenge, wall
-   hold, forced-switch ranking; finish rule / discipline under 15%.
+   hold, forced-switch ranking; finish rule / discipline under 15% — both
+   OFF by default since fix36 (`gate_finish_rule`, `gate_finish_discipline`;
+   measured null / negative, docs/gates.md ledger).
 5. Stochastic solver (≤3 living, nothing hidden): chance ENUMERATED via
    `simulateTurnForced`; honest win probabilities; preempts even when losing.
 6. Chance-free ≤2v2 solver: exact 0/1 only on diceless lines (honours
@@ -153,7 +156,9 @@ eval/compute/prior work; the reopening bars are written there.
   "C:/ProgramFolder/pokemon-showdown-bot/data", "set_timer": true}`.
   Optional: `"seed"` (0 = random; with `"search_iterations": N` > 0 every
   decision is a pure function of position + seed), `"search_threads"` (1;
-  0 = logical CPUs), `"gate_*"` (docs/gates.md), `login_retry_*`,
+  0 = logical CPUs), `"gate_*"` (defaults per docs/gates.md's flag table —
+  since fix36 `gate_gko` / `gate_finish_rule` / `gate_finish_discipline`
+  default false; `true` on all three = the fix35 bot), `login_retry_*`,
   `"reconnect_max"` (360 consecutive failed connects ≈ 1 h; 0 = forever).
 - Ratings come from replay `|player|` lines (the rating API 404s for these
   accounts). Post-session report: `python tools/audit/audit.py --log <out>

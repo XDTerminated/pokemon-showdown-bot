@@ -7,14 +7,18 @@
 // behaviour-identical iff their dumps are byte-identical:
 //
 //   golden-replay <data_dir> <out.txt> [--positions N] [--agent M] [--iters I]
-//                 [--gates tree,shared,rm,solverhidden] [--bench T [--benchpos K]]
+//                 [--gates tree,shared,rm,solverhidden,gko,finish]
+//                 [--bench T [--benchpos K]]
 //
-// --gates: Step 7 search flags (docs/gates.md) applied to every stage that
-// takes them — tree = gate_tree_replacement (solvers + MCTS), shared =
+// --gates: gate flags (docs/gates.md) turned ON for every stage that takes
+// them — tree = gate_tree_replacement (solvers + MCTS), shared =
 // gate_shared_tree, rm = gate_interior_rm (MCTS), solverhidden =
 // gate_solver_hidden (the agent's stochastic-solver stage with an unrevealed
-// opponent slot). The flags-off dump is the behaviour pin of the shipped
-// tree; a flags-on dump pins that flag's behaviour.
+// opponent slot); and the heuristic stages fix36 retired: gko = gate_gko,
+// finishrule / finishdiscipline / finish (both) = the finish rules, so
+// `--gates gko,finish` reproduces the fix35 agent. The flags-off dump is the
+// behaviour pin of the shipped tree; a flags-on dump pins that flag's
+// behaviour.
 //
 // The logged decisions.jsonl archive carries state summaries, not requests,
 // so a replay of real positions is not reconstructible from it; this is the
@@ -78,11 +82,23 @@ int main(int argc, char** argv) {
         }
         if (i + 1 >= argc) break;
         if (!std::strcmp(argv[i], "--gates")) {
+            // Comma-separated names, each turning its flag ON.
             const std::string list = argv[i + 1];
-            gates.treeReplacement = list.find("tree") != std::string::npos;
-            gates.sharedTree = list.find("shared") != std::string::npos;
-            gates.interiorRm = list.find("rm") != std::string::npos;
-            gates.solverHidden = list.find("solverhidden") != std::string::npos;
+            for (size_t pos = 0; pos <= list.size();) {
+                const size_t comma = list.find(',', pos);
+                const std::string name =
+                    list.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                if (name == "tree") gates.treeReplacement = true;
+                if (name == "shared") gates.sharedTree = true;
+                if (name == "rm") gates.interiorRm = true;
+                if (name == "solverhidden") gates.solverHidden = true;
+                // fix36 retired stages ("finish" = both rules).
+                if (name == "gko") gates.gko = true;
+                if (name == "finishrule" || name == "finish") gates.finishRule = true;
+                if (name == "finishdiscipline" || name == "finish") gates.finishDiscipline = true;
+                if (comma == std::string::npos) break;
+                pos = comma + 1;
+            }
         }
         if (!std::strcmp(argv[i], "--positions")) positions = std::atoi(argv[i + 1]);
         if (!std::strcmp(argv[i], "--agent")) agentPositions = std::atoi(argv[i + 1]);

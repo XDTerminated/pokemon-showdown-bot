@@ -14,10 +14,13 @@
 //            [--threads T] [--max-turns 200] [--quick] [--verbose]
 //            [--dump-game I] [--gates-a LIST] [--gates-b LIST]
 //
-// --gates-a / --gates-b: comma-separated Step 7 search flags for that agent
-// (docs/gates.md): tree (gate_tree_replacement), shared (gate_shared_tree),
-// rm (gate_interior_rm), solverhidden (gate_solver_hidden). Empty = the
-// shipped search.
+// --gates-a / --gates-b: comma-separated gate flags to turn ON for that agent
+// (docs/gates.md): the Step 7 search flags tree (gate_tree_replacement),
+// shared (gate_shared_tree), rm (gate_interior_rm), solverhidden
+// (gate_solver_hidden), and the heuristic stages retired by fix36 — gko
+// (gate_gko), finishrule (gate_finish_rule), finishdiscipline
+// (gate_finish_discipline), finish = both finish rules. Empty = the shipped
+// defaults; `gko,finish` = the fix35 behaviour.
 //
 // Deterministic under (seed, iterations > 0): game g uses rng seed(S, g),
 // agent A seed(S, g) + 1, agent B seed(S, g) + 2, and the per-thread schedule
@@ -188,7 +191,8 @@ struct Player {
     }
 };
 
-// "tree,shared,rm,solverhidden" -> the gate flags (unknown names are fatal).
+// "tree,shared,rm,solverhidden,gko,finishrule,finishdiscipline,finish" ->
+// the gate flags, each named flag set to true (unknown names are fatal).
 Gates gatesFrom(const std::string& list) {
     Gates g;
     size_t pos = 0;
@@ -204,8 +208,18 @@ Gates gatesFrom(const std::string& list) {
             g.interiorRm = true;
         } else if (name == "solverhidden") {
             g.solverHidden = true;
+        } else if (name == "gko") {
+            g.gko = true;
+        } else if (name == "finishrule") {
+            g.finishRule = true;
+        } else if (name == "finishdiscipline") {
+            g.finishDiscipline = true;
+        } else if (name == "finish") {
+            g.finishRule = g.finishDiscipline = true;
         } else if (!name.empty()) {
-            std::fprintf(stderr, "unknown gate flag '%s' (tree|shared|rm|solverhidden)\n",
+            std::fprintf(stderr,
+                         "unknown gate flag '%s' "
+                         "(tree|shared|rm|solverhidden|gko|finishrule|finishdiscipline|finish)\n",
                          name.c_str());
             std::exit(2);
         }

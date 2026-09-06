@@ -8,7 +8,10 @@ preempt later ones, and every stage that decides writes its `Stage` id
 (`src/bot/decision_readout.h`) and a prose `reason` into the
 `DecisionReadout` that the decision log (schema 2), the tests and
 `golden-replay` all consume. Every heuristic stage has a `gate_*` config
-switch (docs/gates.md); `true` = shipped behaviour.
+switch (docs/gates.md); the flag's default is the shipped behaviour — since
+fix36 the guaranteed-KO shortcut (stage 2) and both finish rules (stage 4)
+ship OFF (measured null / negative, docs/gates.md results ledger) and their
+text below describes what `gate_*: true` re-enables.
 
 ## Stage ids
 
@@ -29,6 +32,13 @@ trapped mon with a single usable move (`Forced`, "forced: only move").
 A request the sim cannot act on at all is `Bailout` ("default").
 
 ## 2. Guaranteed-KO shortcut (`gate_gko`)
+
+**Gated off by default since fix36; measured null / negative — see
+docs/gates.md** (gKO-off leg 30-30, the combined gKO + finish-rules-off leg
+34-26 with every endgame conditional leaning the off arm). The shipped bot
+sends these positions through the search, where the KO move is an ordinary
+root row; the log's `gko` stage id only appears under `gate_gko: true`.
+What follows is the stage as it behaves when re-enabled.
 
 Fires only when the KO is provable: the worst case over their possible
 abilities AND items (Focus Sash included as a defensive candidate) still
@@ -72,7 +82,13 @@ docs/known-gaps.md.
   under 15% with a covering finisher strips zero-damage rows from the root
   move list. **Finish discipline** (`gate_finish_discipline`): opponent
   under 15%, safe, and not out-healing us vetoes every switch row
-  (`oppOutHealedUs` is same-mon gated).
+  (`oppOutHealedUs` is same-mon gated). **Both gated off by default since
+  fix36; measured null / negative — see docs/gates.md** (finish rules off
+  27-33 with the opp <= 15% conditional 62% vs 58%; combined leg 34-26):
+  the shipped search sees every move and switch row in these positions.
+  Neither rule writes a `reason` label — their footprint in a log is the
+  stripped rows and the `vetoedSwitches` list, which is how the fix35 vs
+  fix36 golden diff attributes them.
 
 ## 5. Stochastic endgame solver (`Endgame1v1`, `search::endgameSolve1v1`)
 

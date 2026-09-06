@@ -38,10 +38,12 @@ Config Config::load(const std::string& path) {
     cfg.search_iterations = j.value("search_iterations", 0);
     cfg.seed = j.value("seed", 0u);
     cfg.search_threads = j.value("search_threads", 1);
-    cfg.gates.gko = j.value("gate_gko", true);
+    // Defaults mirror bot::Gates (gates.h); gko / finish rules are OFF since
+    // fix36 (docs/gates.md results ledger).
+    cfg.gates.gko = j.value("gate_gko", false);
     cfg.gates.priorityFinisher = j.value("gate_priority_finisher", true);
-    cfg.gates.finishRule = j.value("gate_finish_rule", true);
-    cfg.gates.finishDiscipline = j.value("gate_finish_discipline", true);
+    cfg.gates.finishRule = j.value("gate_finish_rule", false);
+    cfg.gates.finishDiscipline = j.value("gate_finish_discipline", false);
     cfg.gates.rootSwitchVeto = j.value("gate_root_switch_veto", true);
     cfg.gates.scoredSack = j.value("gate_scored_sack", true);
     cfg.gates.antiChurn = j.value("gate_anti_churn", true);
