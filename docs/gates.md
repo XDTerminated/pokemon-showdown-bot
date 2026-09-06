@@ -259,3 +259,4 @@ pre-empt the finish rules). The per-flag pins `fix36-gate_tree_replacement`,
 `fix36-gate_solver_hidden` are regenerated on the new base (the fix34 ones
 stay for history); `golden-replay` and `selfplay` accept `gko`,
 `finishrule`, `finishdiscipline` and `finish` (both) as gate names.
+| 2026-09-06 | fix36 gauntlet | fix36 (defaults off) | fix32 (champion) | 34-26 (run-20260906-165303) | 0.14 | reach<=3 12/22 vs 13/24; 2v1-ahead 11/14 vs 10/11; 1v1 4/8 vs 4/8; held-lead 87% vs 88% | PASSES vs the champion; fix36 advances to paired run #2 (with gate_belief on) |
