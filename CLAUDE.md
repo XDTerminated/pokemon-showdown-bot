@@ -220,7 +220,14 @@ reconnect + re-login after connect/DNS errors (dead rooms abandoned after a
 (stochastic solver per sampled world when a mon is hidden; 2v2 at depth 4;
 regression = game 2672032604 t22; its flag-ON pool leg LOST 21-39 with endgame conversions collapsing — rejected as built, stays off, docs/gates.md ledger) — **fix35 = ab/bin/botFix35.exe (git
 43261c8, SHA-256 prefix 1EF82A831F57)**, decisions golden-identical to fix34
-with every gate off. Queued measurements (pool legs via
+with every gate off. Gate legs 2026-09-05/06 (docs/gates.md ledger): gKO off
+30-30, finish rules off 27-33, anti-churn off 31-29 (kept on its conditional);
+solver_hidden ON lost 21-39, shared_tree ON lost 16-44, interior_rm ON lost
+25-35 (all three rejected, stay off); belief ON 32-28 and tree_replacement ON
+34-26 pass to paired runs. Combined gKO+finish-rules-off 34-26 → **fix36 =
+ab/bin/botFix36.exe (git d761949, SHA-256 prefix FEDEA0B58BA3)**: those three
+gates default OFF; gauntlet vs fix32 then paired #2 = fix36+gate_belief (A)
+vs fix32 (B). Queued measurements (pool legs via
 `ab/run-ab.ps1 -ExtraConfigA`, then paired #2/#3): gauntlets fix33 vs fix32
 and fix34 vs fix33 (must read even), the pre-registered gate-off legs (gKO
 first), fix34+each new flag vs fix34. Remaining Step 7 text (gate
