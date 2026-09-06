@@ -41,6 +41,20 @@ static bool contains(const std::vector<std::string>& list, const std::string& v)
     return std::find(list.begin(), list.end(), v) != list.end();
 }
 
+// The fix35 heuristic stages that fix36 gated OFF by default (docs/gates.md
+// results ledger): the guaranteed-KO shortcut and the two finish rules.
+// Every check that pins what those stages do (fire, or refuse to fire on a
+// veto) constructs its agent from this so the pin stays meaningful; a
+// default-constructed `SmartAgent(dex, 2)` is the shipped (gated-off) bot.
+static bot::SmartAgentOptions legacyGates(int searchDepth = 2) {
+    bot::SmartAgentOptions o;
+    o.searchDepth = searchDepth;
+    o.gates.gko = true;
+    o.gates.finishRule = true;
+    o.gates.finishDiscipline = true;
+    return o;
+}
+
 int main(int argc, char** argv) {
     std::optional<data::Dex> dexOpt = loadDexOrFail(argc, argv);
     if (!dexOpt) return 1;
@@ -95,19 +109,27 @@ int main(int argc, char** argv) {
 
         {  // Control: no immune teammate revealed -> the shortcut fires.
             const battle::BattleState state = makeState(base);
-            bot::SmartAgent agent(dex, 2);
+            bot::SmartAgent agent(dex, legacyGates());
             CHECK(agent.choose(req, state) == "move 1");
             CHECK(agent.readout().stage == bot::Stage::GuaranteedKO);
             // Gate flags (docs/gates.md): gate_gko off routes the same
             // position through the search (the click still lands, the stage
             // does not), all other gates untouched.
-            bot::SmartAgentOptions gated;
+            bot::SmartAgentOptions gated = legacyGates();
             gated.gates.gko = false;
             bot::SmartAgent noGko(dex, gated);
             noGko.seed(3);
             CHECK(noGko.choose(req, state) == "move 1");
             CHECK(noGko.readout().stage != bot::Stage::GuaranteedKO);
             CHECK(noGko.readout().reason.rfind("search", 0) == 0);
+            // fix36 (docs/gates.md ledger): the shortcut is OFF by default —
+            // a default-constructed agent on the classic gKO fixture routes
+            // through the search and still clicks the KO move.
+            bot::SmartAgent shipped(dex, 2);
+            shipped.seed(3);
+            CHECK(shipped.choose(req, state) == "move 1");
+            CHECK(shipped.readout().stage != bot::Stage::GuaranteedKO);
+            CHECK(shipped.readout().reason.rfind("search", 0) == 0);
         }
         {  // EQ-immune Corviknight on their bench, EQ our only damaging move
            // (we'd be left helpless) -> fall through to search.
@@ -115,7 +137,7 @@ int main(int argc, char** argv) {
                 makeState(base +
                           "|switch|p2a: Bird|Corviknight, L80|100/100\n"
                           "|switch|p2a: Foe|Magnezone, L80|100/100\n");
-            bot::SmartAgent agent(dex, 2);
+            bot::SmartAgent agent(dex, legacyGates());
             agent.choose(req, state);
             CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
         }
@@ -130,7 +152,7 @@ int main(int argc, char** argv) {
             reqWithAnswer.moves.push_back({"stoneedge", 8, false});
             reqWithAnswer.team[0] =
                 makeSlot(dex, "Garchomp", 80, {"earthquake", "stoneedge"}, 100, true);
-            bot::SmartAgent agent(dex, 2);
+            bot::SmartAgent agent(dex, legacyGates());
             CHECK(agent.choose(reqWithAnswer, state) == "move 1");
             CHECK(agent.readout().stage == bot::Stage::GuaranteedKO);
         }
@@ -150,7 +172,7 @@ int main(int argc, char** argv) {
         req.moves.push_back({"earthquake", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
-        bot::SmartAgent agent(dex, 2);
+        bot::SmartAgent agent(dex, legacyGates());
         agent.choose(req, state);
         CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
     }
@@ -469,9 +491,58 @@ int main(int argc, char** argv) {
         req.moves.push_back({"lavaplume", 16, false});
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 100, true));
         req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
-        bot::SmartAgent agent(dex, 2);
+        bot::SmartAgent agent(dex, legacyGates());
         agent.seed(1);
         CHECK(agent.choose(req, state).rfind("move", 0) == 0);
+        CHECK(agent.readout().vetoedSwitches == std::vector<size_t>{1});  // the veto
+    }
+
+    // --- fix36 (docs/gates.md ledger): both finish rules are OFF by default.
+    // A sub-15% opponent with a covering finisher (Garchomp EQ into a 12%
+    // Blissey) and a zero-damage move on the request: the default agent's
+    // decision comes from the search with every row intact — no switch row
+    // vetoed at the root, the Stealth Rock row still in the candidate table.
+    // With the fix35 finish rules (and the shortcut off, so it cannot
+    // pre-empt) the same position loses the zero-damage row and the switch. ---
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-12b\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Foe|Blissey, L80|12/100\n");
+        battle::Request req;
+        req.moves.push_back({"earthquake", 16, false});
+        req.moves.push_back({"stealthrock", 32, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake", "stealthrock"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
+        const auto hasRow = [](const bot::DecisionReadout& r, const std::string& key) {
+            for (const auto& c : r.candidates) {
+                if (c.key == key) return true;
+            }
+            return false;
+        };
+        bot::SmartAgentOptions shippedOpts;  // gates at their defaults
+        shippedOpts.useMcts = true;
+        shippedOpts.searchIterations = 200;
+        shippedOpts.sampleWorlds = 2;
+        shippedOpts.searchThreads = 1;
+        shippedOpts.seed = 5;
+        bot::SmartAgent shipped(dex, shippedOpts);
+        CHECK(shipped.choose(req, state).rfind("move", 0) == 0);
+        CHECK(shipped.readout().stage == bot::Stage::Mcts ||
+              shipped.readout().stage == bot::Stage::MctsMix);
+        CHECK(shipped.readout().reason.rfind("search", 0) == 0);
+        CHECK(shipped.readout().vetoedSwitches.empty());   // no finish discipline
+        CHECK(hasRow(shipped.readout(), "mstealthrock"));  // no finish rule
+        CHECK(hasRow(shipped.readout(), "mearthquake"));
+
+        bot::SmartAgentOptions finishOpts = shippedOpts;
+        finishOpts.gates = legacyGates().gates;
+        finishOpts.gates.gko = false;
+        bot::SmartAgent finish(dex, finishOpts);
+        CHECK(finish.choose(req, state) == "move 1");
+        CHECK(finish.readout().vetoedSwitches == std::vector<size_t>{1});
+        CHECK(!hasRow(finish.readout(), "mstealthrock"));
     }
 
     // --- Phantom-bench sampling: hidden opponents drawn per the generation
@@ -726,7 +797,7 @@ int main(int argc, char** argv) {
             makeSlot(dex, "Garchomp", 80, {"stealthrock", "toxic", "dragonclaw"}, 100, true));
         req.team[0].condition += " slp";  // dodge the gKO shortcut
         req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
-        bot::SmartAgent agent(dex, 2);
+        bot::SmartAgent agent(dex, legacyGates());  // the fix35 finish rule (off since fix36)
         for (int i = 0; i < 5; ++i) {
             CHECK(agent.choose(req, state) == "move 3");
         }
@@ -747,7 +818,7 @@ int main(int argc, char** argv) {
         battle::Request req;
         req.moves.push_back({"lavaplume", 16, false});
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 30, true));
-        bot::SmartAgent agent(dex, 2);
+        bot::SmartAgent agent(dex, legacyGates());
         CHECK(agent.choose(req, state) == "move 1");
         CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
     }
@@ -1063,7 +1134,7 @@ int main(int argc, char** argv) {
                 "|switch|p1a: Us|Torkoal, L80|100/100\n"
                 "|switch|p2a: Foe|Weavile, L80|100/100\n"
                 "|-damage|p2a: Foe|20/100\n");
-            bot::SmartAgent agent(dex, 2);
+            bot::SmartAgent agent(dex, legacyGates());
             CHECK(agent.choose(req, state) == "move 1");
             CHECK(agent.readout().stage == bot::Stage::GuaranteedKO);
         }
@@ -1081,7 +1152,7 @@ int main(int argc, char** argv) {
                 "|switch|p1a: Us|Blissey, L80|100/100\n"
                 "|switch|p2a: Foe|Corviknight, L80|100/100\n"
                 "|-damage|p2a: Foe|20/100\n");
-            bot::SmartAgent agent(dex, 2);
+            bot::SmartAgent agent(dex, legacyGates());
             agent.choose(req, state);
             CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
         }
@@ -1102,7 +1173,7 @@ int main(int argc, char** argv) {
                 "|switch|p1a: Us|Blissey, L80|100/100\n"
                 "|switch|p2a: Foe|Alomomola, L87|100/100\n"
                 "|-damage|p2a: Foe|10/100\n");
-            bot::SmartAgent agent(dex, 2);
+            bot::SmartAgent agent(dex, legacyGates());
             CHECK(agent.choose(req, state) == "move 1");
             CHECK(agent.readout().stage == bot::Stage::GuaranteedKO);
         }
@@ -1122,7 +1193,7 @@ int main(int argc, char** argv) {
         req.moves.push_back({"earthquake", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, true));
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
-        bot::SmartAgent agent(dex, 2);
+        bot::SmartAgent agent(dex, legacyGates());
         agent.choose(req, state);
         CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
     }
@@ -1142,7 +1213,7 @@ int main(int argc, char** argv) {
         reqAir.moves.push_back({"airslash", 16, false});
         reqAir.team.push_back(makeSlot(dex, "Dragapult", 80, {"airslash"}, 10, true));
         reqAir.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
-        bot::SmartAgent agent(dex, 2);
+        bot::SmartAgent agent(dex, legacyGates());
         agent.choose(reqAir, state);
         CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
 
@@ -1150,7 +1221,7 @@ int main(int argc, char** argv) {
         reqSB.moves.push_back({"shadowball", 16, false});
         reqSB.team.push_back(makeSlot(dex, "Dragapult", 80, {"shadowball"}, 10, true));
         reqSB.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, false));
-        bot::SmartAgent agent2(dex, 2);
+        bot::SmartAgent agent2(dex, legacyGates());
         CHECK(agent2.choose(reqSB, state) == "move 1");
         CHECK(agent2.readout().stage == bot::Stage::GuaranteedKO);
     }
@@ -1922,7 +1993,7 @@ int main(int argc, char** argv) {
         req.moves.push_back({"protect", 16, false});
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake", "protect"}, 100, true));
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled"}, 100, false));
-        bot::SmartAgent agent(dex, 2);
+        bot::SmartAgent agent(dex, legacyGates());
         agent.choose(req, state);
         CHECK(agent.readout().stage != bot::Stage::GuaranteedKO);
         // Same target at 90%: no sash can save it, the shortcut fires.
@@ -1943,7 +2014,7 @@ int main(int argc, char** argv) {
             "\n"
             "|turn|1"
             "\n");
-        bot::SmartAgent agent2(dex, 2);
+        bot::SmartAgent agent2(dex, legacyGates());
         agent2.choose(req, chipped);
         CHECK(agent2.readout().stage == bot::Stage::GuaranteedKO);
     }

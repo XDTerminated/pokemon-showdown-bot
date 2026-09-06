@@ -5,22 +5,28 @@
 sacks) or rewrite its answer (anti-churn, tera discipline, withdraw block).
 None of those stages had ever been A/B'd on or off
 (docs/architecture-review-2026-08-26.md F5). Every one now has a config
-switch, default `true` = the shipped behaviour (`bot::Gates`,
-`src/bot/agent/gates.h`; parsed from `gate_*` keys in the config JSON;
-`SmartAgentOptions::gates` in code).
+switch (`bot::Gates`, `src/bot/agent/gates.h`; parsed from `gate_*` keys
+in the config JSON; `SmartAgentOptions::gates` in code). The default of
+each flag IS the shipped behaviour, and since **fix36 (2026-09-06)** that
+is no longer uniformly `true`: the guaranteed-KO shortcut and both finish
+rules measured null / negative on the results ledger below and ship
+**off** — the code stays behind the gate, so `gate_gko: true` +
+`gate_finish_rule: true` + `gate_finish_discipline: true` reproduces the
+fix35 bot exactly (golden pin `docs/golden-pins/fix36-gates_gko_finish.txt`).
+The "Shipped" column is the default; a config key overrides it.
 
-| Key | Stage | What `false` does |
-| --- | --- | --- |
-| `gate_gko` | 2, guaranteed-KO shortcut | The position goes through the search like any other; the KO move is still a root row. |
-| `gate_priority_finisher` | 3, priority finisher | Same: the search prices the finisher. |
-| `gate_finish_rule` | pre-search move filter | Opp < 15% with a covering finisher no longer strips the zero-damage rows from the root move list. |
-| `gate_finish_discipline` | root switch veto (finish) | Opp < 15% and safe no longer vetoes every switch row. |
-| `gate_root_switch_veto` | root switch veto (die on arrival) | No bench row is vetoed at the root (the survival-margin hold and the scored-sack branch are part of this block and go with it); `doomedIdx` still feeds the sack accounting of a search-chosen switch. |
-| `gate_scored_sack` | 4, scored sack | The all-doomed scored-sack branch is skipped in both places (choose()'s root mirror falls to the survival-margin hold; pickSwitch falls to its score ranking). |
-| `gate_anti_churn` | 8, emission | A repeat switch (turnsSinceSwitch <= 1) is played whenever the search chose it; no calibrated-edge test. |
-| `gate_tera_rewrite` | 8, emission | The search's tera decision stands as chosen: no teraDiscipline clause chain, no sweep-denial forcing (clause logged as `search`). Shortcut/fallback paths (`withTera`) are unchanged — they have no search answer to rewrite. |
-| `gate_withdraw_block` | 8, emission | A search-chosen switch is never refused for giving up the only answer to a win-condition. |
-| `gate_belief` (default **false**) | 7, world sampling + root import | **`true`** (Step 7 live half, docs/belief-state-2026-08-27.md): the battle state keeps one live `OpponentBelief` per opponent mon (`BeliefTracker`: reveals, the Boots read, damage bands from their hits into our known active, turn order against our exact speed — never the click term); `sampleWorld` draws each revealed mon's (role, item, ability) from it instead of uniformly over the compatible roles (importance weight 1: the belief is the proposal, so Step 3's likelihood world weights read 1), and the root's item / ability pins read the belief's support — the single-candidate pin, the pessimistic Band / Specs / Life Orb guess over the belief-supported items, and the manager's Choice Scarf read replaced by a soft pin at P(Scarf) >= 0.5 (flagged `itemPessimistic`, re-drawn per world). `false` = the shipped behaviour, byte-identical (golden-replay dump unchanged; the state never builds a belief). `worldSets` is logged either way. |
+| Key | Stage | Shipped (fix36) | What `false` does |
+| --- | --- | --- | --- |
+| `gate_gko` | 2, guaranteed-KO shortcut | **`false`** since fix36 (ledger: off 30-30; combined 34-26) | The position goes through the search like any other; the KO move is still a root row. |
+| `gate_priority_finisher` | 3, priority finisher | `true` | Same: the search prices the finisher. |
+| `gate_finish_rule` | pre-search move filter | **`false`** since fix36 (ledger: off 27-33, opp <= 15% conditional 62% vs 58%; combined 34-26) | Opp < 15% with a covering finisher no longer strips the zero-damage rows from the root move list. |
+| `gate_finish_discipline` | root switch veto (finish) | **`false`** since fix36 (same legs as `gate_finish_rule`) | Opp < 15% and safe no longer vetoes every switch row. |
+| `gate_root_switch_veto` | root switch veto (die on arrival) | `true` | No bench row is vetoed at the root (the survival-margin hold and the scored-sack branch are part of this block and go with it); `doomedIdx` still feeds the sack accounting of a search-chosen switch. |
+| `gate_scored_sack` | 4, scored sack | `true` | The all-doomed scored-sack branch is skipped in both places (choose()'s root mirror falls to the survival-margin hold; pickSwitch falls to its score ranking). |
+| `gate_anti_churn` | 8, emission | `true` (ledger: off 31-29 but churn games lost more — kept) | A repeat switch (turnsSinceSwitch <= 1) is played whenever the search chose it; no calibrated-edge test. |
+| `gate_tera_rewrite` | 8, emission | `true` | The search's tera decision stands as chosen: no teraDiscipline clause chain, no sweep-denial forcing (clause logged as `search`). Shortcut/fallback paths (`withTera`) are unchanged — they have no search answer to rewrite. |
+| `gate_withdraw_block` | 8, emission | `true` | A search-chosen switch is never refused for giving up the only answer to a win-condition. |
+| `gate_belief` | 7, world sampling + root import | `false` | **`true`** (Step 7 live half, docs/belief-state-2026-08-27.md): the battle state keeps one live `OpponentBelief` per opponent mon (`BeliefTracker`: reveals, the Boots read, damage bands from their hits into our known active, turn order against our exact speed — never the click term); `sampleWorld` draws each revealed mon's (role, item, ability) from it instead of uniformly over the compatible roles (importance weight 1: the belief is the proposal, so Step 3's likelihood world weights read 1), and the root's item / ability pins read the belief's support — the single-candidate pin, the pessimistic Band / Specs / Life Orb guess over the belief-supported items, and the manager's Choice Scarf read replaced by a soft pin at P(Scarf) >= 0.5 (flagged `itemPessimistic`, re-drawn per world). `false` = the shipped behaviour, byte-identical (golden-replay dump unchanged; the state never builds a belief). `worldSets` is logged either way. |
 
 Gates change nothing about what is logged: the `reason` string and the
 `stage` id of the decision log say which stage actually decided, so a gated
@@ -215,3 +221,41 @@ branch — the flag's behaviour pin is the `agent_test` reconstruction of
 
 **Flag-on summary (2026-09-06)**: `gate_belief` PASS (32-28) and `gate_tree_replacement` PASS (34-26) advance to paired runs #2/#3; `gate_solver_hidden`, `gate_shared_tree`, `gate_interior_rm` LOST their legs and stay off. Combined off-candidate leg (gKO + finish rules off) = the fix36 default-flip candidate, running next.
 | 2026-09-06 | combined off | fix35 `gate_gko:false` + `gate_finish_rule:false` + `gate_finish_discipline:false` | fix35 | 34-26 (run-20260906-152455) | 0.23 | reach<=3 10/17 vs 8/18; 2v1-ahead 6/8 vs 6/10; 1v1 5/8 vs 3/8; held-lead 87% vs 74% | did not lose (56.7%), conditionals lean the off arm → fix36 = these three defaults flipped to false (the shortcut and the finish rules retire; the search prices what they asserted) |
+
+**fix36 (2026-09-06)** = the three defaults flipped (`gates.h`,
+`config.cpp`): `gate_gko`, `gate_finish_rule`, `gate_finish_discipline`
+default `false`; the stage code stays behind the gates and `true` on all
+three reproduces fix35 byte-exactly. The pre-registered rule ("delete what
+measures null") is applied as a default flip rather than a deletion so a
+later paired run can still switch the fix35 behaviour back on from the
+config. Selfplay sanity (`selfplay --games 100 --seed 1 --threads 2
+--gates-b gko,finish`, A = fix36 defaults, B = fix35 gates): A 47-53-0,
+WR 47.0%, p = 0.62 — inside noise, NOT a decision rule (the pool legs
+above are the measurement). Every gKO / finish-rule pin in `agent_test`
+now constructs its agent with those gates explicitly on (`legacyGates()`),
+and two new checks pin the shipped defaults: the classic gKO fixture
+routes through the search (stage != `gko`, still clicks the KO move) and a
+sub-15% opponent with a covering finisher keeps every row (no root switch
+veto, the zero-damage row still in the candidate table).
+
+**Golden pins (fix36, `docs/golden-pins/fix36-*.txt`)**: `fix36-flags-off`
+is the new behaviour pin; `fix36-gates_gko_finish` (`--gates gko,finish`)
+is byte-identical to `fix35-flags-off` (dumped from 1bcec6c, kept for
+history) — the legacy path is intact. The flags-off dumps differ, by
+design, in **10 of 420** positions (0 of 300 search positions, 10 of 120
+agent positions): **9** carried `stage=gko` in the fix35 dump (agent 0, 1,
+3, 5, 27, 62, 82, 116, 117 — they now read `mcts` / `mctsMix` /
+`endgame1v1`, KO row priced by the search), and **1** (agent 6, Stantler
+vs a 7% Tauros with a Squawkabilly behind it) is a finish-rule position:
+Stantler's set carries Thunder Wave, the zero-damage row the fix35 finish
+rule stripped from the root move list before the search (the root eval and
+the tree's numbers move; the three damaging rows the table prints stay).
+Attribution was measured, not inferred: `--gates gko` (gKO
+on, finish rules off) vs the fix35 dump differs in exactly that one
+position, and `--gates finish` vs the fix36 flags-off dump differs only
+there and in four of the nine gKO positions (where the shortcut used to
+pre-empt the finish rules). The per-flag pins `fix36-gate_tree_replacement`,
+`fix36-gate_shared_tree`, `fix36-gate_interior_rm` and
+`fix36-gate_solver_hidden` are regenerated on the new base (the fix34 ones
+stay for history); `golden-replay` and `selfplay` accept `gko`,
+`finishrule`, `finishdiscipline` and `finish` (both) as gate names.

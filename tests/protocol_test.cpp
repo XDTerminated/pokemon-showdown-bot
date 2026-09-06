@@ -61,13 +61,18 @@ TEST_CASE(config_defaultsOverridesAndGates) {
     {
         std::ofstream out(good);
         out << R"({"username": "Tester", "search_time_ms": 1234, "sample_worlds": 3,
-                   "ladder": false, "gate_gko": false, "seed": 9, "search_threads": 0})";
+                   "ladder": false, "gate_priority_finisher": false, "gate_gko": true,
+                   "seed": 9, "search_threads": 0})";
     }
     const Config cfg = Config::load(good.string());
     CHECK(cfg.username == "Tester");
     CHECK(cfg.search_time_ms == 1234 && cfg.sample_worlds == 3);
     CHECK(!cfg.ladder);
-    CHECK(!cfg.gates.gko && cfg.gates.priorityFinisher);  // one gate off, the rest default
+    // One default-on gate off, one default-off gate on, the rest default
+    // (docs/gates.md flag table: gko / finish rules OFF since fix36).
+    CHECK(!cfg.gates.priorityFinisher && cfg.gates.gko);
+    CHECK(!cfg.gates.finishRule && !cfg.gates.finishDiscipline);
+    CHECK(cfg.gates.rootSwitchVeto && cfg.gates.antiChurn && !cfg.gates.belief);
     CHECK(cfg.seed == 9u && cfg.search_threads == 0);
     // Defaults survive an empty object.
     CHECK(cfg.format == "gen9randombattle" && cfg.agent == "mcts");
