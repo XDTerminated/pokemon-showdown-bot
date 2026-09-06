@@ -213,7 +213,7 @@ Golden pins per flag in docs/golden-pins/. Round-2 fixes merged 2026-08-29:
 reconnect + re-login after connect/DNS errors (dead rooms abandoned after a
 20 s grace so searches refill; config `reconnect_max`), and `gate_solver_hidden`
 (stochastic solver per sampled world when a mon is hidden; 2v2 at depth 4;
-regression = game 2672032604 t22) — **fix35 = ab/bin/botFix35.exe (git
+regression = game 2672032604 t22; its flag-ON pool leg LOST 21-39 with endgame conversions collapsing — rejected as built, stays off, docs/gates.md ledger) — **fix35 = ab/bin/botFix35.exe (git
 43261c8, SHA-256 prefix 1EF82A831F57)**, decisions golden-identical to fix34
 with every gate off. Queued measurements (pool legs via
 `ab/run-ab.ps1 -ExtraConfigA`, then paired #2/#3): gauntlets fix33 vs fix32
