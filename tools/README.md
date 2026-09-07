@@ -63,13 +63,13 @@ ops scripts keep the last paired run's values as documented defaults).
   whole replay; per-field mismatch rates, an all-known slice, and the top
   causes by click pair are printed. Coverage is reported honestly (pivots
   / drags / [from] continuations / Illusion turns are skipped). Numbers:
-  docs/measurement-2026-08-27.md.
+  docs/internal/measurement-2026-08-27.md.
 - `think_calibration.cpp` (Step 8) — `think-calibration <data_dir>
   [--positions N] [--fast MS] [--slow MS] [--worlds W]` runs the full
   `choose()` on the golden agent positions at two wall-clock budgets and
   reports the decision-agreement rate next to the slow-vs-slow noise
   floor (a wall-clock search is not reproducible). The 2 s-vs-6 s number
-  and its verdict: docs/measurement-2026-08-27.md.
+  and its verdict: docs/internal/measurement-2026-08-27.md.
 
 ## Python: tools/audit/
 
@@ -112,7 +112,7 @@ ops scripts keep the last paired run's values as documented defaults).
 
 ## Python: tools/ml/
 
-- `candidate_table.py` (Step 8, plumbing for docs/learning-lanes.md) —
+- `candidate_table.py` (Step 8, plumbing for docs/internal/learning-lanes.md) —
   schema-2 decisions.jsonl -> one flat row per (decision, candidate) with
   visits / mixProb / avgScore / visitShare, the per-world columns, the
   played row and the position context; CSV or `.npz` (numpy only):

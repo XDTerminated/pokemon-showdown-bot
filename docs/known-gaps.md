@@ -3,12 +3,12 @@
 One list, grouped by subsystem, merged by master plan Step 5 (2026-08-27)
 from Step 3C's simulator list, the state audit's LOW list, the mechanics
 audit's LOW list and the surviving open items of the 2026-08-11 review
-(docs/archive/review-2026-08-11.md). Every line says **by design** (left
+(docs/internal/archive/review-2026-08-11.md). Every line says **by design** (left
 out on purpose: rare in gen9randombattle, invisible to the protocol, or
 priced well enough by a simpler rule) or **open** (a real gap someone may
 close; the master plan step that owns it is named where one does). Items
-fixed in Steps 1-3 are gone from this file; docs/audit-2026-08-26.md,
-docs/state-audit-2026-08-26.md and docs/mechanics-audit-2026-08-26.md keep
+fixed in Steps 1-3 are gone from this file; docs/internal/audit-2026-08-26.md,
+docs/internal/state-audit-2026-08-26.md and docs/internal/mechanics-audit-2026-08-26.md keep
 the pre-fix lists. Every other doc points here instead of keeping its own.
 
 ## Turn simulator (`src/bot/search/search_sim.cpp`) — volatiles
@@ -174,7 +174,7 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
   (architecture Phase 3b, Step 7).
 - **4-6-mon cleanups** (a healthy fast attacker vs a crippled table) are
   outside both solvers' scope and were priced ~1.0 in the mined collapses —
-  open (docs/longgame-mining-2026-08-18.md mechanisms 2-4; the fix26
+  open (docs/internal/longgame-mining-2026-08-18.md mechanisms 2-4; the fix26
   census-side attempt was nulled).
 
 ## Battle state and protocol (`src/battle/battle_state.*`, request, manager)

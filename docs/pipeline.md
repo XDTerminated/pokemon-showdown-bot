@@ -302,7 +302,7 @@ sheet ≥ 0.5 — its sub-0.5 sheets are usually EV artifacts.
   users) build concrete worlds. `drawRoleMoves` is a port of the
   generator's own moveset builder (`gen::Builder`: `cullMovePool` pair
   table, STAB / coverage / setup enforcement, MOVE_PAIRS), validated
-  against 180,000 generated sets (docs/sampler-validation-2026-08-26.md).
+  against 180,000 generated sets (docs/internal/sampler-validation-2026-08-26.md).
   Abilities draw from the empirical per-role table
   `data/gen9_role_abilities.json`. A transformed mon keeps the root's
   copied moveset; a knocked-off item is never re-issued; the root's
@@ -317,7 +317,7 @@ sheet ≥ 0.5 — its sub-0.5 sheets are usually EV artifacts.
   rates from this opponent's real decisions, Bayesian-shrunk to population
   rates (`kPopPivotRate` 0.152, `kPopSetupRate` 0.07, `kPopStatusRate`
   0.18, `kPopThreatPivotRate` 0.192 — re-measured 2026-08-27, unchanged:
-  docs/profile-rates-2026-08-26.md). **Stay-streak conditioning**: P(they
+  docs/internal/profile-rates-2026-08-26.md). **Stay-streak conditioning**: P(they
   switch) is scaled by how many turns their active has already stayed
   (`kStayStreakMult`, measured table with a 7x range — fix15, the single
   biggest validated gain: +73 Elo vs fix12 at p=0.005 across ~1250 games).

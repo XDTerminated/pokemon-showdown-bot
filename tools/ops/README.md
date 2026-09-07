@@ -42,7 +42,7 @@ Layout both scripts assume: `<HomeDir>\<side>\` holds that side's
   implied strengths + paired difference + bootstrap CI + endgame
   conditionals) and `tools/audit/conditionals.py paired`, and appends one
   markdown row (record, implied strengths, diff, p, CI, hours,
-  conditionals) to `docs/paired-runs.md` (created with a header on first
+  conditionals) to `docs/internal/paired-runs.md` (created with a header on first
   use; `-Ledger` overrides). `-WhatIf` writes the configs and prints the
   commands only. A fragmented run (sleep / outage) is resumed by rerunning
   with a new `-OutName` and the same `-HomeDir`; each fragment gets its
@@ -58,4 +58,4 @@ sleep rules are in CLAUDE.md "Operations" and "Validation"; resuming a
 fragmented run is the `paired-run.ps1` recipe above (new `-OutName`, same
 `-HomeDir`, pool the fragments with a manual `paired.py` call); the
 fragmentation history of v5/v6 (network outage, machine sleep, nametaken
-ghosts clearing in ~5-90 min) is in `docs/history.md` "Paired runs".
+ghosts clearing in ~5-90 min) is in `docs/internal/history.md` "Paired runs".

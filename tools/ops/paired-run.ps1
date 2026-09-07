@@ -2,7 +2,7 @@
 # Step 8 / architecture review 4d): config generation, ghost-safe launch,
 # stop-loss watcher, replay fetch, the drift-free comparison (paired.py with
 # the bootstrap CI), the endgame / lead conditionals, and a ledger row in
-# docs/paired-runs.md.
+# docs/internal/paired-runs.md.
 #
 # Usage:
 #   powershell -File tools\ops\paired-run.ps1 -HomeDir C:\runs\v7 `
@@ -42,14 +42,14 @@ param(
     [double]$StopWR = 0.40,
     [double]$DeadlineHours = 16,
     [switch]$Sprt,
-    [string]$Ledger = '',   # default <repo>\docs\paired-runs.md, resolved below
+    [string]$Ledger = '',   # default <repo>\docs\internal\paired-runs.md, resolved below
     [string]$Label = '',
     [string]$ExtraConfigA = '',   # JSON fragment merged into side A's grind.json (e.g. '{"gate_belief":true}')
     [string]$ExtraConfigB = '',   # same for side B
     [switch]$WhatIf
 )
 if (-not $BinDir) { $BinDir = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) '..\..\ab\bin' }
-if (-not $Ledger) { $Ledger = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) '..\..\docs\paired-runs.md' }
+if (-not $Ledger) { $Ledger = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) '..\..\docs\internal\paired-runs.md' }
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path

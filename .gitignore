@@ -48,3 +48,7 @@ data/update-data.log
 
 # Internal change notes (kept local, not on GitHub)
 CHANGES.md
+
+# Internal working notes (kept local, not on GitHub)
+docs/internal/
+CLAUDE.md
