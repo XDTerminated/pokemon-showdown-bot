@@ -45,3 +45,6 @@ compile_commands.json
 
 # scripts/schedule-update-data.ps1 log
 data/update-data.log
+
+# Internal change notes (kept local, not on GitHub)
+CHANGES.md
