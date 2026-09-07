@@ -23,6 +23,9 @@ Full record: `docs/history.md`. Doc index: `docs/README.md`.
   (Google, 100 cols, 4-space) via the pip `clang-format` package — run it on
   touched C++ files. The Bash tool mangles backslash escapes in heredocs —
   use script files or the Edit tool.
+- History was rewritten 2026-09-07 (JSONL purged for GitHub): hashes cited
+  below and in docs/ are PRE-rewrite ids — `docs/commit-map.md` maps them;
+  binaries built before that date report the old hash.
 - `showdown-bot --version` prints the git hash the binary was built from;
   record THAT in the lineage, never a hand-copied prefix.
 - Game data: `scripts/update-data.ps1` (sets.json + pkmn item lists via
