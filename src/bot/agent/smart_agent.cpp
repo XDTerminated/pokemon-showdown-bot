@@ -714,6 +714,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         return "default";
     }
     if (req.forceSwitch) {
+        if (req.reviving) return pickRevive(req, state);
         if (gates_.searchReplacement && useMcts_) {
             if (std::string pick = searchSwitch(req, state); !pick.empty()) return pick;
         }

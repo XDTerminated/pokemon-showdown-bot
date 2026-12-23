@@ -236,6 +236,32 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
     return "switch " + std::to_string(pick + 1);
 }
 
+std::string SmartAgent::pickRevive(const battle::Request& req, const battle::BattleState& state) {
+    // Ask pickSwitch the same question about the bench as it would come back:
+    // fainted mons at half HP, living ones out of the running. The server only
+    // sends "0 fnt" for the former, so their max HP is computed (31 IV, 85 EV).
+    battle::Request asked = req;
+    for (auto& slot : asked.team) {
+        if (slot.active) continue;
+        if (!slot.fainted()) {
+            slot.condition = "0 fnt";
+            continue;
+        }
+        const data::Species* sp = dex_.species(slot.speciesName());
+        const int level = slot.level();
+        const int maxHp = ((sp ? sp->baseStats.hp : 80) * 2 + 52) * level / 100 + level + 10;
+        slot.condition =
+            std::to_string(std::max(1, maxHp / 2)) + "/" + std::to_string(std::max(2, maxHp));
+    }
+    // Nobody leaves the field or is fed to their active by a revive.
+    const int turnsSinceSwitch = turnsSinceSwitch_;
+    const auto sacks = sacksAgainst_;
+    const std::string pick = pickSwitch(asked, state);
+    turnsSinceSwitch_ = turnsSinceSwitch;
+    sacksAgainst_ = sacks;
+    return pick;
+}
+
 void SmartAgent::applyGates(search::RootContext& ctx) const {
     ctx.treeReplacement = gates_.treeReplacement;
     ctx.leanEval = gates_.leanEval;
@@ -249,8 +275,6 @@ void SmartAgent::applyGates(search::RootContext& ctx) const {
 }
 
 std::string SmartAgent::searchSwitch(const battle::Request& req, const battle::BattleState& state) {
-    // A revive picks a fainted mon: not a replacement the simulator knows.
-    if (req.reviving) return "";
     // Nobody active on their side means theirs fainted too: they pick blind at
     // the same moment, so both replacements go into the tree as one joint turn.
     const auto& theirTeam = state.opponentTeam();

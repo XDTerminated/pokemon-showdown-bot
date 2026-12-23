@@ -3753,5 +3753,33 @@ int main(int argc, char** argv) {
         CHECK(agent.readout().worldIterations == std::vector<int>(4, 200));
     }
 
+    {
+        // Revival Blessing: only the fainted mons are legal picks. Magnezone
+        // beats Skarmory; the living Slowbro and the user are never named.
+        battle::BattleState state = makeState(
+            ">battle-gen9randombattle-1\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Pawmot, L80|100/100\n"
+            "|switch|p2a: Skarm|Skarmory, L80|100/100\n"
+            "|turn|9\n");
+        battle::Request req;
+        req.forceSwitch = true;
+        req.reviving = true;
+        req.team.push_back(makeSlot(dex, "Pawmot", 80, {"revivalblessing"}, 100, true));
+        req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald", "slackoff"}, 100, false));
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, false));
+        req.team.push_back(makeSlot(dex, "Magnezone", 80, {"thunderbolt"}, 0, false));
+        req.team[0].reviving = true;
+        CHECK(req.team[2].fainted() && req.team[3].fainted());
+        bot::SmartAgentOptions o;
+        o.useMcts = true;
+        o.sampleWorlds = 2;
+        o.searchIterations = 50;
+        o.seed = 3;
+        o.searchThreads = 1;
+        bot::SmartAgent agent(dex, o);
+        CHECK(agent.choose(req, state) == "switch 4");
+    }
+
     return finishSuite("agent");
 }

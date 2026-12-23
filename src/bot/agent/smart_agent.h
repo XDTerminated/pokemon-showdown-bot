@@ -278,6 +278,8 @@ private:
     const battle::OpponentBelief* beliefOf(const battle::ObservedPokemon& mon,
                                            const battle::BattleState& state) const;
     std::string pickSwitch(const battle::Request& req, const battle::BattleState& state);
+    // Revival Blessing: which FAINTED mon comes back (only those are legal).
+    std::string pickRevive(const battle::Request& req, const battle::BattleState& state);
     // gate_search_replacement: the same decision by MCTS over sampled worlds;
     // "" when the position does not qualify (pickSwitch's score decides).
     std::string searchSwitch(const battle::Request& req, const battle::BattleState& state);
