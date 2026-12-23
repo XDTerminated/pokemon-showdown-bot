@@ -26,7 +26,7 @@ struct Config {
     bot::Gates gates;                      // gate_* keys: heuristic stages on/off (docs/gates.md)
     std::string data_dir = "data";         // pokedex/moves/randbats/typechart JSONs
     std::string challenge_user;            // if set, challenge this user instead of laddering
-    std::vector<std::string> accept_from;  // if non-empty, only accept challenges from these users
+    std::vector<std::string> accept_from;  // who may challenge us (README: accept_from)
     int max_battles = 1;                   // exit after this many battles
     int concurrent_battles = 1;            // keep this many ladder games running at once
     bool ladder = true;                    // search the ladder; false = idle and accept challenges

@@ -121,7 +121,7 @@ two builds on the real ladder and swaps the accounts halfway.
 | `gate_*` | see `docs/gates.md` | On/off switches for individual heuristic stages and experimental features. |
 | `data_dir` | `data` | Where the game-data JSONs live (`tools/data/update_data.py` refreshes them). |
 | `challenge_user` | `""` | If set, challenge this user instead of laddering. |
-| `accept_from` | `[]` | If non-empty, only accept challenges from these users. |
+| `accept_from` | `[]` | Only accept challenges from these users. With `ladder` on they get one extra game beside the ladder ones (not counted in `max_battles`), and `[]` accepts nobody; with it off, `[]` accepts everyone. |
 | `max_battles` | `1` | Exit after this many finished battles. |
 | `concurrent_battles` | `1` | Games kept running at once. |
 | `ladder` | `true` | Search the ladder; `false` = idle and accept challenges. |

@@ -168,6 +168,65 @@ TEST_CASE(roomLifecycle_initDeinitTombstone) {
     CHECK(bm.idle());
 }
 
+// ladder + accept_from: the named player gets one game beside the ladder
+// ones, whichever room opens first; nobody else is accepted, and the game
+// counts toward neither the target nor the concurrency.
+TEST_CASE(ladder_acceptsNamedChallenger) {
+    Config cfg;
+    cfg.username = "OurBot";
+    cfg.format = "gen9randombattle";
+    cfg.agent = "random";
+    cfg.max_battles = 5;
+    cfg.concurrent_battles = 1;
+    cfg.ladder = true;
+    cfg.set_timer = false;
+    cfg.accept_from = {"Pal 1"};
+    net::ShowdownClient client("wss://127.0.0.1:1/showdown/websocket", false);
+    std::vector<std::string> sent;
+    client.setSendObserver([&](const std::string& line) { sent.push_back(line); });
+    battle::BattleManager bm(client, cfg, testDex());
+    const std::string search = "|/search gen9randombattle";
+    const auto challenge = [&](const std::string& who, const std::string& format) {
+        feed(bm, "|pm| " + who + "| OurBot|/challenge " + format + "|" + format + "|||\n");
+    };
+    const auto room = [](int n) { return ">battle-gen9randombattle-" + std::to_string(n) + "\n"; };
+    const auto open = [&](int n, const std::string& foe) {
+        feed(bm, room(n) + "|init|battle\n|title|OurBot vs. " + foe +
+                     "\n|player|p1|OurBot|169|1300\n|player|p2|" + foe + "|1|1300\n");
+    };
+    bm.onLoggedIn();
+    challenge("Stranger", "gen9randombattle");
+    CHECK(count(sent, "|/reject stranger") == 1 && count(sent, "|/accept stranger") == 0);
+    challenge("Pal1", "gen9ou");
+    CHECK(count(sent, "|/reject pal1") == 1);
+    challenge("Pal1", "gen9randombattle");
+    CHECK(count(sent, "|/accept pal1") == 1);
+
+    open(1, "Foe");  // the ladder game wins the race: the accept stays out
+    open(2, "Pal1");
+    CHECK(count(sent, search) == 1);           // ladder slot full, no extra search
+    challenge("Pal1", "gen9randombattle");     // one challenge game at a time
+    CHECK(count(sent, "|/accept pal1") == 1 && count(sent, "|/reject pal1") == 2);
+    feed(bm, room(1) + "|win|Foe\n");
+    CHECK(count(sent, search) == 2);  // refilled while the challenge game runs
+
+    feed(bm, room(2) + "|win|Pal1\n");
+    CHECK(bm.idle());
+    challenge("Pal1", "gen9randombattle");
+    CHECK(count(sent, "|/accept pal1") == 2);
+    open(3, "Pal1");  // the challenge room first: the search is still out
+    CHECK(count(sent, search) == 2);
+    for (int n = 4; n < 8; ++n) {  // ladder games 2 to 5 reach the target
+        CHECK(!bm.done());
+        open(n, "Foe");
+        feed(bm, room(n) + "|win|Foe\n");
+    }
+    CHECK(count(sent, search) == 5);  // five ladder games, one search each
+    CHECK(!bm.done());                // room 3 is still live
+    feed(bm, room(3) + "|win|OurBot\n");
+    CHECK(bm.done());
+}
+
 int main(int argc, char** argv) {
     std::optional<data::Dex> dexOpt = loadDexOrFail(argc, argv);
     if (!dexOpt) return 1;

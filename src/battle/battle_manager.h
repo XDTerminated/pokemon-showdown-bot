@@ -77,6 +77,11 @@ private:
         // Set on re-login for every room live at the drop; cleared by the
         // room's next message; still set at the restore deadline = abandon.
         bool awaitingRestore = false;
+        // Ladder mode with accept_from: a room that opens while an /accept is
+        // out may be that challenge or the ladder search. `unidentified` until
+        // the opponent's |player| line says which; `friendly` = the challenge.
+        bool unidentified = false;
+        bool friendly = false;
         BattleState state;  // everything observed about this battle
 
         // Last "/choose ...|rqid" sent and still unanswered. Cleared by the
@@ -127,6 +132,10 @@ private:
     void workerLoop();
     void observeTurnOrder(ActiveBattle& state, const protocol::Message& msg);
     void handleChallenges(const std::string& json);
+    void answerChallenge(const std::string& user, const std::string& format);
+    [[nodiscard]] bool mayChallenge(const std::string& userId) const;
+    void identifyOpponent(ActiveBattle& state, const std::string& name);
+    void endLive(const ActiveBattle& state);  // the room is no longer in flight
     void battleFinished(const std::string& room, const std::string& resultLine);
     void queueNext();  // start the next battle if we still owe some
     // Restore grace expired: drop every room that never answered the
@@ -178,7 +187,8 @@ private:
     std::string userId_;
     std::string format_;
     std::string challengeUser_;            // if set, challenge this user instead of laddering
-    std::vector<std::string> acceptFrom_;  // if non-empty, only these userids may challenge
+    std::vector<std::string> acceptFrom_;  // if non-empty, only these userids may challenge;
+                                           // on the ladder, one extra game for them
     int maxBattles_;
     int concurrent_;  // target number of simultaneous ladder games
     bool ladder_;
@@ -200,6 +210,7 @@ private:
     std::unordered_set<std::string> closedRooms_;
     std::atomic<int> finished_{0};
     std::atomic<int> live_{0};  // battles started but not yet over
+    int friendlyLive_ = 0;      // of those, challenges taken beside the ladder (mutex_)
     // Reconnect bookkeeping (guarded by mutex_): logins_ tells a re-login
     // from the first one; disconnected_ mutes the choice watchdog (a resend
     // into a dead socket is lost, and after re-login the room may be gone);

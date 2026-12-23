@@ -259,25 +259,7 @@ void BattleManager::handleMessageLocked(const protocol::Message& msg) {
         // Modern challenge delivery: |pm| CHALLENGER|us|/challenge FORMAT|FORMAT|||
         const std::string challenger = util::toId(msg.args[0]);
         if (challenger == userId_) return;  // echo of our own outgoing challenge
-        const std::string format = msg.args[3];
-        const bool acceptMode = challengeUser_.empty() && !ladder_;
-        // Accept up to the concurrency target. pendingAccept_ serializes the
-        // accepts themselves (one /accept in flight until its |init| lands).
-        const bool canAccept = live_.load() < concurrent_ && !pendingAccept_ &&
-                               finished_.load() + live_.load() < maxBattles_;
-        const bool allowed =
-            acceptFrom_.empty() ||
-            std::find(acceptFrom_.begin(), acceptFrom_.end(), challenger) != acceptFrom_.end();
-        if (acceptMode && allowed && format == format_ && canAccept) {
-            std::cout << "[battle] Accepting challenge from " << challenger << "\n";
-            pendingAccept_ = true;
-            pendingAcceptAt_ = std::chrono::steady_clock::now();
-            client_.sendGlobal("/accept " + challenger);
-        } else {
-            std::cout << "[battle] Rejecting challenge from " << challenger << " ("
-                      << (format == format_ ? "busy or not accepting" : "wrong format") << ")\n";
-            client_.sendGlobal("/reject " + challenger);
-        }
+        answerChallenge(challenger, msg.args[3]);
     }
 }
 
@@ -321,16 +303,22 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
         if (!state.started) {  // re-join after a reconnect fires |init| again
             state.started = true;
             live_.fetch_add(1);
-            pendingAccept_ = false;
-            pendingSearch_ = false;     // the ladder search was consumed by this game
-            pendingChallenge_ = false;  // ...or the outgoing challenge was
-            pendingChallengeAt_ = {};
-            queueNext();  // top back up to the concurrency target
+            if (ladder_ && pendingAccept_) {
+                state.unidentified = true;  // search or challenge? see identifyOpponent
+            } else {
+                pendingAccept_ = false;
+                pendingSearch_ = false;     // the ladder search was consumed by this game
+                pendingChallenge_ = false;  // ...or the outgoing challenge was
+                pendingChallengeAt_ = {};
+                queueNext();  // top back up to the concurrency target
+            }
         }
         std::cout << "[battle] Started: " << msg.room << "\n";
         if (setTimer_) {
             client_.sendRoom(msg.room, "/timer on");  // don't let a stalling opponent hang us
         }
+    } else if (msg.type == "player") {
+        if (state.unidentified && msg.args.size() > 1) identifyOpponent(state, msg.args[1]);
     } else if (msg.type == "request") {
         // handleRequest clears the pending choice once it knows the request
         // is NEW: a reconnect re-delivers the current one (same rqid) and
@@ -403,7 +391,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
         if (state.started && !state.over) {
             std::cerr << "[battle] Aborted without result: " << msg.room << "\n";
             state.over = true;
-            live_.fetch_sub(1);
+            endLive(state);
             queueNext();
         }
         smartAgents_.erase(msg.room);  // per-room agent is done either way
@@ -412,7 +400,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
         return;
     } else if (msg.type == "win") {
         const bool won = !msg.args.empty() && util::toId(msg.args[0]) == userId_;
-        if (won) wins_.fetch_add(1);
+        if (won && !state.friendly) wins_.fetch_add(1);
         battleFinished(msg.room, won ? "WON" : "LOST");
     } else if (msg.type == "tie") {
         battleFinished(msg.room, "TIED");
@@ -488,7 +476,7 @@ void BattleManager::abandonUnrestoredLocked() {
         // worker mid-choose() for the room finds it gone and drops the pick.
         std::cerr << "[battle] " << room << ": not restored " << (reconnectGrace_.count() / 1000)
                   << "s after re-login; abandoning\n";
-        live_.fetch_sub(1);
+        endLive(battles_[room]);
         smartAgents_.erase(room);
         battles_.erase(room);
         closedRooms_.insert(room);
@@ -731,37 +719,72 @@ void BattleManager::handleChallenges(const std::string& json) {
 
     if (!j.contains("challengesFrom") || !j["challengesFrom"].is_object()) return;
 
-    // Only accept-only mode takes incoming challenges, up to the concurrency
-    // target — beyond that a random challenger would drag us over the budget
-    // the worker pool and maxBattles_ were sized for.
-    const bool acceptMode = challengeUser_.empty() && !ladder_;
-
     for (const auto& [user, format] : j["challengesFrom"].items()) {
-        const bool rightFormat = format.is_string() && format.get<std::string>() == format_;
-        const bool canAccept = live_.load() < concurrent_ && !pendingAccept_ &&
-                               finished_.load() + live_.load() < maxBattles_;
-        if (acceptMode && rightFormat && canAccept) {
-            std::cout << "[battle] Accepting challenge from " << user << "\n";
-            pendingAccept_ = true;
-            pendingAcceptAt_ = std::chrono::steady_clock::now();
-            client_.sendGlobal("/accept " + user);
-        } else {
-            std::cout << "[battle] Rejecting challenge from " << user << " ("
-                      << (rightFormat ? "busy or not accepting" : "wrong format") << ")\n";
-            client_.sendGlobal("/reject " + user);
-        }
+        answerChallenge(util::toId(user), format.is_string() ? format.get<std::string>() : "");
     }
+}
+
+bool BattleManager::mayChallenge(const std::string& userId) const {
+    return std::find(acceptFrom_.begin(), acceptFrom_.end(), userId) != acceptFrom_.end();
+}
+
+// Accept-only mode takes challenges up to the concurrency target, from anyone
+// unless accept_from names people. On the ladder only the named people may
+// challenge, and they get one game beside the ladder ones. pendingAccept_
+// serializes the accepts: one /accept in flight until its |init| lands.
+void BattleManager::answerChallenge(const std::string& user, const std::string& format) {
+    bool open = false;
+    if (ladder_) {
+        open = mayChallenge(user) && friendlyLive_ == 0 && finished_.load() < maxBattles_ &&
+               !std::ifstream("stop.grind").good();
+    } else {
+        open = (acceptFrom_.empty() || mayChallenge(user)) && live_.load() < concurrent_ &&
+               finished_.load() + live_.load() < maxBattles_;
+    }
+    if (challengeUser_.empty() && format == format_ && open && !pendingAccept_) {
+        std::cout << "[battle] Accepting challenge from " << user << "\n";
+        pendingAccept_ = true;
+        pendingAcceptAt_ = std::chrono::steady_clock::now();
+        client_.sendGlobal("/accept " + user);
+    } else {
+        std::cout << "[battle] Rejecting challenge from " << user << " ("
+                  << (format == format_ ? "busy or not accepting" : "wrong format") << ")\n";
+        client_.sendGlobal("/reject " + user);
+    }
+}
+
+void BattleManager::identifyOpponent(ActiveBattle& state, const std::string& name) {
+    const std::string id = util::toId(name);
+    if (id.empty() || id == userId_) return;
+    state.unidentified = false;
+    state.friendly = pendingAccept_ && mayChallenge(id);
+    if (state.friendly) {
+        pendingAccept_ = false;
+        ++friendlyLive_;
+    } else {
+        pendingSearch_ = false;
+    }
+    queueNext();
+}
+
+void BattleManager::endLive(const ActiveBattle& state) {
+    live_.fetch_sub(1);
+    if (state.friendly) --friendlyLive_;
 }
 
 void BattleManager::battleFinished(const std::string& room, const std::string& result) {
     auto& state = battles_[room];
     if (state.over) return;
     state.over = true;
-    if (state.started) live_.fetch_sub(1);
+    if (state.started) endLive(state);
 
-    const int played = finished_.fetch_add(1) + 1;
-    std::cout << "[battle] " << result << " " << room << " (" << wins_.load() << "/" << played
-              << " won, target " << maxBattles_ << ")\n";
+    if (state.friendly) {  // not a ladder game: outside the count and the target
+        std::cout << "[battle] " << result << " " << room << " (accepted challenge)\n";
+    } else {
+        const int played = finished_.fetch_add(1) + 1;
+        std::cout << "[battle] " << result << " " << room << " (" << wins_.load() << "/" << played
+                  << " won, target " << maxBattles_ << ")\n";
+    }
     if (agentName_ != "random" && agentName_ != "effective") {
         decisionLog_.logResult(room, result == "WON" ? "W" : result == "TIED" ? "T" : "L");
     }
@@ -806,7 +829,8 @@ void BattleManager::queueNext() {
             std::cout << "[battle] Pending search stale (3 min); re-searching...\n";
             pendingSearch_ = false;
         }
-        if (live_.load() >= concurrent_ || finished_.load() + live_.load() >= maxBattles_) {
+        const int games = live_.load() - friendlyLive_;
+        if (games >= concurrent_ || finished_.load() + games >= maxBattles_) {
             return;
         }
         std::cout << "[battle] Searching for the next battle... (" << live_.load() << " live)\n";
