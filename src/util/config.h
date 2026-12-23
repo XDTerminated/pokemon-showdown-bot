@@ -15,7 +15,7 @@ struct Config {
     std::string agent = "mcts";            // "mcts", "smart" (maximin), "effective", "random"
     int search_depth = 2;                  // simulated turns the maximin agent looks ahead
     int search_time_ms = 6000;             // MCTS wall-clock budget per decision
-    int sample_worlds = 32;                // opponent-set samples per decision (MCTS)
+    int sample_worlds = 16;                // opponent-set samples per decision (MCTS)
     int search_iterations = 0;             // > 0: fixed MCTS iterations per world, no clocks
                                            // (golden replays); 0 = search_time_ms
     unsigned seed = 0;                     // 0 = random; else every agent RNG derives from it

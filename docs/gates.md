@@ -46,7 +46,7 @@ switches: the shipped defaults are the measured configuration.
 
 **On by default since 2026-12-22:** `gate_lean_eval`, `gate_search_replacement`,
 `gate_trust_search`, `gate_firm_pick`, `gate_our_puct` and `gate_learned_eval`,
-with `sample_worlds` 32. The rest of this table is off. Set those six to
+with `sample_worlds` 16 (32 until 2026-12-23). The rest of this table is off. Set those six to
 `false` for the earlier hand-written rules; with `gate_trust_search` on, the
 individual rules in the table above stay off whatever their own key says.
 In code and tests the old set is `Gates::handRules()`, and `--gates hand` in
@@ -97,3 +97,15 @@ variant's wins first. Nothing here beat the defaults, so all stay off:
 Worlds, at the same total iterations against 8 (32,000 a move): 2 worlds
 390-605, 4 worlds 468-526, 16 worlds 532-465, 32 worlds 503-491. Splitting the budget over more sampled opponent teams beats searching
 fewer of them deeper.
+
+At 320,000 iterations a move, about a sixteenth of the ladder budget
+(2026-12-23, `local/bin/r3-selfplay`), against 32 worlds x 10,000:
+
+| Setting | Result |
+|---|---|
+| 16 worlds x 20,000 | 218-181, then 320-277 on a fresh seed: 538-458 together, about +28 Elo (+/- 22) |
+| 64 worlds x 5,000 | 205-195, no clear effect |
+| 32 worlds x 30,000 (3x the thinking) | 203-195, no clear effect |
+
+So `sample_worlds` went from 32 to 16. Not tested at the full ladder budget,
+where more worlds could pay better, and the 2039 ladder run used 32.

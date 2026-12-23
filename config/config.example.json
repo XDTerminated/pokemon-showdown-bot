@@ -8,7 +8,7 @@
   "agent": "mcts",
   "search_depth": 2,
   "search_time_ms": 6000,
-  "sample_worlds": 32,
+  "sample_worlds": 16,
   "data_dir": "data",
   "challenge_user": "",
   "accept_from": [],

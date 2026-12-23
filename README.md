@@ -114,7 +114,7 @@ two builds on the real ladder and swaps the accounts halfway.
 | `agent` | `mcts` | `mcts` (sampled worlds + MCTS + endgame solvers); `smart` = maximin search; `effective` = type-effectiveness only; `random`. |
 | `search_depth` | `2` | Look-ahead in turns for the `smart` agent. |
 | `search_time_ms` | `6000` | MCTS wall-clock budget per decision. |
-| `sample_worlds` | `32` | Opponent-set samples per decision. |
+| `sample_worlds` | `16` | Opponent-set samples per decision. |
 | `search_iterations` | `0` | `> 0`: fixed iterations per world instead of a clock — decisions become a pure function of position + seed. |
 | `search_threads` | `1` | Threads the sampled worlds run on; `0` = logical CPUs. |
 | `seed` | `0` | `0` = random; otherwise reproducible runs. |

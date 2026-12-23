@@ -34,7 +34,7 @@ Config Config::load(const std::string& path) {
     cfg.agent = j.value("agent", "mcts");
     cfg.search_depth = j.value("search_depth", 2);
     cfg.search_time_ms = j.value("search_time_ms", 6000);
-    cfg.sample_worlds = j.value("sample_worlds", 32);
+    cfg.sample_worlds = j.value("sample_worlds", 16);
     cfg.search_iterations = j.value("search_iterations", 0);
     cfg.seed = j.value("seed", 0u);
     cfg.search_threads = j.value("search_threads", 1);

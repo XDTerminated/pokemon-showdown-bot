@@ -78,7 +78,7 @@ TEST_CASE(config_defaultsOverridesAndGates) {
     CHECK(cfg.seed == 9u && cfg.search_threads == 0);
     // Defaults survive an empty object.
     CHECK(cfg.format == "gen9randombattle" && cfg.agent == "mcts");
-    CHECK(Config().sample_worlds == 32);
+    CHECK(Config().sample_worlds == 16);
     CHECK(cfg.login_retry_max == 24 && cfg.login_retry_base_s == 60);
     std::error_code ec;
     fs::remove(good, ec);

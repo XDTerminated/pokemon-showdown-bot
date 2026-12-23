@@ -136,7 +136,7 @@ sheet ≥ 0.5 — its sub-0.5 sheets are usually EV artifacts.
 
 ## 7. MCTS (`Mcts` / `MctsMix`, `search::mcts`)
 
-- **Worlds**: K = `sample_worlds` (8) concrete opponent worlds from
+- **Worlds**: K = `sample_worlds` (16) concrete opponent worlds from
   `sampleWorld` (smart_agent_worlds.cpp), world 0 carrying their possible
   tera, world 1 the Zoroark world when a Zoroark set fits the active's
   reveals. Every world is sampled with the agent's rng, then every
