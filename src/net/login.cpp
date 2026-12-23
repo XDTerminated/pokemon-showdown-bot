@@ -1,6 +1,5 @@
 #include "net/login.h"
 
-#include <cctype>
 #include <iostream>
 
 #include <ixwebsocket/IXHttpClient.h>
@@ -12,22 +11,8 @@ namespace net {
 
 namespace {
 
-constexpr const char* kActionUrl = "https://play.pokemonshowdown.com/action.php";
-
-std::string urlEncode(const std::string& value) {
-    static const char* hex = "0123456789ABCDEF";
-    std::string out;
-    for (unsigned char c : value) {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
-            out += static_cast<char>(c);
-        } else {
-            out += '%';
-            out += hex[c >> 4];
-            out += hex[c & 15];
-        }
-    }
-    return out;
-}
+constexpr const char* kAssertionUrl =
+    "https://play.pokemonshowdown.com/api/getassertion";
 
 ix::SocketTLSOptions tlsOptions(const Config& cfg) {
     ix::SocketTLSOptions tls;
@@ -74,10 +59,12 @@ std::optional<std::string> fetchAssertion(const Config& cfg, const std::string& 
         }
         assertion = assertionFromLoginJson(response->body);
     } else {
-        std::string url = std::string(kActionUrl) +
-                          "?act=getassertion&userid=" + urlEncode(util::toId(cfg.username)) +
-                          "&challstr=" + urlEncode(challstr);
-        auto response = http.get(url, args);
+        // The login server only accepts this as a POST.
+        ix::HttpParameters params;
+        params["act"] = "getassertion";
+        params["userid"] = util::toId(cfg.username);
+        params["challstr"] = challstr;
+        auto response = http.post(kAssertionUrl, params, ix::HttpFormDataParameters{}, args);
         if (response->statusCode != 200) {
             std::cerr << "[login] getassertion failed (HTTP " << response->statusCode
                       << "): " << response->errorMsg << "\n";
