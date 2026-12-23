@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "bot/search/learned_eval_weights.h"
+#include "bot/search/plan_eval_weights.h"
 #include "bot/search/search_internal.h"
 
 namespace bot::search {
@@ -144,6 +145,103 @@ EvalFeatures evalFeatures(const SimState& s, const data::Dex& dex) {
     addSide(f, 1.0f, s, true, dex);
     addSide(f, -1.0f, s, false, dex);
     return f;
+}
+
+PlanFeatures planFeatures(const SimState& s, const data::Dex& dex) {
+    PlanFeatures f{};
+    double hp[2] = {0, 0};
+    int alive[2] = {0, 0};
+    for (int i = 0; i < 2; ++i) {
+        for (const SimMon& m : s.side(i == 0).mons) {
+            alive[i] += !m.fainted();
+            hp[i] += m.c.hpPercent / 100.0;
+        }
+    }
+    if (alive[0] == 0 || alive[1] == 0) return f;
+    // dmg[i][x][y]: the best expected hit of side i's mon x on the other's y.
+    const auto hitOf = [&](int i, const SimMon& a, const SimMon& t) {
+        battle::calc::DamageContext ctx = fieldContext(s);
+        ctx.defenderSide = &s.side(i != 0).cond;
+        return battle::calc::bestExpectedDamage(a.c, t.c, a.moves, dex, ctx);
+    };
+    const auto speedOf = [&](int i, const SimMon& m) {
+        const double v = battle::calc::effectiveSpeed(m.c, s.side(i == 0).cond.tailwind, s.weather,
+                                                      s.terrain);
+        return s.trickRoomTurns > 0 ? -v : v;
+    };
+    const auto turns = [](double dmg, int left) {
+        return dmg <= 0 ? 9.0 : std::min(9.0, std::ceil(left / dmg));
+    };
+    for (int i = 0; i < 2; ++i) {
+        const float sign = i == 0 ? 1.0f : -1.0f;
+        const SimSide& side = s.side(i == 0);
+        const SimSide& other = s.side(i != 0);
+        double wins = 0, margin = 0, hits = 0, kos = 0, fast = 0, best = 0;
+        std::array<bool, 12> covered{};
+        int recovery = 0, setup = 0, removal = 0, regen = 0;
+        for (const SimMon& a : side.mons) {
+            if (a.fainted()) continue;
+            double mine = 0;
+            for (size_t j = 0; j < other.mons.size(); ++j) {
+                const SimMon& t = other.mons[j];
+                if (t.fainted()) continue;
+                const double give = hitOf(i, a, t), take = hitOf(1 - i, t, a);
+                const double n = turns(give, t.c.hpPercent), m = turns(take, a.c.hpPercent);
+                const bool faster = speedOf(i, a) > speedOf(1 - i, t);
+                const bool win = n < m || (n == m && faster && n < 9);
+                mine += win;
+                margin += std::clamp((m - n) / 4.0, -1.0, 1.0);
+                hits += std::min(1.0, give / std::max(1, t.c.hpPercent));
+                kos += n <= 1;
+                fast += faster;
+                if (win && j < covered.size()) covered[j] = true;
+            }
+            wins += mine;
+            best = std::max(best, mine);
+            bool heals = false, boosts = false, clears = false;
+            for (const data::MoveId id : a.moves) {
+                const data::MoveData* m = dex.move(id);
+                heals = heals || (m && m->heals && m->category == data::MoveCategory::Status);
+                boosts = boosts || isSetupMoveId(id);
+                clears = clears || id == "rapidspin" || id == "defog" || id == "mortalspin" ||
+                         id == "tidyup" || id == "courtchange";
+            }
+            recovery += heals;
+            setup += boosts;
+            removal += clears;
+            regen += a.c.ability == "regenerator";
+        }
+        const double pairs = alive[0] * alive[1];
+        const bool hazards = side.cond.stealthRock || side.cond.spikes > 0 ||
+                             side.cond.toxicSpikes > 0 || side.cond.stickyWeb;
+        const double v[] = {wins / pairs,
+                            std::count(covered.begin(), covered.end(), true) /
+                                static_cast<double>(alive[1 - i]),
+                            best / alive[1 - i],
+                            margin / pairs,
+                            hits / pairs,
+                            kos / pairs,
+                            fast / pairs,
+                            alive[i] / static_cast<double>(alive[0] + alive[1]),
+                            hp[i] / (hp[0] + hp[1]),
+                            static_cast<double>(recovery),
+                            static_cast<double>(setup),
+                            hazards && removal > 0 ? 1.0 : 0.0,
+                            static_cast<double>(regen),
+                            recovery / static_cast<double>(alive[i])};
+        static_assert(std::size(v) == kPlanFeatureNames.size());
+        for (size_t k = 0; k < std::size(v); ++k) f[k] += sign * static_cast<float>(v[k]);
+    }
+    return f;
+}
+
+double planEval(const SimState& s, const data::Dex& dex) {
+    const EvalFeatures f = evalFeatures(s, dex);
+    const PlanFeatures g = planFeatures(s, dex);
+    double score = 0;
+    for (size_t i = 0; i < f.size(); ++i) score += kPlanWeights[i] * f[i];
+    for (size_t i = 0; i < g.size(); ++i) score += kPlanWeights[f.size() + i] * g[i];
+    return score;
 }
 
 double learnedEval(const SimState& s, const data::Dex& dex) {

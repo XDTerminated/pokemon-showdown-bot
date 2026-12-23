@@ -23,9 +23,10 @@ namespace bot::policy {
 // regularity (P(switch) runs 0.26 at a one-turn stay down to 0.036 at 7+),
 // needing no per-opponent evidence — and the product clamped. Returns one
 // probability per entry of theirActions (sums to 1).
+// `modelShare` > 0 replaces the model's share of the blend.
 std::vector<double> opponentActionPriors(const search::SimState& s,
                                          const std::vector<search::Action>& theirActions,
-                                         const data::Dex& dex);
+                                         const data::Dex& dex, double modelShare = 0);
 
 // "attacker type-threatens defender": the attacker species' randbats
 // role-union pool contains a damaging move whose type is >= 2.0x effective

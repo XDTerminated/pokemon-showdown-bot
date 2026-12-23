@@ -13,7 +13,11 @@
 //            [--agent-b ...] [--iterations K] [--worlds W] [--time-ms T]
 //            [--threads T] [--max-turns 200] [--quick] [--verbose]
 //            [--iterations-b K] (B searches K per world, for scaling curves)
-//            [--dump-game I] [--gates-a LIST] [--gates-b LIST]
+//            [--dump-game I] [--gates-a LIST] [--gates-b LIST] [--endgame N]
+//
+// --endgame N: two identical quick agents play until N mons are left alive in
+// total, then A and B take over. Every position is played twice with the sides
+// traded, so a small endgame edge shows up in far fewer games.
 //
 // --gates-a / --gates-b: comma-separated gate flags to turn ON for that agent
 // (docs/gates.md): the Step 7 search flags tree (gate_tree_replacement),
@@ -94,6 +98,7 @@ struct Options {
     int maxTurns = 200;
     bool quick = false;
     bool verbose = false;
+    int endgame = 0;   // --endgame N: A and B only take over at <= N living mons
     int dumpGame = -1;  // print this game's protocol stream to stderr
 };
 
@@ -253,13 +258,29 @@ Gates gatesFrom(const std::string& list) {
             g.rootExplore = true;
         } else if (name == "sleep") {
             g.sleepOdds = true;
+        } else if (name == "plan") {
+            g.planEval = true;
+        } else if (name.rfind("c=", 0) == 0) {
+            g.puct = std::atof(name.c_str() + 2);
+        } else if (name.rfind("fpu=", 0) == 0) {
+            g.fpu = std::atof(name.c_str() + 4);
+        } else if (name.rfind("us=", 0) == 0) {
+            g.ourPrior = std::atof(name.c_str() + 3);
+        } else if (name.rfind("them=", 0) == 0) {
+            g.theirPrior = std::atof(name.c_str() + 5);
+        } else if (name.rfind("steep=", 0) == 0) {
+            g.leafScale = std::atof(name.c_str() + 6);
+        } else if (name == "nosolver") {
+            g.solverDepth = -1;
+        } else if (name.rfind("deep", 0) == 0) {  // deep8 = gate_solver_depth 8
+            g.solverDepth = std::atoi(name.c_str() + 4);
         } else if (name == "raw") {  // play what the search says
             g.priorityFinisher = g.rootSwitchVeto = g.scoredSack = false;
             g.antiChurn = g.teraRewrite = g.withdrawBlock = false;
         } else if (!name.empty()) {
             std::fprintf(stderr,
                          "unknown gate flag '%s' "
-                         "(hand|tree|shared|rm|solverhidden|gko|finishrule|finishdiscipline|finish|lean|opptera|noprior|searchrep|belief|visitpick|trust|teradear|firm|ourpuct|abs|learned|half|explore|sleep|raw)\n",
+                         "(hand|tree|shared|rm|solverhidden|gko|finishrule|finishdiscipline|finish|lean|opptera|noprior|searchrep|belief|visitpick|trust|teradear|firm|ourpuct|abs|learned|half|explore|sleep|nosolver|deepN|plan|c=X|fpu=X|us=X|them=X|steep=X|raw)\n",
                          name.c_str());
             std::exit(2);
         }
@@ -300,13 +321,21 @@ struct GameResult {
 
 class Game {
 public:
-    Game(const data::Dex& dex, const Options& opt, int index, Player& a, Player& b)
-        : dex_(dex), opt_(opt), index_(index), rng_(gameSeed(opt.seed, index)) {
+    // `seed` is separate from `index` so that --endgame can play one game twice.
+    Game(const data::Dex& dex, const Options& opt, int index, unsigned seed, Player& a, Player& b)
+        : dex_(dex), opt_(opt), index_(index), rng_(seed) {
         players_[0] = &a;
         players_[1] = &b;
     }
+    // --endgame: these two take over at the first turn with <= opt.endgame
+    // living mons in total.
+    void handOver(Player& a, Player& b) {
+        closers_[0] = &a;
+        closers_[1] = &b;
+    }
 
     const std::vector<search::EvalFeatures>& evalRows() const { return evalRows_; }
+    const std::vector<search::PlanFeatures>& planRows() const { return planRows_; }
 
     GameResult play() {
         truth_.us = makeTeam(dex_, rng_);
@@ -335,7 +364,20 @@ public:
         int turn = 1;
         while (turn <= opt_.maxTurns) {
             feed("|turn|" + std::to_string(turn) + "\n");
-            if (!opt_.dumpEval.empty()) evalRows_.push_back(search::evalFeatures(truth_, dex_));
+            if (closers_[0]) {
+                int living = 0;
+                for (const auto* side : {&truth_.us, &truth_.them}) {
+                    for (const auto& m : side->mons) living += !m.fainted();
+                }
+                if (living <= opt_.endgame) {
+                    std::copy(closers_, closers_ + 2, players_);
+                    closers_[0] = nullptr;
+                }
+            }
+            if (!opt_.dumpEval.empty()) {
+                evalRows_.push_back(search::evalFeatures(truth_, dex_));
+                planRows_.push_back(search::planFeatures(truth_, dex_));
+            }
             search::Action acts[2];
             for (int s = 0; s < 2; ++s) {
                 const battle::Request req = makeRequest(s, false);
@@ -731,9 +773,11 @@ private:
     battle::BattleState view_[2];
     std::vector<std::vector<int>> pp_[2];
     Player* players_[2] = {nullptr, nullptr};
+    Player* closers_[2] = {nullptr, nullptr};
     int decisions_ = 0;
     int exceptions_ = 0;
     std::vector<search::EvalFeatures> evalRows_;
+    std::vector<search::PlanFeatures> planRows_;
 };
 
 // Exact two-sided binomial p (p0 = 0.5): sum of every point probability no
@@ -793,6 +837,8 @@ int main(int argc, char** argv) {
             opt.threads = std::atoi(next("--threads"));
         else if (!std::strcmp(argv[i], "--max-turns"))
             opt.maxTurns = std::atoi(next("--max-turns"));
+        else if (!std::strcmp(argv[i], "--endgame"))
+            opt.endgame = std::atoi(next("--endgame"));
         else if (!std::strcmp(argv[i], "--dump-game"))
             opt.dumpGame = std::atoi(next("--dump-game"));
         else if (!std::strcmp(argv[i], "--dump-eval"))
@@ -856,14 +902,24 @@ int main(int argc, char** argv) {
         for (;;) {
             const int g = nextGame.fetch_add(1);
             if (g >= opt.games) return;
-            const unsigned gs = gameSeed(opt.seed, g);
+            // --endgame plays every position twice, A and B trading sides.
+            const bool swapped = opt.endgame > 0 && g % 2 == 1;
+            const unsigned gs = gameSeed(opt.seed, opt.endgame > 0 ? g / 2 : g);
             Player a = makePlayer(opt.agentA, dex, opt, gs + 1, opt.gatesA);
             Options optB = opt;
             if (opt.iterationsB > 0) optB.iterations = opt.iterationsB;
             if (opt.worldsB > 0) optB.worlds = opt.worldsB;
             Player b = makePlayer(opt.agentB, dex, optB, gs + 2, opt.gatesB);
-            Game game(dex, opt, g, a, b);
+            Options fast = opt;  // the openers: quick, and the same on both sides
+            fast.iterations = 300;
+            fast.worlds = 4;
+            fast.timeMs = 0;
+            Player openA = makePlayer("mcts", dex, fast, gs + 3, "");
+            Player openB = makePlayer("mcts", dex, fast, gs + 4, "");
+            Game game(dex, opt, g, gs, opt.endgame > 0 ? openA : a, opt.endgame > 0 ? openB : b);
+            if (opt.endgame > 0) game.handOver(swapped ? b : a, swapped ? a : b);
             results[g] = game.play();
+            if (swapped && results[g].winner >= 0) results[g].winner = 1 - results[g].winner;
             if (evalOut) {
                 // One record per turn: game id, A's result, then the features.
                 std::lock_guard<std::mutex> lock(printMutex);
@@ -871,9 +927,12 @@ int main(int argc, char** argv) {
                                        results[g].winner == 0   ? 1.0f
                                        : results[g].winner == 1 ? 0.0f
                                                                 : 0.5f};
-                for (const search::EvalFeatures& row : game.evalRows()) {
+                for (size_t i = 0; i < game.evalRows().size(); ++i) {
+                    const search::EvalFeatures& row = game.evalRows()[i];
+                    const search::PlanFeatures& plan = game.planRows()[i];
                     std::fwrite(head, sizeof(float), 2, evalOut);
                     std::fwrite(row.data(), sizeof(float), row.size(), evalOut);
+                    std::fwrite(plan.data(), sizeof(float), plan.size(), evalOut);
                 }
             }
             if (opt.verbose) {
@@ -911,6 +970,19 @@ int main(int argc, char** argv) {
         overrides += r.overrides;
     }
     const int n = w + l;
+    if (opt.endgame > 0) {
+        // Same start, sides traded: only pairs that one of them wins from both
+        // sides say anything, and they are the sign test.
+        int sweepA = 0, sweepB = 0;
+        for (int g = 0; g + 1 < opt.games; g += 2) {
+            const int x = results[g].winner, y = results[g + 1].winner;
+            const int margin = (x == 0) - (x == 1) + (y == 0) - (y == 1);
+            sweepA += margin > 0;
+            sweepB += margin < 0;
+        }
+        std::printf("pairs: %d, better for A %d, better for B %d, p=%.4f\n", opt.games / 2, sweepA,
+                    sweepB, binomialP(sweepA, sweepA + sweepB));
+    }
     std::printf(
         "result: A %d-%d-%d (W-L-T)  WR=%.1f%%  p=%.4f (two-sided exact binomial, ties "
         "dropped)\n",

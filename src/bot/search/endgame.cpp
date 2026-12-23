@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 
@@ -329,6 +330,7 @@ struct SolverBase {
     // what it was and a wall clock backs it up: nodes are not a time unit.
     int simBudget = 60000;
     bool budgetBlown = false;
+    bool cutOff = false;  // some line ended at the depth cap instead of a result
     std::chrono::steady_clock::time_point deadline{};
     bool timed = false;
     unsigned clockTick = 0;
@@ -700,7 +702,10 @@ struct Solver1v1 : SolverBase {
         if (usDead && themDead) return 0.5;
         if (usDead) return 0.0;
         if (themDead) return 1.0;
-        if (depthLeft <= 0 || budgetBlown) return leaf(s);
+        if (depthLeft <= 0 || budgetBlown) {
+            cutOff = true;
+            return leaf(s);
+        }
 
         // One full-identity hash per node; the memo key mixes the depth in.
         // Heal loops revisit exact positions (HP is integer %): a cycle with
@@ -804,6 +809,39 @@ EndgameResult endgameSolve1v1(const SimState& root, const data::Dex& dex, int ma
     return rootRows(s, dex, budgetMs, ctx, solver, [&](const Action& a, const Action& b) {
         return solver.jointValue(s, a, b, maxDepth - 1);
     });
+}
+
+EndgameResult endgameSolveDeepening(const SimState& root, const data::Dex& dex, int minDepth,
+                                    int maxDepth, int budgetMs, const RootContext& ctx) {
+    SimState s = root;
+    s.deferReplacement = ctx.treeReplacement;
+    const auto start = std::chrono::steady_clock::now();
+    const double rootEval = evaluate(s, dex, ctx);
+    EndgameResult out;
+    int nodes = budgetMs > 0 ? std::numeric_limits<int>::max() : kDeepNodes;
+    for (int depth = std::min(4, maxDepth); depth <= maxDepth; depth += 2) {
+        int left = 0;
+        if (budgetMs > 0) {
+            left = budgetMs - static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                   std::chrono::steady_clock::now() - start)
+                                                   .count());
+            if (left <= 0) break;
+        }
+        Solver1v1 solver(dex, rootEval, ctx);
+        solver.simBudget = nodes;
+        EndgameResult pass =
+            rootRows(s, dex, left, ctx, solver, [&](const Action& a, const Action& b) {
+                return solver.jointValue(s, a, b, depth - 1);
+            });
+        if (!pass.solved) break;
+        nodes = solver.simBudget;
+        const bool exact = !solver.cutOff;  // nothing hit the cap: deeper changes nothing
+        out = std::move(pass);
+        out.depth = depth;
+        if (exact) return out;
+    }
+    out.solved = out.depth >= minDepth;
+    return out;
 }
 
 uint64_t endgamePositionKey(const SimState& s, int depthLeft, bool chanceFree) {

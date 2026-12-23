@@ -43,13 +43,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("data", type=Path, nargs="+")
     ap.add_argument("--l2", type=float, default=2.0)
+    ap.add_argument("--plan", action="store_true", help="fit both feature sets, for gate_plan_eval")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     header = (SRC / "learned_eval.h").read_text()
-    names = re.findall(r'"(\w+)"', header[header.index("kEvalFeatureNames"):header.index("inline constexpr size_t")])
+    listed = lambda key: re.findall(r'"(\w+)"', header[header.index(key):header.index("};", header.index(key))])
+    names, plan = listed("kEvalFeatureNames"), listed("kPlanFeatureNames")
+    width = len(names) + len(plan)
+    if a.plan:
+        names += plan
     parts = []
     for i, f in enumerate(a.data):
-        r = np.fromfile(f, np.float32).reshape(-1, len(names) + 2).astype(np.float64)
+        r = np.fromfile(f, np.float32).reshape(-1, width + 2)[:, :len(names) + 2].astype(np.float64)
         r[:, 0] += i * 1e7  # game ids stay distinct across files
         parts.append(r)
     r = np.concatenate(parts)
@@ -69,9 +74,9 @@ def main():
         print(f"  {n:15}{v:9.1f}   nonzero in {used:.1%}")
     if not a.dry_run:
         rows = "".join(f"    {v:.4f},  // {n}\n" for n, v in zip(names, b))
-        (SRC / "learned_eval_weights.h").write_text(
+        (SRC / ("plan_eval_weights.h" if a.plan else "learned_eval_weights.h")).write_text(
             "#pragma once\n// Written by tools/ml/fit_eval.py; do not edit by hand.\n#include <array>\n"
-            f"namespace bot::search {{\ninline constexpr std::array<double, {len(names)}> kLearnedWeights = {{\n{rows}}};\n"
+            f"namespace bot::search {{\ninline constexpr std::array<double, {len(names)}> {"kPlanWeights" if a.plan else "kLearnedWeights"} = {{\n{rows}}};\n"
             "}  // namespace bot::search\n")
 
 

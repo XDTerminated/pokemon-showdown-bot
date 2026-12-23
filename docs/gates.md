@@ -81,6 +81,19 @@ first. A 1000-game match resolves about +/-22 Elo.
 | `gate_visit_pick` | The root plays by visit share instead of the regret-matching mix. | 465-528, then 501-494 with `gate_trust_search` |
 | `gate_uniform_prior` | Opponent moves lose the imitation prior. | 423-573, keep off |
 
+Second round (2026-12-23), 1000 games each at 2000 iterations x 8 worlds, the
+variant's wins first. Nothing here beat the defaults, so all stay off:
+
+| Key | What it changes | Self-play |
+|---|---|---|
+| `gate_plan_eval` | The learned score also reads who beats whom across both benches. Predicts the winner of self-play games better (held-out log loss 0.5134 against 0.5240 on 12,000 games). | 498-494 (weights from the first 3,000 games) |
+| `gate_puct` | Exploration constant, default 1.25. | 0.7: 481-512; 2.5: 448-540 |
+| `gate_fpu` | An untried move counts as the node's average minus this, instead of every move being tried once first. | 0: 498-495; 0.1: 474-514; 0.25: 464-533 |
+| `gate_leaf_scale` | Steepness of score to win chance, default 1. | 0.7: 478-510; 1.5: 492-506 |
+| `gate_our_prior` | The human-move model also steers OUR side, with this share. | 0.35: 465-531; 0.7: 463-533 |
+| `gate_their_prior` | Its share for the opponent (default 0.35, later 0.50). | 0.2: 509-486; 0.7: 506-487 |
+| `gate_solver_depth` | N > 0 deepens the endgame solver step by step; -1 turns it off. | off against on, 1500 endgames of <= 3 mons from both sides: 33 differed, 19-14; N > 0 not finished |
+
 Worlds, at the same total iterations against 8 (32,000 a move): 2 worlds
 390-605, 4 worlds 468-526, 16 worlds 532-465, 32 worlds 503-491. Splitting the budget over more sampled opponent teams beats searching
 fewer of them deeper.

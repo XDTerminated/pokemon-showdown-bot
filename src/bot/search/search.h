@@ -385,6 +385,15 @@ struct RootContext {
     // 0 = a leaf is the win chance of the position itself.
     double rootCentre = 1.0;
     bool learnedEval = false;  // gate_learned_eval: weights fitted to finished games
+    bool planEval = false;     // gate_plan_eval: ... plus who beats whom on both benches
+    double puct = 1.25;        // gate_puct: exploration constant of both sides
+    // gate_fpu: < 0 = every legal row is tried once before any is repeated;
+    // otherwise an untried row counts as the node's mean minus this, so rows the
+    // bonus does not favour can stay untried and the visits go deeper.
+    double fpu = -1.0;
+    double ourPrior = 0;       // gate_our_prior: imitation-prior share for OUR side's PUCT
+    double theirPrior = 0;     // gate_their_prior: replaces its 0.35 / 0.50 share for theirs
+    double leafScale = 1.0;    // gate_leaf_scale: steepness of score -> win chance
     bool rootExplore = false;  // gate_root_explore: a quarter of root visits tour our rows
     bool teraDear = false;  // gate_tera_dear: a spent tera costs kTeraDear at a leaf
     const ThreatFlags& them(size_t i) const {

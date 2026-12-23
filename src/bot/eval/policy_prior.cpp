@@ -161,7 +161,7 @@ private:
 }  // namespace
 
 std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Action>& theirActions,
-                                         const data::Dex& dex) {
+                                         const data::Dex& dex, double modelShare) {
     const size_t n = theirActions.size();
     if (n == 0) return {};
     const double uniform = 1.0 / static_cast<double>(n);
@@ -297,7 +297,7 @@ std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Ac
     // leg), but at >= 15 logged decisions the reads are backed by real
     // evidence — trust them at 0.5/0.5. The uniform floor still guarantees
     // every action (1-model)/n mass.
-    const double modelW = prof.decisions >= 15 ? 0.5 : 0.35;
+    const double modelW = modelShare > 0 ? modelShare : prof.decisions >= 15 ? 0.5 : 0.35;
     for (size_t i = 0; i < n; ++i) {
         p[i] = modelW * (p[i] / zr) + (1.0 - modelW) * uniform;
     }

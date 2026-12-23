@@ -272,6 +272,12 @@ void SmartAgent::applyGates(search::RootContext& ctx) const {
     ctx.rootExplore = gates_.rootExplore;
     ctx.rootCentre = gates_.rootCentre;
     ctx.learnedEval = gates_.learnedEval;
+    ctx.planEval = gates_.planEval;
+    ctx.puct = gates_.puct;
+    ctx.fpu = gates_.fpu;
+    ctx.leafScale = gates_.leafScale;
+    ctx.ourPrior = gates_.ourPrior;
+    ctx.theirPrior = gates_.theirPrior;
 }
 
 std::string SmartAgent::searchSwitch(const battle::Request& req, const battle::BattleState& state) {

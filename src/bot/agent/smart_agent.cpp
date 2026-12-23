@@ -1681,12 +1681,18 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             searchStage = stage;
             endgameDecided = true;
         };
-        if (ourAliveCount + oppAliveCount <= 3 && sim.them.hiddenCount == 0) {
+        if (gates_.solverDepth < 0) {
+            // No solver: the MCTS decides endgames too.
+        } else if (ourAliveCount + oppAliveCount <= 3 && sim.them.hiddenCount == 0) {
             // The stochastic solver's values are honest win probabilities, so
             // it may act on a losing sheet too (best available gamble).
             endgameSweep(
                 150, 3,
                 [&](const search::SimState& world, int budgetMs, const search::RootContext& wctx) {
+                    if (gates_.solverDepth > 0) {
+                        return search::endgameSolveDeepening(world, dex_, gates_.solverDepth,
+                                                             /*maxDepth=*/24, budgetMs, wctx);
+                    }
                     return search::endgameSolve1v1(world, dex_, /*maxDepth=*/24, budgetMs, wctx);
                 },
                 /*preemptMin=*/-1.0, Stage::Endgame1v1);

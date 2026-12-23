@@ -37,6 +37,7 @@ struct EndgameResult {
     // node budget (the tree was not endgame-small after all): callers must
     // fall back to the normal search then.
     bool solved = false;
+    int depth = 0;  // turns looked ahead by the pass the sheet comes from
 };
 
 // Solve `s` to `maxDepth` simulated turns (~14: deep enough for a setup +
@@ -81,6 +82,15 @@ struct EndgameResult {
 [[nodiscard]] EndgameResult endgameSolve1v1(const SimState& s, const data::Dex& dex,
                                             int maxDepth = 24, int budgetMs = 0,
                                             const RootContext& ctx = kNoRoot);
+
+// The same solve by iterative deepening: 4, 6, 8, ... turns until the budget
+// (wall clock, or kDeepNodes without one) runs out. The sheet is the deepest
+// FINISHED pass's, and counts as solved from `minDepth` turns on, so a tree too
+// big for maxDepth still answers with what it did prove.
+inline constexpr int kDeepNodes = 1000000;
+[[nodiscard]] EndgameResult endgameSolveDeepening(const SimState& s, const data::Dex& dex,
+                                                  int minDepth, int maxDepth = 24, int budgetMs = 0,
+                                                  const RootContext& ctx = kNoRoot);
 
 // The chance-free verdict for one turn (exposed for tests): true only when
 // nothing in `ours` vs `theirs` rolls dice — no act-chance status, no sub-100%

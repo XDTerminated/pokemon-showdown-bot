@@ -99,6 +99,21 @@ struct Gates {
                                      // our pivot move) are decided by the MCTS, not pickSwitch's
                                      // hand-written score
 
+    // gate_solver_depth: 0 = the endgame solver answers only when it finishes
+    // all 24 turns inside its node cap; N > 0 = it deepens step by step for its
+    // whole time share and answers from N finished turns on; -1 = no solver.
+    int solverDepth = 0;
+    bool planEval = false;   // gate_plan_eval: the learned score also reads who beats whom
+                             // across both whole teams
+    double puct = 1.25;      // gate_puct: how hard both sides explore
+    double fpu = -1.0;       // gate_fpu: < 0 = try every move once first; else an untried move
+                             // counts as the node's average minus this
+    double ourPrior = 0;     // gate_our_prior: share of the human-move model in where OUR side
+                             // looks first (0 = every move alike)
+    double theirPrior = 0;   // gate_their_prior: the same share for the opponent (0 = 0.35,
+                             // then 0.50 once 15 of their choices are known)
+    double leafScale = 1.0;  // gate_leaf_scale: how steeply a score turns into a win chance
+
     // The bot before 2026-12-22: the hand-weighted evaluator and the rules
     // around the search, which the defaults above now leave to the search.
     static Gates handRules() {

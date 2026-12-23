@@ -631,7 +631,7 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth, const Roo
 
 double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx) {
     if (ctx.learnedEval && s.us.hiddenCount == 0 && s.them.hiddenCount == 0) {
-        return learnedEval(s, dex);
+        return ctx.planEval ? planEval(s, dex) : learnedEval(s, dex);
     }
     double score = sideScore(s.us, dex) - sideScore(s.them, dex);
     if (ctx.teraDear) {

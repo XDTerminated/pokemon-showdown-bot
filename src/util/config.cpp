@@ -63,6 +63,13 @@ Config Config::load(const std::string& path) {
     cfg.gates.rootCentre = j.value("gate_root_centre", 1.0);
     cfg.gates.rootExplore = j.value("gate_root_explore", false);
     cfg.gates.sleepOdds = j.value("gate_sleep_odds", false);
+    cfg.gates.planEval = j.value("gate_plan_eval", false);
+    cfg.gates.puct = j.value("gate_puct", 1.25);
+    cfg.gates.fpu = j.value("gate_fpu", -1.0);
+    cfg.gates.ourPrior = j.value("gate_our_prior", 0.0);
+    cfg.gates.theirPrior = j.value("gate_their_prior", 0.0);
+    cfg.gates.leafScale = j.value("gate_leaf_scale", 1.0);
+    cfg.gates.solverDepth = j.value("gate_solver_depth", 0);
     cfg.gates.teraDear = j.value("gate_tera_dear", false);
     cfg.gates.firmPick = j.value("gate_firm_pick", true);
     cfg.gates.visitPick = j.value("gate_visit_pick", false);
@@ -131,6 +138,13 @@ static const char* const kKnownKeys[] = {
     "gate_uniform_prior",
     "gate_search_replacement",
     "gate_visit_pick",
+    "gate_solver_depth",
+    "gate_plan_eval",
+    "gate_puct",
+    "gate_fpu",
+    "gate_leaf_scale",
+    "gate_our_prior",
+    "gate_their_prior",
     "gate_tera_dear",
     "gate_our_puct",
     "gate_firm_pick",

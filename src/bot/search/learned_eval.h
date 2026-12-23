@@ -24,8 +24,20 @@ inline constexpr std::array kEvalFeatureNames = {
 inline constexpr size_t kEvalFeatures = kEvalFeatureNames.size();
 using EvalFeatures = std::array<float, kEvalFeatures>;
 
+// Whole-team features, written by selfplay --dump-eval and scored by nothing
+// yet: who beats whom across both benches, and the material balance as a share.
+inline constexpr std::array kPlanFeatureNames = {
+    "race_share", "race_cover", "race_best",  "race_margin", "hit_mean", "ko_share",
+    "fast_share", "alive_share", "hp_share",  "recovery",    "setup",    "removal_needed",
+    "regenerator", "recovery_share",
+};
+using PlanFeatures = std::array<float, kPlanFeatureNames.size()>;
+[[nodiscard]] PlanFeatures planFeatures(const SimState& s, const data::Dex& dex);
+
 // Our side's features minus theirs.
 [[nodiscard]] EvalFeatures evalFeatures(const SimState& s, const data::Dex& dex);
 [[nodiscard]] double learnedEval(const SimState& s, const data::Dex& dex);
+// gate_plan_eval: both feature sets, with weights fitted to them together.
+[[nodiscard]] double planEval(const SimState& s, const data::Dex& dex);
 
 }  // namespace bot::search

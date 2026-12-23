@@ -87,21 +87,30 @@ struct SideStats {
         return bestIdx;
     }
 
-    // PUCT with the imitation prior (AlphaZero form, c_puct = 1.25): same
+    // PUCT with the imitation prior (AlphaZero form, c_puct = 1.25 as shipped): same
     // unvisited-first policy, then Q + c * P * sqrt(N) / (1 + n). `priors`
     // is per LEGAL entry (empty = uniform).
     size_t pickPuct(const std::vector<size_t>& legal, const std::vector<double>& priors,
-                    double parentVisits, std::mt19937& rng) const {
-        const size_t u = pickUnvisited(legal, rng);
-        if (u != SIZE_MAX) return u;
+                    double parentVisits, double c, double fpu, std::mt19937& rng) const {
+        double untried = 0;
+        if (fpu < 0) {
+            const size_t u = pickUnvisited(legal, rng);
+            if (u != SIZE_MAX) return u;
+        } else {
+            double sum = 0, n = 0;
+            for (const size_t i : legal) sum += rows[i].total, n += rows[i].visits;
+            if (n == 0 && priors.empty()) return pickUnvisited(legal, rng);
+            untried = n > 0 ? sum / n - fpu : 0.0;
+        }
         double best = -1e18;
         size_t bestIdx = legal.front();
-        const double sqrtN = std::sqrt(parentVisits);
+        const double sqrtN = std::sqrt(std::max(1.0, parentVisits));
         const double flatP = 1.0 / static_cast<double>(legal.size());
         for (size_t k = 0; k < legal.size(); ++k) {
             const size_t i = legal[k];
             const double p = priors.empty() ? flatP : priors[k];
-            const double puct = rows[i].total / rows[i].visits + 1.25 * p * sqrtN / (1.0 + rows[i].visits);
+            const double q = rows[i].visits > 0 ? rows[i].total / rows[i].visits : untried;
+            const double puct = q + c * p * sqrtN / (1.0 + rows[i].visits);
             if (puct > best) {
                 best = puct;
                 bestIdx = i;
@@ -219,6 +228,7 @@ struct WorldView {
     bool built = false;
     std::vector<size_t> us, them;
     std::vector<double> themPriors;  // per `them` entry; empty = uniform
+    std::vector<double> usPriors;    // gate_our_prior; empty = uniform
 };
 
 struct Node {
@@ -296,7 +306,7 @@ void buildView(Node& node, const SimState& s, const World& w, const data::Dex& d
     // Imitation prior over THEIR actions, once per (node, world); our side
     // stays UCB1. A replacement node's prior is uniform over the bench.
     if (!node.replacement && !ctx.uniformPrior) {
-        view.themPriors = policy::opponentActionPriors(s, theirs, dex);
+        view.themPriors = policy::opponentActionPriors(s, theirs, dex, ctx.theirPrior);
         // A pivot expanded into per-target rows keeps the MOVE's prior mass:
         // split it evenly over the targets.
         if (ctx.treeReplacement && view.themPriors.size() == theirs.size()) {
@@ -312,6 +322,15 @@ void buildView(Node& node, const SimState& s, const World& w, const data::Dex& d
                 if (count > 1) view.themPriors[i] /= count;
             }
         }
+    }
+    if (!node.replacement && ctx.ourPrior > 0) {
+        // The same model asked about us: swap the sides, drop what is only
+        // known about them.
+        SimState mirror = s;
+        std::swap(mirror.us, mirror.them);
+        mirror.themProfile = {};
+        mirror.themStayStreak = -1;  // unknown
+        view.usPriors = policy::opponentActionPriors(mirror, ours, dex, ctx.ourPrior);
     }
     view.built = true;
 }
@@ -370,11 +389,12 @@ double iterate(Node& node, const SimState& s, const World& w, Tree& t, int depth
         }
     }
     if (!rmPick) {
-        ui = w.ctx->ourPuct ? node.us.pickPuct(view.us, {}, node.visits, rng)
+        ui = w.ctx->ourPuct ? node.us.pickPuct(view.us, view.usPriors, node.visits, w.ctx->puct, w.ctx->fpu, rng)
                             : node.us.pickUcb(view.us, node.visits, rng);
         ti = w.ctx->uniformPrior
                  ? node.them.pickUcb(view.them, node.visits, rng)
-                 : node.them.pickPuct(view.them, view.themPriors, node.visits, rng);
+                 : node.them.pickPuct(view.them, view.themPriors, node.visits, w.ctx->puct, w.ctx->fpu,
+                                       rng);
     } else {
         ++t.stats.interiorRmPicks;
     }
