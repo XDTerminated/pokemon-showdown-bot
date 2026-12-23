@@ -6,6 +6,7 @@
 // same runTurn() with different dice.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <random>
@@ -208,19 +209,21 @@ data::MoveId sleepTalkPick(const SimMon& user, const SimMon& target, const SimSt
 // player's choice is unknown; the server's phaze pick is random).
 size_t bestReplacement(const SimSide& side, const SimSide& other, const SimState& st,
                        const data::Dex& dex) {
+    // With one candidate left there is nothing to compare.
+    size_t candidates = 0, last = side.active;
+    for (size_t i = 0; i < side.mons.size(); ++i) {
+        if (i == side.active || side.mons[i].fainted()) continue;
+        ++candidates;
+        last = i;
+    }
+    if (candidates <= 1) return last;
     double best = -1;
     size_t bestIdx = side.active;
     const SimMon& oppActive = other.mons[other.active];
     for (size_t i = 0; i < side.mons.size(); ++i) {
         if (i == side.active || side.mons[i].fainted()) continue;
-        double score = 0;
-        for (const auto& mId : side.mons[i].moves) {
-            if (const data::MoveData* m = dex.move(mId)) {
-                score = std::max(score, battle::calc::estimateDamage(side.mons[i].c, oppActive.c,
-                                                                     *m, dex, fieldContext(st))
-                                            .expected());
-            }
-        }
+        const double score = battle::calc::bestExpectedDamage(
+            side.mons[i].c, oppActive.c, side.mons[i].moves, dex, fieldContext(st));
         if (score > best) {
             best = score;
             bestIdx = i;
@@ -1434,7 +1437,12 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
         m.transformed = true;  // S21: leaveField restores the snapshot
         m.preTransformStats = m.c.stats;
         m.preTransformTypes = m.c.types;
-        m.preTransformMoves = m.moves;
+        // A real set is at most four moves; a longer list is a root union,
+        // and Ditto's own union is just Transform.
+        m.preTransformMoves.clear();
+        for (size_t i = 0; i < std::min<size_t>(4, m.moves.size()); ++i) {
+            m.preTransformMoves.push_back(m.moves[i]);
+        }
         m.preTransformAbility = m.c.ability;
         const int hpStat = m.c.stats.hp;  // Transform keeps the user's HP
         m.c.stats = mirror.c.stats;
@@ -1842,9 +1850,9 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
         next.us.mons[next.us.active].c, next.us.cond.tailwind, next.weather, next.terrain);
     const double theirSpe = battle::calc::effectiveSpeed(
         next.them.mons[next.them.active].c, next.them.cond.tailwind, next.weather, next.terrain);
-    std::vector<Turn> order{
-        {true, &ours, oursF, actionPriority(next.us, ours, dex, next.terrain), ourSpe},
-        {false, &theirs, theirsF, actionPriority(next.them, theirs, dex, next.terrain), theirSpe}};
+    std::array<Turn, 2> order{
+        Turn{true, &ours, oursF, actionPriority(next.us, ours, dex, next.terrain), ourSpe},
+        Turn{false, &theirs, theirsF, actionPriority(next.them, theirs, dex, next.terrain), theirSpe}};
     // Speed ties: the solver branches them itself (themFirstOnTie), sampled
     // mode flips a coin, EV mode keeps the deterministic us-first order.
     const bool tie = order[0].priority == order[1].priority && order[0].speed == order[1].speed;
@@ -1852,10 +1860,11 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
         std::swap(order[0], order[1]);
     }
     const bool trickRoom = next.trickRoomTurns > 0;
-    std::stable_sort(order.begin(), order.end(), [trickRoom](const Turn& a, const Turn& b) {
+    const auto before = [trickRoom](const Turn& a, const Turn& b) {
         if (a.priority != b.priority) return a.priority > b.priority;
         return trickRoom ? a.speed < b.speed : a.speed > b.speed;
-    });
+    };
+    if (before(order[1], order[0])) std::swap(order[0], order[1]);
 
     // Protect: success is decided by the PRE-turn chain (captured before any
     // click overwrites lastMove) and conditioned on the protector actually
@@ -2115,7 +2124,7 @@ SimState applyTurnPrelude(const SimState& s, const Action& ours, const Action& t
 // --- Step 7: replacement / pivot target as tree decisions (search.h) ---
 
 bool replacementPending(const SimSide& side) {
-    if (!side.mons[side.active].fainted()) return false;
+    if (!side.mons[side.active].fainted() && !side.mustReplace) return false;
     for (size_t i = 0; i < side.mons.size(); ++i) {
         if (i != side.active && !side.mons[i].fainted()) return true;
     }
@@ -2129,7 +2138,8 @@ size_t greedyReplacement(const SimSide& side, const SimSide& other, const SimSta
 
 void applyReplacement(SimState& s, bool ours, size_t to, const data::Dex& dex) {
     SimSide& side = s.side(ours);
-    if (!side.mons[side.active].fainted()) return;
+    if (!side.mons[side.active].fainted() && !side.mustReplace) return;
+    side.mustReplace = false;
     bringInReplacement(s, ours, to, dex);
     if (!ours) s.themStayStreak = 0;
 }

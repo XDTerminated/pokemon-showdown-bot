@@ -133,6 +133,12 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
                               const data::MoveData& move, const data::Dex& dex,
                               const DamageContext& ctx = {});
 
+// The largest expected() over `moves` (0 when none does damage), answered from
+// one memo entry per matchup: the search ranks whole benches with it.
+double bestExpectedDamage(const Combatant& attacker, const Combatant& defender,
+                          const data::MoveList& moves, const data::Dex& dex,
+                          const DamageContext& ctx = {});
+
 // Damage-memo instrumentation (thread-local, cumulative on this thread):
 // total estimateDamage calls and how many were answered from the memo.
 // Readers (CALC_PROFILE in bot/mcts.cpp) diff around a search; the counters

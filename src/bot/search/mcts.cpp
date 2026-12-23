@@ -6,10 +6,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <map>
 #include <memory>
 #include <random>
-#include <tuple>
 #include <unordered_map>
 
 #include "bot/eval/policy_prior.h"
@@ -35,40 +33,41 @@ struct World {
     int index = 0;
 };
 
-// Per-side statistics of a node. `actions` is the UNION over the worlds
+// Per-side statistics of a node. `rows` is the UNION over the worlds
 // that reached the node (Step 7 shared tree; a single-world tree's union is
-// just that world's list), `keys` the canonical id per entry. Visits and
+// just that world's list), `key` the canonical id per entry. Visits and
 // values pool across worlds — the information-set abstraction: one
 // statistic per action WE can tell apart, whatever the hidden set behind it.
+struct ActionStat {
+    Action action;
+    uint64_t key = 0;
+    double visits = 0;
+    double total = 0;   // accumulated score, from the acting side's view
+    double regret = 0;  // interior RM+: cumulative positive regret
+};
+
 struct SideStats {
-    std::vector<Action> actions;
-    std::vector<uint64_t> keys;
-    std::vector<double> visits;
-    std::vector<double> total;   // accumulated score (our-side perspective per side)
-    std::vector<double> regret;  // interior RM+: cumulative positive regret
+    std::vector<ActionStat> rows;
 
     size_t add(const Action& a, uint64_t key) {
-        for (size_t i = 0; i < keys.size(); ++i) {
-            if (keys[i] == key) return i;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].key == key) return i;
         }
-        actions.push_back(a);
-        keys.push_back(key);
-        visits.push_back(0);
-        total.push_back(0);
-        regret.push_back(0);
-        return keys.size() - 1;
+        rows.push_back({a, key});
+        return rows.size() - 1;
     }
 
     // Random unvisited legal action, or SIZE_MAX once every legal action
     // has a visit.
     size_t pickUnvisited(const std::vector<size_t>& legal, std::mt19937& rng) const {
-        std::vector<size_t> unvisited;
-        unvisited.reserve(legal.size());
+        size_t unvisited = 0;
+        for (const size_t i : legal) unvisited += rows[i].visits == 0;
+        if (unvisited == 0) return SIZE_MAX;
+        size_t skip = std::uniform_int_distribution<size_t>(0, unvisited - 1)(rng);
         for (const size_t i : legal) {
-            if (visits[i] == 0) unvisited.push_back(i);
+            if (rows[i].visits == 0 && skip-- == 0) return i;
         }
-        if (unvisited.empty()) return SIZE_MAX;
-        return unvisited[std::uniform_int_distribution<size_t>(0, unvisited.size() - 1)(rng)];
+        return SIZE_MAX;
     }
 
     size_t pickUcb(const std::vector<size_t>& legal, double parentVisits, std::mt19937& rng) const {
@@ -79,7 +78,7 @@ struct SideStats {
         size_t bestIdx = legal.front();
         const double logN = std::log(std::max(1.0, parentVisits));
         for (const size_t i : legal) {
-            const double ucb = total[i] / visits[i] + std::sqrt(2.0 * logN / visits[i]);
+            const double ucb = rows[i].total / rows[i].visits + std::sqrt(2.0 * logN / rows[i].visits);
             if (ucb > best) {
                 best = ucb;
                 bestIdx = i;
@@ -102,7 +101,7 @@ struct SideStats {
         for (size_t k = 0; k < legal.size(); ++k) {
             const size_t i = legal[k];
             const double p = priors.empty() ? flatP : priors[k];
-            const double puct = total[i] / visits[i] + 1.25 * p * sqrtN / (1.0 + visits[i]);
+            const double puct = rows[i].total / rows[i].visits + 1.25 * p * sqrtN / (1.0 + rows[i].visits);
             if (puct > best) {
                 best = puct;
                 bestIdx = i;
@@ -122,8 +121,8 @@ struct SideStats {
         std::vector<double> w(legal.size(), 0.0);
         double sum = 0;
         for (size_t k = 0; k < legal.size(); ++k) {
-            if (visits[legal[k]] == 0) return SIZE_MAX;
-            w[k] = std::max(0.0, regret[legal[k]]);
+            if (rows[legal[k]].visits == 0) return SIZE_MAX;
+            w[k] = std::max(0.0, rows[legal[k]].regret);
             sum += w[k];
         }
         const double eps = 0.10;
@@ -138,14 +137,6 @@ struct SideStats {
 
 struct Node;
 
-// One joint-action child plus the value sum backed up through that pair —
-// the root's joint table IS the payoff matrix regret matching solves.
-struct Child {
-    std::unique_ptr<Node> node;
-    double sum = 0;
-    double n = 0;
-};
-
 // Child key: the joint action pair (union indices) PLUS the resulting active
 // pair and legality fingerprint. Open-loop re-simulation means one joint
 // action can lead to different actives (a KO and its replacement in one
@@ -153,7 +144,73 @@ struct Child {
 // from the first state that reaches it, so a node must only ever see states
 // with the actives (and legal-action shape) it was built for. The root's
 // payoff matrix sums every child of a pair regardless of actives.
-using ChildKey = std::tuple<size_t, size_t, size_t, size_t, uint64_t>;
+struct ChildKey {
+    uint32_t us = 0, them = 0;  // union indices of the joint action
+    uint8_t usActive = 0, themActive = 0;
+    uint64_t legality = 0;
+    bool operator==(const ChildKey&) const = default;
+    uint64_t hash() const {
+        uint64_t h = legality ^ (static_cast<uint64_t>(us) << 40 | static_cast<uint64_t>(them) << 16 |
+                                 static_cast<uint64_t>(usActive) << 8 | themActive);
+        h *= 0x9E3779B97F4A7C15ull;
+        return h ^ (h >> 32);
+    }
+};
+
+// One joint-action child plus the value sum backed up through that pair —
+// the root's joint table IS the payoff matrix regret matching solves.
+struct Child {
+    ChildKey key;
+    std::unique_ptr<Node> node;
+    double sum = 0;
+    double n = 0;
+};
+
+// A node's children in creation order. Few enough to scan at most nodes;
+// past kScan an open-addressed index (entry + 1, 0 = free) finds them.
+class Children {
+public:
+    // The child for `key`; `created` says whether it is new (no node yet).
+    Child& at(const ChildKey& key, bool& created) {
+        created = false;
+        if (index_.empty()) {
+            for (Child& c : items_) {
+                if (c.key == key) return c;
+            }
+        } else {
+            const size_t mask = index_.size() - 1;
+            for (size_t i = key.hash() & mask; index_[i] != 0; i = (i + 1) & mask) {
+                Child& c = items_[index_[i] - 1];
+                if (c.key == key) return c;
+            }
+        }
+        created = true;
+        items_.push_back(Child{key, nullptr, 0, 0});
+        if (items_.size() > kScan) {
+            if (items_.size() * 2 > index_.size()) {
+                index_.assign(std::max<size_t>(64, index_.size() * 2), 0);
+                for (size_t i = 0; i < items_.size(); ++i) place(i);
+            } else {
+                place(items_.size() - 1);
+            }
+        }
+        return items_.back();
+    }
+    auto begin() const { return items_.begin(); }
+    auto end() const { return items_.end(); }
+
+private:
+    static constexpr size_t kScan = 12;
+    void place(size_t item) {
+        const size_t mask = index_.size() - 1;
+        size_t i = items_[item].key.hash() & mask;
+        while (index_[i] != 0) i = (i + 1) & mask;
+        index_[i] = static_cast<uint32_t>(item + 1);
+    }
+    std::vector<Child> items_;
+    std::vector<uint32_t> index_;
+};
+
 
 // One world's slice of a node: which union entries are legal for it (in
 // that world's own generation order) and the prior over its legal THEM
@@ -177,7 +234,7 @@ struct Node {
     // visit (open-loop MCTS), so a node's statistics average over the real
     // outcome distribution — an 80%-accurate lethal hit shows up as ~80%
     // losses instead of one frozen "expected damage" state that survives it.
-    std::map<ChildKey, Child> children;
+    Children children;
     // Interior RM only: the joint table (ui << 32 | ti) -> (sum, n).
     std::unordered_map<uint64_t, std::pair<double, double>> pairs;
 };
@@ -195,7 +252,7 @@ void buildView(Node& node, const SimState& s, const World& w, const data::Dex& d
     const RootContext& ctx = *w.ctx;
     const bool usPending = s.deferReplacement && search::replacementPending(s.us);
     const bool themPending = s.deferReplacement && search::replacementPending(s.them);
-    const bool firstBuild = node.us.actions.empty() && node.them.actions.empty();
+    const bool firstBuild = node.us.rows.empty() && node.them.rows.empty();
     if (firstBuild) node.replacement = usPending || themPending;
     std::vector<Action> ours, theirs;
     if (node.replacement) {
@@ -226,13 +283,19 @@ void buildView(Node& node, const SimState& s, const World& w, const data::Dex& d
         if (ours.empty()) ours.push_back(Action::noop());
         if (theirs.empty()) theirs.push_back(Action::noop());
     }
+    view.us.reserve(ours.size());
+    view.them.reserve(theirs.size());
+    if (firstBuild) {
+        node.us.rows.reserve(ours.size());
+        node.them.rows.reserve(theirs.size());
+    }
     for (const Action& a : ours) view.us.push_back(node.us.add(a, canonicalActionKey(a, s.us)));
     for (const Action& a : theirs) {
         view.them.push_back(node.them.add(a, canonicalActionKey(a, s.them)));
     }
     // Imitation prior over THEIR actions, once per (node, world); our side
     // stays UCB1. A replacement node's prior is uniform over the bench.
-    if (!node.replacement) {
+    if (!node.replacement && !ctx.uniformPrior) {
         view.themPriors = policy::opponentActionPriors(s, theirs, dex);
         // A pivot expanded into per-target rows keeps the MOVE's prior mass:
         // split it evenly over the targets.
@@ -307,53 +370,66 @@ double iterate(Node& node, const SimState& s, const World& w, Tree& t, int depth
         }
     }
     if (!rmPick) {
-        ui = node.us.pickUcb(view.us, node.visits, rng);
-        ti = node.them.pickPuct(view.them, view.themPriors, node.visits, rng);
+        ui = w.ctx->ourPuct ? node.us.pickPuct(view.us, {}, node.visits, rng)
+                            : node.us.pickUcb(view.us, node.visits, rng);
+        ti = w.ctx->uniformPrior
+                 ? node.them.pickUcb(view.them, node.visits, rng)
+                 : node.them.pickPuct(view.them, view.themPriors, node.visits, rng);
     } else {
         ++t.stats.interiorRmPicks;
     }
+    // gate_root_explore: a row that starts slowly is judged on a handful of
+    // shallow samples while the early leader takes every other visit, so one
+    // visit in four goes round the root rows in turn.
+    const bool exploring = w.ctx->rootExplore && depthLeft == 12 && !rmPick &&
+                           static_cast<uint64_t>(node.visits) % 4 == 3;
+    if (exploring) ui = view.us[static_cast<uint64_t>(node.visits) / 4 % view.us.size()];
 
     if (depthLeft == 12) {  // the root
-        t.lastRootUs = node.us.actions[ui];
-        t.lastRootThem = node.them.actions[ti];
+        t.lastRootUs = node.us.rows[ui].action;
+        t.lastRootThem = node.them.rows[ti].action;
     }
-    SimState next;
-    int childDepth = depthLeft - 1;
-    if (node.replacement) {
-        // Forced choice: the chosen mons come in, no turn passes.
-        next = s;
-        const Action& a = node.us.actions[ui];
-        const Action& b = node.them.actions[ti];
-        if (a.kind == Action::Switch) search::applyReplacement(next, true, a.switchTo, t.dex);
-        if (b.kind == Action::Switch) search::applyReplacement(next, false, b.switchTo, t.dex);
-        childDepth = depthLeft;
-    } else {
+    const int childDepth = node.replacement ? depthLeft : depthLeft - 1;
+    const SimState next = [&] {
+        const Action& a = node.us.rows[ui].action;
+        const Action& b = node.them.rows[ti].action;
         // Re-simulate this joint action with sampled chance events — every
         // visit draws a fresh outcome (hit/miss, damage roll, full-turn
         // status loss).
-        next = search::simulateTurn(s, node.us.actions[ui], node.them.actions[ti], t.dex, &rng);
-    }
-    const ChildKey key{ui, ti, next.us.active, next.them.active, legalityKey(next)};
+        if (!node.replacement) return search::simulateTurn(s, a, b, t.dex, &rng);
+        // Forced choice: the chosen mons come in, no turn passes.
+        SimState r = s;
+        if (a.kind == Action::Switch) search::applyReplacement(r, true, a.switchTo, t.dex);
+        if (b.kind == Action::Switch) search::applyReplacement(r, false, b.switchTo, t.dex);
+        return r;
+    }();
+    const ChildKey key{static_cast<uint32_t>(ui), static_cast<uint32_t>(ti),
+                       static_cast<uint8_t>(next.us.active), static_cast<uint8_t>(next.them.active),
+                       legalityKey(next)};
     double value;
-    auto child = node.children.find(key);
-    if (child == node.children.end()) {
+    bool created = false;
+    // Stays valid through the recursion: only this node's own iterate adds
+    // to its child list, and a descendant is never this node.
+    Child& child = node.children.at(key, created);
+    if (created) {
         // Expand: evaluate this sampled outcome as the leaf.
         value = terminalOrLeaf(next, w, t.dex);
-        child = node.children.emplace(key, Child{}).first;
-        child->second.node = std::make_unique<Node>(t.worlds.size());
+        child.node = std::make_unique<Node>(t.worlds.size());
     } else {
         // Descend into the child with THIS visit's sampled state (iterate's
         // entry checks handle a sample that ended the game).
-        value = iterate(*child->second.node, next, w, t, childDepth, rng);
+        value = iterate(*child.node, next, w, t, childDepth, rng);
     }
-    child->second.sum += value;
-    child->second.n += 1;
+    child.sum += value;
+    child.n += 1;
 
     node.visits += 1;
-    node.us.visits[ui] += 1;
-    node.us.total[ui] += value;
-    node.them.visits[ti] += 1;
-    node.them.total[ti] += 1.0 - value;  // decoupled: they maximize our loss
+    node.us.rows[ui].visits += 1;
+    node.us.rows[ui].total += value;
+    if (!exploring) {  // their replies answer what we would play, not our probes
+        node.them.rows[ti].visits += 1;
+        node.them.rows[ti].total += 1.0 - value;  // decoupled: they maximize our loss
+    }
 
     if (t.interiorRm && !node.replacement) {
         // Joint table + regret update (RM+): each legal row's counterfactual
@@ -370,15 +446,15 @@ double iterate(Node& node, const SimState& s, const World& w, Tree& t, int depth
         };
         for (const size_t i : view.us) {
             const double marginal =
-                node.us.visits[i] > 0 ? node.us.total[i] / node.us.visits[i] : value;
+                node.us.rows[i].visits > 0 ? node.us.rows[i].total / node.us.rows[i].visits : value;
             const double u = pairMean(i, ti, marginal);
-            node.us.regret[i] = std::max(0.0, node.us.regret[i] + (u - value));
+            node.us.rows[i].regret = std::max(0.0, node.us.rows[i].regret + (u - value));
         }
         for (const size_t j : view.them) {
             const double marginal =
-                node.them.visits[j] > 0 ? node.them.total[j] / node.them.visits[j] : 1.0 - value;
+                node.them.rows[j].visits > 0 ? node.them.rows[j].total / node.them.rows[j].visits : 1.0 - value;
             const double u = 1.0 - pairMean(ui, j, 1.0 - marginal);
-            node.them.regret[j] = std::max(0.0, node.them.regret[j] + (u - (1.0 - value)));
+            node.them.rows[j].regret = std::max(0.0, node.them.rows[j].regret + (u - (1.0 - value)));
         }
     }
     return value;
@@ -395,19 +471,23 @@ struct RootTable {
 
 RootTable tableOf(const Node& root) {
     RootTable t;
-    t.us = root.us.actions;
-    t.them = root.them.actions;
-    t.usKeys = root.us.keys;
-    t.themKeys = root.them.keys;
-    t.usVisits = root.us.visits;
-    t.usTotal = root.us.total;
+    for (const ActionStat& row : root.us.rows) {
+        t.us.push_back(row.action);
+        t.usKeys.push_back(row.key);
+        t.usVisits.push_back(row.visits);
+        t.usTotal.push_back(row.total);
+    }
+    for (const ActionStat& row : root.them.rows) {
+        t.them.push_back(row.action);
+        t.themKeys.push_back(row.key);
+    }
     const size_t m = t.us.size(), n = t.them.size();
     t.pairSum.assign(m, std::vector<double>(n, 0.0));
     t.pairN.assign(m, std::vector<double>(n, 0.0));
     // Every child of a joint pair, whatever actives it led to.
-    for (const auto& [key, child] : root.children) {
-        t.pairSum[std::get<0>(key)][std::get<1>(key)] += child.sum;
-        t.pairN[std::get<0>(key)][std::get<1>(key)] += child.n;
+    for (const Child& child : root.children) {
+        t.pairSum[child.key.us][child.key.them] += child.sum;
+        t.pairN[child.key.us][child.key.them] += child.n;
     }
     return t;
 }
@@ -553,8 +633,8 @@ RootTable runReplica(Tree& t, const std::vector<SimState>& roots, const SearchOp
         ++iterations;
         if (K > 1) {
             const WorldView& v = rootNode.views[w];
-            t.stats.illegalSkips += static_cast<int>(rootNode.them.actions.size() - v.them.size()) +
-                                    static_cast<int>(rootNode.us.actions.size() - v.us.size());
+            t.stats.illegalSkips += static_cast<int>(rootNode.them.rows.size() - v.them.size()) +
+                                    static_cast<int>(rootNode.us.rows.size() - v.us.size());
             // Tripwire: the root pick this iteration made must be a click the
             // drawn world's actives can actually make.
             const auto canMake = [](const Action& a, const search::SimSide& side) {
@@ -737,19 +817,15 @@ uint64_t canonicalActionKey(const Action& a, const search::SimSide& side) {
 }
 
 uint64_t legalityKey(const search::SimState& s) {
-    // FNV-1a over the fields legalActions / lockedClick read.
+    // Everything legalActions / lockedClick read, by symbol.
     uint64_t h = 1469598103934665603ULL;
     const auto mix = [&h](uint64_t v) {
-        h ^= v;
-        h *= 1099511628211ULL;
-    };
-    const auto str = [&](const std::string& v) {
-        for (unsigned char c : v) mix(c);
-        mix(0xff);
+        h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 32;
     };
     for (const search::SimSide* side : {&s.us, &s.them}) {
         const search::SimMon& m = side->mons[side->active];
-        str(search::lockedClick(m).str());
+        mix(search::lockedClick(m).h);
         mix(static_cast<uint64_t>(m.mustRecharge) | (static_cast<uint64_t>(m.tauntTurns > 0) << 1) |
             (static_cast<uint64_t>(m.healBlockTurns > 0) << 2) |
             (static_cast<uint64_t>(m.throatChopTurns > 0) << 3) |
@@ -760,8 +836,7 @@ uint64_t legalityKey(const search::SimState& s) {
             // Step 7: a side owing a replacement has a different action set
             // (its bench) than the same actives after the greedy pick.
             (static_cast<uint64_t>(s.deferReplacement && search::replacementPending(*side)) << 8));
-        str(m.lastMove.str());  // cantusetwice
-        mix(0x77);
+        mix(m.lastMove.h);  // cantusetwice
     }
     return h;
 }

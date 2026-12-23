@@ -8,6 +8,7 @@
 #include "bot/agent/smart_agent_internal.h"
 #include "bot/search/search.h"
 #include "util/ids.h"
+#include "util/parallel.h"
 
 namespace bot {
 
@@ -232,6 +233,119 @@ std::string SmartAgent::pickSwitch(const battle::Request& req, const battle::Bat
             readout_.threatMax = c.thrMax;
         }
     }
+    return "switch " + std::to_string(pick + 1);
+}
+
+void SmartAgent::applyGates(search::RootContext& ctx) const {
+    ctx.treeReplacement = gates_.treeReplacement;
+    ctx.leanEval = gates_.leanEval;
+    ctx.uniformPrior = gates_.uniformPrior;
+    ctx.trustSearch = gates_.trustSearch;
+    ctx.teraDear = gates_.teraDear;
+    ctx.ourPuct = gates_.ourPuct;
+    ctx.rootExplore = gates_.rootExplore;
+    ctx.rootCentre = gates_.rootCentre;
+    ctx.learnedEval = gates_.learnedEval;
+}
+
+std::string SmartAgent::searchSwitch(const battle::Request& req, const battle::BattleState& state) {
+    // A revive picks a fainted mon: not a replacement the simulator knows.
+    if (req.reviving) return "";
+    // Nobody active on their side means theirs fainted too: they pick blind at
+    // the same moment, so both replacements go into the tree as one joint turn.
+    const auto& theirTeam = state.opponentTeam();
+    size_t theirFainted = theirTeam.size();
+    if (!state.opponentActive()) {
+        for (size_t i = 0; i < theirTeam.size(); ++i) {
+            if (theirTeam[i].fainted) theirFainted = i;
+        }
+        if (theirFainted == theirTeam.size()) return "";
+    }
+    const bool theyReplace = theirFainted < theirTeam.size();
+    size_t bench = 0, activeSlots = 0;
+    bool activeAlive = false;
+    for (const auto& slot : req.team) {
+        if (slot.active) {
+            ++activeSlots;
+            activeAlive = !slot.fainted();
+        } else if (!slot.fainted()) {
+            ++bench;
+        }
+    }
+    if (bench < 2 || activeSlots != 1) return "";
+
+    std::vector<std::string> moves;
+    for (const auto& slot : req.team) {
+        if (slot.active) moves = slot.moves;
+    }
+    search::RootContext ctx;
+    search::SimState sim = buildRootSim(req, state, moves, &ctx);
+    applyGates(ctx);
+    // Any fainted slot stands in for the empty one: only "pending" matters.
+    if (theyReplace) sim.them.active = theirFainted;
+    if (activeAlive) {
+        // Our pivot move asks mid-turn. If they have not acted yet, whoever
+        // comes in takes their move: that is a turn in which we switch. If
+        // they have, the turn is over and the pick is free.
+        search::SimMon& active = sim.us.mons[sim.us.active];
+        const auto& log = state.oppActionLog();
+        if (theyReplace || (!log.empty() && log.back().turn == state.turn())) {
+            sim.us.mustReplace = true;
+            ctx.treeReplacement = true;
+        } else {
+            active.moves.clear();
+            active.mustRecharge = false;
+            active.lockedMoveTurns = 0;
+            active.chargingMove.clear();
+            active.partialTrapTurns = 0;
+        }
+    } else {
+        ctx.treeReplacement = true;
+    }
+
+    std::vector<search::SimState> worlds;
+    std::vector<search::RootContext> ctxs;
+    worlds.reserve(sampleWorlds_);
+    ctxs.reserve(sampleWorlds_);
+    for (int w = 0; w < sampleWorlds_; ++w) {
+        ctxs.push_back(ctx);
+        worlds.push_back(sampleWorld(sim, state, w, &ctxs.back()));
+    }
+    std::vector<unsigned> seeds(sampleWorlds_);
+    for (unsigned& s : seeds) s = static_cast<unsigned>(rng_());
+    std::vector<std::vector<mcts::PolicyEntry>> policies(sampleWorlds_);
+    std::vector<int> iterations(sampleWorlds_, 0);
+    util::parallelFor(sampleWorlds_, util::threadsFor(searchThreads_, sampleWorlds_), [&](int w) {
+        mcts::SearchOptions opts;
+        opts.timeBudgetMs =
+            searchIterations_ > 0 ? 0 : std::max(20, searchTimeMs_ / sampleWorlds_);
+        opts.maxIterations = searchIterations_;
+        opts.seed = seeds[w];
+        policies[w] = mcts::runSearch(worlds[w], dex_, opts, &iterations[w], ctxs[w]);
+    });
+
+    std::vector<double> visits(req.team.size(), 0.0), score(req.team.size(), 0.0);
+    double rootEval = 0;
+    for (int w = 0; w < sampleWorlds_; ++w) {
+        rootEval += search::evaluate(worlds[w], dex_, ctxs[w]) / sampleWorlds_;
+        for (const auto& e : policies[w]) {
+            if (e.action.kind != search::Action::Switch || e.action.switchTo >= visits.size()) {
+                continue;
+            }
+            visits[e.action.switchTo] += e.weight;
+            score[e.action.switchTo] += e.weight * e.avgScore;
+        }
+    }
+    const size_t pick = std::max_element(visits.begin(), visits.end()) - visits.begin();
+    if (visits[pick] <= 0) return "";
+    fillMctsTable(readout_, policies, seeds, iterations, std::vector<double>(sampleWorlds_, 1.0));
+    const double value = search::probToEval(gates_.rootCentre * rootEval, score[pick] / visits[pick]);
+    readout_.v = value;
+    readout_.d = value - rootEval;
+    readout_.pwin = contextPWin(req, state, value);
+    readout_.stage = Stage::SwitchPick;
+    readout_.reason = "search replacement v=" + std::to_string(static_cast<int>(value));
+    turnsSinceSwitch_ = 0;
     return "switch " + std::to_string(pick + 1);
 }
 

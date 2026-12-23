@@ -12,6 +12,7 @@
 //   selfplay --data <dir> --games N --seed S [--agent-a mcts|smart|random]
 //            [--agent-b ...] [--iterations K] [--worlds W] [--time-ms T]
 //            [--threads T] [--max-turns 200] [--quick] [--verbose]
+//            [--iterations-b K] (B searches K per world, for scaling curves)
 //            [--dump-game I] [--gates-a LIST] [--gates-b LIST]
 //
 // --gates-a / --gates-b: comma-separated gate flags to turn ON for that agent
@@ -32,7 +33,7 @@
 // changes ("did the new build stop beating the old one under the same
 // model?"). It cannot see the exploitability axis (humans adapt; the pool and
 // this driver do not), and it inherits every simulator gap listed in
-// docs/audit-2026-08-26.md — a change that fixes the model can read as a
+// docs/internal/audit-2026-08-26.md — a change that fixes the model can read as a
 // loss here. Known driver artifacts: post-faint / post-pivot replacements
 // are first brought in greedily by the simulator and then overridden by the
 // agent's pick (a greedy Intimidate / weather entry that was overridden
@@ -65,6 +66,7 @@
 #include "battle/opponent_model.h"
 #include "battle/request.h"
 #include "bot/agent/smart_agent.h"
+#include "bot/search/learned_eval.h"
 #include "bot/search/search.h"
 #include "bot/search/search_internal.h"
 #include "data/dex.h"
@@ -76,6 +78,7 @@ namespace {
 
 struct Options {
     std::string dataDir = "data";
+    std::string dumpEval;  // --dump-eval FILE: position features + result, for fit_eval.py
     int games = 100;
     unsigned seed = 1;
     std::string agentA = "mcts";
@@ -83,6 +86,8 @@ struct Options {
     std::string gatesA;  // Step 7 flags for A (see the header comment)
     std::string gatesB;
     int iterations = 300;  // per world; 0 = wall clock (timeMs)
+    int iterationsB = 0;   // --iterations-b: B's own count (0 = same as A)
+    int worldsB = 0;  // --worlds-b: B's sampled worlds (0 = same as A)
     int worlds = 2;
     int timeMs = 0;
     int threads = 1;
@@ -200,7 +205,9 @@ Gates gatesFrom(const std::string& list) {
         const size_t comma = list.find(',', pos);
         const std::string name =
             list.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
-        if (name == "tree") {
+        if (name == "hand") {  // the old rules; list it first
+            g = Gates::handRules();
+        } else if (name == "tree") {
             g.treeReplacement = true;
         } else if (name == "shared") {
             g.sharedTree = true;
@@ -216,10 +223,43 @@ Gates gatesFrom(const std::string& list) {
             g.finishDiscipline = true;
         } else if (name == "finish") {
             g.finishRule = g.finishDiscipline = true;
+        } else if (name == "lean") {
+            g.leanEval = true;
+        } else if (name == "opptera") {
+            g.oppTera = true;
+        } else if (name == "noprior") {
+            g.uniformPrior = true;
+        } else if (name == "searchrep") {
+            g.searchReplacement = true;
+        } else if (name == "belief") {
+            g.belief = true;
+        } else if (name == "visitpick") {
+            g.visitPick = true;
+        } else if (name == "trust") {
+            g.trustSearch = true;
+        } else if (name == "teradear") {
+            g.teraDear = true;
+        } else if (name == "firm") {
+            g.firmPick = true;
+        } else if (name == "ourpuct") {
+            g.ourPuct = true;
+        } else if (name == "abs") {
+            g.rootCentre = 0.0;
+        } else if (name == "learned") {
+            g.learnedEval = true;
+        } else if (name == "half") {
+            g.rootCentre = 0.5;
+        } else if (name == "explore") {
+            g.rootExplore = true;
+        } else if (name == "sleep") {
+            g.sleepOdds = true;
+        } else if (name == "raw") {  // play what the search says
+            g.priorityFinisher = g.rootSwitchVeto = g.scoredSack = false;
+            g.antiChurn = g.teraRewrite = g.withdrawBlock = false;
         } else if (!name.empty()) {
             std::fprintf(stderr,
                          "unknown gate flag '%s' "
-                         "(tree|shared|rm|solverhidden|gko|finishrule|finishdiscipline|finish)\n",
+                         "(hand|tree|shared|rm|solverhidden|gko|finishrule|finishdiscipline|finish|lean|opptera|noprior|searchrep|belief|visitpick|trust|teradear|firm|ourpuct|abs|learned|half|explore|sleep|raw)\n",
                          name.c_str());
             std::exit(2);
         }
@@ -266,6 +306,8 @@ public:
         players_[1] = &b;
     }
 
+    const std::vector<search::EvalFeatures>& evalRows() const { return evalRows_; }
+
     GameResult play() {
         truth_.us = makeTeam(dex_, rng_);
         truth_.them = makeTeam(dex_, rng_);
@@ -293,6 +335,7 @@ public:
         int turn = 1;
         while (turn <= opt_.maxTurns) {
             feed("|turn|" + std::to_string(turn) + "\n");
+            if (!opt_.dumpEval.empty()) evalRows_.push_back(search::evalFeatures(truth_, dex_));
             search::Action acts[2];
             for (int s = 0; s < 2; ++s) {
                 const battle::Request req = makeRequest(s, false);
@@ -690,6 +733,7 @@ private:
     Player* players_[2] = {nullptr, nullptr};
     int decisions_ = 0;
     int exceptions_ = 0;
+    std::vector<search::EvalFeatures> evalRows_;
 };
 
 // Exact two-sided binomial p (p0 = 0.5): sum of every point probability no
@@ -737,8 +781,12 @@ int main(int argc, char** argv) {
             opt.gatesB = next("--gates-b");
         else if (!std::strcmp(argv[i], "--iterations"))
             opt.iterations = std::atoi(next("--iterations"));
+        else if (!std::strcmp(argv[i], "--iterations-b"))
+            opt.iterationsB = std::atoi(next("--iterations-b"));
         else if (!std::strcmp(argv[i], "--worlds"))
             opt.worlds = std::atoi(next("--worlds"));
+        else if (!std::strcmp(argv[i], "--worlds-b"))
+            opt.worldsB = std::atoi(next("--worlds-b"));
         else if (!std::strcmp(argv[i], "--time-ms"))
             opt.timeMs = std::atoi(next("--time-ms"));
         else if (!std::strcmp(argv[i], "--threads"))
@@ -747,6 +795,8 @@ int main(int argc, char** argv) {
             opt.maxTurns = std::atoi(next("--max-turns"));
         else if (!std::strcmp(argv[i], "--dump-game"))
             opt.dumpGame = std::atoi(next("--dump-game"));
+        else if (!std::strcmp(argv[i], "--dump-eval"))
+            opt.dumpEval = next("--dump-eval");
         else if (!std::strcmp(argv[i], "--quick"))
             opt.quick = true;
         else if (!std::strcmp(argv[i], "--verbose"))
@@ -794,6 +844,11 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
 
     std::vector<GameResult> results(opt.games);
+    std::FILE* evalOut = nullptr;
+    if (!opt.dumpEval.empty() && !(evalOut = std::fopen(opt.dumpEval.c_str(), "wb"))) {
+        std::fprintf(stderr, "cannot write %s\n", opt.dumpEval.c_str());
+        return 2;
+    }
     std::atomic<int> nextGame{0};
     std::mutex printMutex;
     const auto t0 = std::chrono::steady_clock::now();
@@ -803,9 +858,24 @@ int main(int argc, char** argv) {
             if (g >= opt.games) return;
             const unsigned gs = gameSeed(opt.seed, g);
             Player a = makePlayer(opt.agentA, dex, opt, gs + 1, opt.gatesA);
-            Player b = makePlayer(opt.agentB, dex, opt, gs + 2, opt.gatesB);
+            Options optB = opt;
+            if (opt.iterationsB > 0) optB.iterations = opt.iterationsB;
+            if (opt.worldsB > 0) optB.worlds = opt.worldsB;
+            Player b = makePlayer(opt.agentB, dex, optB, gs + 2, opt.gatesB);
             Game game(dex, opt, g, a, b);
             results[g] = game.play();
+            if (evalOut) {
+                // One record per turn: game id, A's result, then the features.
+                std::lock_guard<std::mutex> lock(printMutex);
+                const float head[2] = {static_cast<float>(g),
+                                       results[g].winner == 0   ? 1.0f
+                                       : results[g].winner == 1 ? 0.0f
+                                                                : 0.5f};
+                for (const search::EvalFeatures& row : game.evalRows()) {
+                    std::fwrite(head, sizeof(float), 2, evalOut);
+                    std::fwrite(row.data(), sizeof(float), row.size(), evalOut);
+                }
+            }
             if (opt.verbose) {
                 std::lock_guard<std::mutex> lock(printMutex);
                 const GameResult& r = results[g];
@@ -823,6 +893,7 @@ int main(int argc, char** argv) {
     for (int t = 1; t < opt.threads; ++t) pool.emplace_back(worker);
     worker();
     for (auto& t : pool) t.join();
+    if (evalOut) std::fclose(evalOut);
     const double secs =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 

@@ -7,7 +7,7 @@
 
 namespace bot {
 
-// Fitted logistic win-probability calibration (ml/calibration.json: 15150
+// Fitted logistic win-probability calibration (tools/ml/calibration.json: 15150
 // decisions across 632 battles from decisions.jsonl; held-out AUC 0.769 /
 // logloss 0.5606 vs 0.7307 / 0.5909 for raw v alone).
 //

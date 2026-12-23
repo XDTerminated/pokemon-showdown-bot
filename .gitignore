@@ -20,10 +20,6 @@ Thumbs.db
 # Bot runtime: per-instance stop-loss flag (written to the bot's cwd)
 stop.grind
 
-# Offline A/B harness: local server clone, per-run logs, binary copies
-ab/server/
-ab/logs/
-ab/bin/
 *.stackdump
 
 # Python
@@ -43,12 +39,13 @@ compile_commands.json
 .cache/
 .venv/
 
-# scripts/schedule-update-data.ps1 log
-data/update-data.log
-
 # Internal change notes (kept local, not on GitHub)
 CHANGES.md
 
 # Internal working notes (kept local, not on GitHub)
 docs/internal/
 CLAUDE.md
+
+# Machine-local working files: Showdown server clone, frozen binaries,
+# A/B and ladder run directories, replay corpus
+local/

@@ -1,5 +1,5 @@
 // belief-flip: the Step 7 decision-flip metric on REAL positions
-// (docs/belief-state-2026-08-27.md "Live wiring"), computable before a
+// (docs/internal/belief-state-2026-08-27.md "Live wiring"), computable before a
 // paired run has logged worldSets.
 //
 // Walks corpus replays from both players' perspectives with the live

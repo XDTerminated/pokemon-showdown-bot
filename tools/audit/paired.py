@@ -2,8 +2,8 @@
 """Paired-run analysis CLI: the drift-free build comparison.
 
     python tools/audit/paired.py \
-        --log-a acctA/out.txt --cache-a acctA/replays --bot-a ExistingBalance376 \
-        --log-b acctB/out.txt --cache-b acctB/replays --bot-b ExistingBalance377 \
+        --log-a acctA/out.txt --cache-a acctA/replays --bot-a NAME1 \
+        --log-b acctB/out.txt --cache-b acctB/replays --bot-b NAME2 \
         [--decisions-a acctA/decisions.jsonl --decisions-b acctB/decisions.jsonl]
 
 Two binaries, two accounts, same time window; the implied-strength DIFFERENCE

@@ -17,7 +17,7 @@
 // Reads: fast-vs-slow agreement, slow-vs-slow agreement (floor), the
 // per-stage breakdown (shortcut stages never disagree — only the search
 // rows carry information), and the wall clock. Interpretation and the
-// measured number live in docs/measurement-2026-08-27.md.
+// measured number live in docs/internal/measurement-2026-08-27.md.
 
 #include <chrono>
 #include <cstdio>

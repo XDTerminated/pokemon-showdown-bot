@@ -85,7 +85,7 @@ std::vector<const data::RandbatsRole*> compatibleRoles(const data::RandbatsSet& 
 // checkers) for gen 9 SINGLES randbats. Doubles-only rules and roles are
 // omitted. Every table below is the generator's, verbatim; tools/
 // sampler_check.cpp measures the port against a 30k-team sample of the real
-// generator (docs/sampler-validation-2026-08-26.md).
+// generator (docs/internal/sampler-validation-2026-08-26.md).
 // ---------------------------------------------------------------------------
 namespace gen {
 
@@ -105,6 +105,7 @@ const Ids kSetup = {"acidarmor",   "agility",        "autotomize", "bellydrum", 
                     "quiverdance", "rockpolish",     "shellsmash", "shelter",     "shiftgear",
                     "swordsdance", "tailglow",       "takeheart",  "tidyup",      "trailblaze",
                     "workup",      "victorydance"};
+// The generator's NO_STAB list: never picked to satisfy a STAB / tera-STAB rule.
 const Ids kNoStab = {
     "acidspray",   "accelerock",  "aquajet",       "bounce",      "breakingswipe", "bulletpunch",
     "chatter",     "chloroblast", "clearsmog",     "covet",       "dragontail",    "doomdesire",
@@ -656,7 +657,7 @@ constexpr const char* kAllTypes[] = {
 
 // The generator's per-role ability draw: getAbility's moves x team-details
 // rule chain, marginalized per role into data/gen9_role_abilities.json
-// (tools/gen_sample.js); uniform where the table has nothing.
+// (tools/js/gen_sample.js); uniform where the table has nothing.
 std::string drawAbility(const data::RandbatsRole& role, std::mt19937& rng) {
     if (role.abilities.empty()) return "";
     if (role.abilityWeights.size() == role.abilities.size()) {
@@ -700,7 +701,7 @@ double binomial(int n, int k) {
 // n-move pool contains the k revealed moves (C(n-k, 4-k) / C(n, 4), 1 for a
 // pool of 4), times the ability / item / tera reveal probabilities. Enforcement
 // makes the true move term non-uniform; this is the documented approximation
-// the weighted-worlds average uses (docs/architecture-review Phase 2b).
+// the weighted-worlds average uses (docs/internal/architecture-review Phase 2b).
 double revealLikelihood(const data::RandbatsRole& role, const ObservedPokemon& mon) {
     const int n = static_cast<int>(role.moves.size());
     int k = 0;
@@ -806,7 +807,7 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
             // item a mon is later revealed to hold is in this list 101/102 =
             // 0.990 of the time. A port of that chain was written, wired in and
             // then reverted — it raised coverage by exactly nothing and only
-            // widened the candidate set. See tools/sim_fidelity.cpp.
+            // widened the candidate set. See tools/cpp/sim_fidelity.cpp.
             for (const auto& i : role.items) addUnique(predicted.possibleItems, util::toId(i));
             for (const auto& a : role.abilities) {
                 addUnique(predicted.possibleAbilities, util::toId(a));
@@ -1233,6 +1234,10 @@ std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>
         }
     }
     return out;
+}
+
+bool countsTowardStabRules(const std::string& moveId) {
+    return !gen::in(gen::kNoStab, moveId);
 }
 
 }  // namespace battle

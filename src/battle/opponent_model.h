@@ -120,6 +120,10 @@ SampledOpponent sampleRoleSet(const std::string& species, const data::RandbatsRo
                               const std::string& teraType, const std::vector<std::string>& seed,
                               const TeamDetails& team, const data::Dex& dex, std::mt19937& rng);
 
+// False for the damaging moves on the generator's NO_STAB list (Dragon Tail,
+// Sucker Punch, U-turn, ...): it never picks one to satisfy a STAB or tera rule.
+bool countsTowardStabRules(const std::string& moveId);
+
 // Samples concrete species+sets for the opponent's unrevealed team slots so
 // the search can treat their bench as real switch targets instead of a flat
 // hidden-count eval term. The species prior is the generator's: a base

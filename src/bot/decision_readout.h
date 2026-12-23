@@ -7,8 +7,8 @@
 
 namespace bot {
 
-// Which stage of the per-turn pipeline (CLAUDE.md "The per-turn decision
-// pipeline") produced the decision. Logged as `stage` next to the prose
+// Which stage of the per-turn pipeline (docs/pipeline.md)
+// produced the decision. Logged as `stage` next to the prose
 // `reason`; tools filter on the id, humans read the string.
 enum class Stage {
     Wait,               // request said wait

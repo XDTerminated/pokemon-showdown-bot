@@ -152,7 +152,7 @@ struct RandbatsRole {
     std::vector<std::string> abilities;  // display names
     // Parallel to `abilities` when data/gen9_role_abilities.json has this
     // species-role (the generator's empirical per-role marginal, sampled by
-    // tools/gen_sample.js); empty = uniform.
+    // tools/js/gen_sample.js); empty = uniform.
     std::vector<double> abilityWeights;
     std::vector<std::string> items;  // display names
     StatSpread evs;

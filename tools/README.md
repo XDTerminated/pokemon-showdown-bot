@@ -5,7 +5,7 @@ scripts in the Claude session scratchpad; consolidated 2026-08 with
 parameterized paths (every script takes its inputs as arguments; the
 ops scripts keep the last paired run's values as documented defaults).
 
-## C++ (built by CMake)
+## C++: tools/cpp/ (built by CMake)
 
 - `replay_extract.cpp` — replay JSONs -> imitation-learning rows (schema 2:
   full-roster bench, forced-switch flags).
@@ -101,9 +101,8 @@ ops scripts keep the last paired run's values as documented defaults).
   `python tools/audit/sprt.py --wins W --losses L [--p0 0.5] [--p1 0.55 |
   --elo1 35] [--alpha 0.05] [--beta 0.05] [--plan]` or `--log <bot log>`.
   Prints `SPRT: ... -> continue|H0|H1`; exit code 0/1/2 so a wrapper can
-  stop a run. Hooked into `ab/run-ab.ps1 -Sprt` (pool leg stops at the
-  boundary) and `tools/ops/paired-watcher.ps1 -Sprt` (paired run stops
-  only on OPPOSITE verdicts on the two sides). Boundaries are fixed by
+  stop a run. Hooked into `tools/ops/run_ab.py --sprt` (pool leg stops at the 
+  boundary). Boundaries are fixed by
   alpha/beta BEFORE the run: that is what makes early stopping legitimate
   (fix10 postmortem — no peeking and stopping on a spike).
 - `conditionals.py` — endgame (reach<=3, 2v1-ahead, true 1v1) and lead
@@ -124,9 +123,9 @@ ops scripts keep the last paired run's values as documented defaults).
 - `calibrate_winprob.py` — fits the logistic P(win) calibration
   (`src/bot/eval/win_prob.h`) from a decisions.jsonl:
   `python tools/ml/calibrate_winprob.py --decisions decisions.jsonl
-  [--out ml/calibration.json]`. Prints held-out AUC/logloss, the calibration
+  [--out tools/ml/calibration.json]`. Prints held-out AUC/logloss, the calibration
   curve, probability-unit threshold derivations (tera gate, sack, churn) and
-  a paste-ready C++ snippet. Formerly `ml/calibrate.py`.
+  a paste-ready C++ snippet.
 - The leaf-net distillation pipeline (`distill_leaf.py` / `export_leaf_net.py`,
   `src/bot/eval/leaf_eval.*`, `leaf_net.h`, `win_prob_net.h`) was removed
   from the tree in Step 2 of the 2026-08-26 master plan; lane closed by
@@ -164,6 +163,8 @@ ops scripts keep the last paired run's values as documented defaults).
   alone was measured -46 Elo (paired v5): change the objective, not the
   volume.
 
-## PowerShell: tools/ops/
+## tools/ops/, tools/data/, tools/js/
 
-Paired-run launcher and stop-loss watcher; see `tools/ops/README.md`.
+Matches and frozen builds: `ops/README.md`. Game data and replays:
+`data/README.md`. `js/gen_sample.js` samples Showdown's own team generator and
+`js/simcheck.js` prints server-derived damage vectors.

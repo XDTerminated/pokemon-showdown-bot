@@ -21,6 +21,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
@@ -308,7 +309,8 @@ using MoveList = FixedVec<MoveId, kMaxMoveUnion>;
 using MoveList4 = FixedVec<MoveId, 4>;
 
 inline bool startsWith(const std::string& s, const char* prefix) {
-    return s.rfind(prefix, 0) == 0;
+    // Inline first-character test: the calc asks this for every hit.
+    return s[0] == prefix[0] && s.compare(0, std::strlen(prefix), prefix) == 0;
 }
 inline bool containsStr(const std::string& s, const char* fragment) {
     return s.find(fragment) != std::string::npos;

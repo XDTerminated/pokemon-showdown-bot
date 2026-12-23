@@ -13,6 +13,8 @@
 #include "battle/calc.h"
 #include "battle/request.h"
 #include "bot/agent/sack.h"
+#include "bot/decision_readout.h"
+#include "bot/search/mcts.h"
 #include "bot/search/search_internal.h"
 #include "data/dex.h"
 
@@ -86,5 +88,11 @@ inline void applyProteanType(Combatant& attacker, const battle::ObservedPokemon&
     }
     attacker.types = {move.type};
 }
+
+// The per-world root tables of a search, for the decision log.
+void fillMctsTable(DecisionReadout& out,
+                   const std::vector<std::vector<mcts::PolicyEntry>>& policies,
+                   const std::vector<unsigned>& seeds, const std::vector<int>& iterations,
+                   const std::vector<double>& weights);
 
 }  // namespace bot

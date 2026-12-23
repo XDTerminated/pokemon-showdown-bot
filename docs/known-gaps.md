@@ -203,11 +203,9 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
 - **login.cpp's guest path hardcodes the action URL** (ignores
   `cfg.login_url`) — by design; irrelevant to production (guest accounts,
   default URL).
-- **Data drift**: the sets file is refreshed by `scripts/update-data.ps1`
-  and the bot warns at >45 days, but the monthly Task Scheduler
-  registration (`scripts/schedule-update-data.ps1`) still needs one human
-  run — open. `typechart.json` is hand-written, not fetched (correct
-  today).
+- **Data drift**: the sets file is refreshed by hand with
+  `tools/data/update_data.py`; the bot warns at >45 days — open.
+  `typechart.json` is hand-written, not fetched (correct today).
 
 ## Opponent model (`src/battle/opponent_model.*`, `smart_agent_worlds.cpp`)
 

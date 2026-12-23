@@ -1,9 +1,9 @@
 // sampler_check — the bot's opponent-model sampler measured against the real
-// generator (Step 3 "sampler validation", docs/sampler-validation-*.md).
+// generator (Step 3 "sampler validation", docs/internal/sampler-validation-*.md).
 //
 //   sampler_check <data-dir> <gen_sample.json> [draws-per-role=200] [out.json]
 //
-// gen_sample.json is tools/gen_sample.js's output: per (species, role name)
+// gen_sample.json is tools/js/gen_sample.js's output: per (species, role name)
 // the concrete sets a 30k-team run of the vendored generator produced. For
 // every (species, role name) with >= minSets generator sets the tool draws N
 // sets from battle::sampleRoleSet (a fresh team, an unrevealed tera drawn

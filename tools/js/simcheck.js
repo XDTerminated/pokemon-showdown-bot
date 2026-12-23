@@ -1,18 +1,18 @@
 // simcheck.js — server-derived damage vectors for tests/calc_test.cpp.
 //
-// Boots the VENDORED Showdown sim (ab/server/pokemon-showdown, built to dist/)
+// Boots the VENDORED Showdown sim (local/server/pokemon-showdown, built to dist/)
 // and prints the min/max damage of chosen matchups with the roll pinned to 85
 // and 100, crits disabled and every other chance event forced to succeed:
 // gen9customgame, L80 unless stated, 85 EV / 31 IV / neutral nature — the
 // randbats spread. The numbers in the "step1/calc" block of calc_test.cpp and
-// the M2/M3/M4 findings of docs/mechanics-audit-2026-08-26.md come from here.
+// the M2/M3/M4 findings of docs/internal/mechanics-audit-2026-08-26.md come from here.
 //
-//   node tools/simcheck.js            (from the repo root; needs the ab/ server)
-//   VERBOSE=1 node tools/simcheck.js  (also dumps the last log lines per case)
+//   node tools/js/simcheck.js            (from the repo root; needs local/server)
+//   VERBOSE=1 node tools/js/simcheck.js  (also dumps the last log lines per case)
 //
 // Numbers the sim prints are clipped at the target's max HP when the hit KOs
 // (Chien-Pao 259, Abomasnow 275): the calc's raw max is >= those.
-const path = require('path').resolve(__dirname, '../ab/server/pokemon-showdown/dist/sim');
+const path = require('path').resolve(__dirname, '../../local/server/pokemon-showdown/dist/sim');
 const { Battle } = require(path);
 
 function mon(species, opts = {}) {

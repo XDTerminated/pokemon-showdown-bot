@@ -4,6 +4,7 @@
 #include <cmath>
 #include <random>
 
+#include "bot/search/learned_eval.h"
 #include "bot/search/search_internal.h"
 
 namespace bot::search {
@@ -13,7 +14,7 @@ namespace {
 using battle::calc::DamageContext;
 using battle::calc::DamageEstimate;
 
-// --- poke-engine evaluator weights (see docs/strategy.md) ---
+// --- poke-engine evaluator weights (see docs/internal/archive/strategy.md) ---
 constexpr double kAlive = 30, kHasItem = 10;
 constexpr double kHidden = EvalScale::kHidden;  // hidden = alive+hp+item
 constexpr double kSR = 10, kSpikesLayer = 7, kTSpikes = 7, kWeb = 25;
@@ -296,6 +297,14 @@ bool uselessMove(const SimState& s, bool ours, data::MoveId moveId, const data::
     // into a Magic Bounce target comes straight back at the user: never a
     // useful click (the sim reflects it too; this keeps it out of the tree).
     if (m->reflectable && target.c.ability == "magicbounce") return true;
+
+    if (root.trustSearch && (m->heals || m->selfBoostSum > 0)) {
+        if (m->heals) return user.c.hpPercent >= 100;
+        const auto& b = user.c.boosts;
+        return (m->selfBoostAtk <= 0 || b.atk >= 6) && (m->selfBoostSpa <= 0 || b.spa >= 6) &&
+               (m->selfBoostDef <= 0 || b.def >= 6) && (m->selfBoostSpd <= 0 || b.spd >= 6) &&
+               (m->selfBoostSpe <= 0 || b.spe >= 6);
+    }
 
     // What incoming damage does the user face this turn? Setup and recovery
     // while losing the race were clicked ~10 times across the audited games.
@@ -621,7 +630,15 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth, const Roo
 }  // namespace
 
 double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx) {
+    if (ctx.learnedEval && s.us.hiddenCount == 0 && s.them.hiddenCount == 0) {
+        return learnedEval(s, dex);
+    }
     double score = sideScore(s.us, dex) - sideScore(s.them, dex);
+    if (ctx.teraDear) {
+        score -= (EvalScale::kTeraDear - EvalScale::kTeraUsed) *
+                 (static_cast<int>(s.us.teraUsed) - static_cast<int>(s.them.teraUsed));
+    }
+    if (ctx.leanEval) return score;
     // Their active's root union flags (their bench mons' via ctx.them(i)).
     const ThreatFlags& oppTf = ctx.them(s.them.active);
 

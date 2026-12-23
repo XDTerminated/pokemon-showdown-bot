@@ -27,7 +27,7 @@ void handleSignal(int) {
 // The randbats sets change with every Showdown update; a bot modelling
 // last month's sets mispredicts levels and movepools (the 2026-08-26
 // mechanics audit found 6 levels + 6 movepools stale after 25 days).
-// scripts/update-data.ps1 refreshes them; this only nags.
+// tools/data/update_data.py refreshes them; this only nags.
 constexpr int kDataMaxAgeDays = 45;
 
 void warnIfDataStale(const std::string& dataDir) {
@@ -40,7 +40,7 @@ void warnIfDataStale(const std::string& dataDir) {
     const auto days = std::chrono::duration_cast<std::chrono::hours>(age).count() / 24;
     if (days > kDataMaxAgeDays) {
         std::cerr << "[data] WARNING: " << path.string() << " is " << days << " days old (limit "
-                  << kDataMaxAgeDays << "); run scripts/update-data.ps1\n";
+                  << kDataMaxAgeDays << "); run tools/data/update_data.py\n";
     }
 }
 

@@ -84,15 +84,15 @@ inline int mvPop(const std::string& moveId) {
 // in the order above. Clipped logit of the MLP probability, exactly
 // im2_train.py: scores = log(max(p,1e-9)) - log(max(1-p,1e-9)).
 inline double policyScoreNet(const double* feat) {
+    // Feature-major so the 32 hidden units accumulate side by side (the
+    // compiler vectorizes it); each unit still adds its terms in order.
     double h1[32];
-    for (int j = 0; j < 32; ++j) {
-        double a = kB1[j];
-        for (int i = 0; i < kFeatures; ++i) {
-            const double x = (feat[i] - kScalerMean[i]) / kScalerScale[i];
-            a += x * kW1[i * 32 + j];
-        }
-        h1[j] = a > 0 ? a : 0;
+    for (int j = 0; j < 32; ++j) h1[j] = kB1[j];
+    for (int i = 0; i < kFeatures; ++i) {
+        const double x = (feat[i] - kScalerMean[i]) / kScalerScale[i];
+        for (int j = 0; j < 32; ++j) h1[j] += x * kW1[i * 32 + j];
     }
+    for (int j = 0; j < 32; ++j) h1[j] = h1[j] > 0 ? h1[j] : 0;
     double z = kB2[0];
     for (int i = 0; i < 32; ++i) z += h1[i] * kW2[i];
     const double p = 1.0 / (1.0 + std::exp(-z));

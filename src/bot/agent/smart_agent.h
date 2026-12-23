@@ -23,7 +23,7 @@ class OpponentBelief;
 
 namespace bot {
 
-// The decision agent: the per-turn pipeline CLAUDE.md documents (forced
+// The decision agent: the per-turn pipeline docs/pipeline.md documents (forced
 // situations -> guaranteed-KO shortcut -> priority finisher -> sack logic
 // -> stochastic endgame solver -> chance-free solver -> MCTS over sampled
 // opponent worlds -> emission discipline), built on the randbats strategy
@@ -278,6 +278,11 @@ private:
     const battle::OpponentBelief* beliefOf(const battle::ObservedPokemon& mon,
                                            const battle::BattleState& state) const;
     std::string pickSwitch(const battle::Request& req, const battle::BattleState& state);
+    // gate_search_replacement: the same decision by MCTS over sampled worlds;
+    // "" when the position does not qualify (pickSwitch's score decides).
+    std::string searchSwitch(const battle::Request& req, const battle::BattleState& state);
+    // The gate-driven fields every search context of a decision carries.
+    void applyGates(search::RootContext& ctx) const;
     // Calibrated P(win) (win_prob.h) at the CURRENT decision context — alive
     // counts (opponent side includes hidden slots), both actives' HP %, turn,
     // hidden count, hazard scores — with search value v.

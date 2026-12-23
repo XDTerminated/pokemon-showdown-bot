@@ -13,7 +13,7 @@ Sources (both enabled by default):
 Politeness: hard-limited to <= 2 requests/sec, retries with exponential backoff,
 never re-fetches anything already downloaded or already rejected.
 
-Resumable: replays land in ml/corpus/<id>.json, an append-only manifest.jsonl
+Resumable: replays land in local/corpus/replays/<id>.json, an append-only manifest.jsonl
 records id/players/rating/turns/uploadtime, and rejected.jsonl records ids we
 fetched (or decided against) so reruns skip them.
 
@@ -33,7 +33,7 @@ import time
 import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                "tools", "audit"))
+                                "audit"))
 from fetch import fetch_bytes  # noqa: E402
 
 REPLAY_BASE = "https://replay.pokemonshowdown.com"
@@ -41,7 +41,8 @@ LADDER_URL = "https://pokemonshowdown.com/ladder/{fmt}.json"
 USER_AGENT = "ps-bot-ml-scraper/0.1 (research corpus; polite: <=2 req/s)"
 MIN_INTERVAL = 0.51  # seconds between requests -> < 2 req/s
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))), "local", "corpus")
 
 
 # ----------------------------------------------------------------------------
@@ -107,7 +108,7 @@ def iter_search(params: dict, max_pages: int = 0):
 
 class Corpus:
     def __init__(self, root: str):
-        self.dir = os.path.join(root, "corpus")
+        self.dir = os.path.join(root, "replays")
         os.makedirs(self.dir, exist_ok=True)
         self.manifest_path = os.path.join(root, "manifest.jsonl")
         self.rejected_path = os.path.join(root, "rejected.jsonl")

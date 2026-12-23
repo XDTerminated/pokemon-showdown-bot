@@ -80,7 +80,9 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         // the K sampled worlds, on the active mon only, so their real
         // current typing dominates the aggregated policy (audit: a
         // speculative defensive tera flipped our move choice twice).
-        if (w == 0 && !world.them.teraUsed && i == world.them.active && obs.teraType.empty() &&
+        // gate_opp_tera: any revealed mon, in every world.
+        if ((gates_.oppTera || (w == 0 && i == world.them.active)) && !world.them.teraUsed &&
+            obs.teraType.empty() &&
             !p.possibleTeraTypes.empty()) {
             mon.pendingTeraType =
                 data::typeFromName(p.possibleTeraTypes[std::uniform_int_distribution<size_t>(

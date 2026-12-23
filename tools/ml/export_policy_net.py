@@ -194,7 +194,7 @@ def main():
     out.append(
         "// A missing entry means count 0 — exactly the featurizer's"
         " missing-key\n"
-        "// fallback (tools/policy_featurize.cpp) for pairs unseen in"
+        "// fallback (tools/cpp/policy_featurize.cpp) for pairs unseen in"
         " training:\n"
         "// pr_sp_act_log = log1p(0) = 0, pr_sp_act_freq = 0/(1+tot),\n"
         "// pr_sw_target_pop / pr_mv_pop = 0. No leave-one-out at inference\n"

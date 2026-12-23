@@ -397,7 +397,7 @@ inline double leafSigmoid(double evalDelta) {
 // DIFFERENCE; mixing scales here is precisely the fix10 failure mode).
 inline double leafValue(const SimState& s, const data::Dex& dex, const RootContext& ctx,
                         double rootEval) {
-    return leafSigmoid(evaluate(s, dex, ctx) - rootEval);
+    return leafSigmoid(evaluate(s, dex, ctx) - ctx.rootCentre * rootEval);
 }
 
 }  // namespace bot::search

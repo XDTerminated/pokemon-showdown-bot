@@ -15,7 +15,7 @@ nlohmann::json loadJsonFile(const std::string& path) {
     std::ifstream file(path);
     if (!file) {
         throw std::runtime_error("Could not open data file '" + path +
-                                 "'. Run scripts/update-data.ps1 to download game data.");
+                                 "'. Run tools/data/update_data.py to download game data.");
     }
     nlohmann::json j;
     try {
@@ -318,7 +318,7 @@ void Dex::loadRandbats(const std::string& dataDir) {
         RandbatsSet set;
         set.level = entry.value("level", 0);
         // "roles" is a LIST of {"role": name, ...} since 2026-08-26
-        // (scripts/merge_randbats.py: duplicate role names such as
+        // (tools/data/merge_randbats.py: duplicate role names such as
         // Forretress's two Bulky Supports stay separate sets, as in the
         // generator's own sets.json); the older pkmn shape — an OBJECT keyed
         // by role name — still loads. .items() must be called on an lvalue:

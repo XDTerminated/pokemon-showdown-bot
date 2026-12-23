@@ -15,7 +15,7 @@ Output shape (read by src/data/dex.cpp): the pkmn shape, except that
 "evs"?, "ivs"?} so duplicate role names survive. dex.cpp also still reads
 the old object shape.
 
-    python scripts/merge_randbats.py --sets sets.json --pkmn pkmn.json \
+    python tools/data/merge_randbats.py --sets sets.json --pkmn pkmn.json \
         --out data/gen9randombattle.json
 """
 import argparse

@@ -223,7 +223,7 @@ struct SimMon {
     bool transformed = false;
     battle::calc::Stats preTransformStats;
     data::TypeList preTransformTypes;
-    data::MoveList preTransformMoves;
+    data::MoveList4 preTransformMoves;
     data::AbilityId preTransformAbility;
     // Battle Bond fired (once per battle): +1 Atk / SpA / Spe on a KO.
     bool bondTriggered = false;
@@ -273,6 +273,9 @@ struct SimSide {
     int auroraVeilTurns = 0;
     // Healing Wish / Lunar Dance: the next mon to enter is fully healed.
     bool healingWishPending = false;
+    // A living active owes a replacement (our own pivot move, asked at the
+    // root): the side's next decision is who comes in, like after a faint.
+    bool mustReplace = false;
 };
 
 // Live behavior profile of THIS opponent, derived by the agent from
@@ -371,6 +374,19 @@ struct RootContext {
     // choice nodes / a max-min enumeration) instead of the sim's greedy
     // pick. False = the shipped physics.
     bool treeReplacement = false;
+    bool leanEval = false;      // gate_lean_eval
+    bool uniformPrior = false;  // gate_uniform_prior
+    // gate_trust_search: only clicks that provably fail are kept out of the
+    // tree; the judgement calls (heal, boost, Rest, stall odds) are searched.
+    bool trustSearch = false;
+    bool ourPuct = false;   // gate_our_puct: OUR tree picks explore as tightly as theirs
+    // gate_root_centre: how much of the root's own eval a leaf is measured
+    // against. 1 = every root starts near 0.5 however lost or won it is;
+    // 0 = a leaf is the win chance of the position itself.
+    double rootCentre = 1.0;
+    bool learnedEval = false;  // gate_learned_eval: weights fitted to finished games
+    bool rootExplore = false;  // gate_root_explore: a quarter of root visits tour our rows
+    bool teraDear = false;  // gate_tera_dear: a spent tera costs kTeraDear at a leaf
     const ThreatFlags& them(size_t i) const {
         static const ThreatFlags none;
         return i < themFlags.size() ? themFlags[i] : none;
@@ -402,6 +418,7 @@ struct EvalScale {
     // Tera pricing: the spent-resource fee (poke-engine USED_TERA; 75
     // starved every tera line) and the first-to-tera discipline bonus.
     static constexpr double kTeraUsed = 25;
+    static constexpr double kTeraDear = 75;  // gate_tera_dear (poke-engine's price)
     static constexpr double kTeraFirst = 15;
     // Stake of one unrevealed opponent mon (alive + hp + item).
     static constexpr double kHidden = 140;
@@ -461,7 +478,7 @@ void resolvePendingReplacements(SimState& s, const data::Dex& dex);
                                                      const SimSide& side);
 
 // Static position evaluation, our-side minus their-side, using the
-// poke-engine weights from the strategy research (docs/strategy.md). `ctx`
+// poke-engine weights from the strategy research (docs/internal/archive/strategy.md). `ctx`
 // carries the root's union threat flags (production passes the sampled
 // world's; kNoRoot = nothing known beyond the concrete sets).
 [[nodiscard]] double evaluate(const SimState& s, const data::Dex& dex,

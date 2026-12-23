@@ -4,7 +4,7 @@
 (guaranteed KO, priority finisher, finish rules, root switch vetoes, scored
 sacks) or rewrite its answer (anti-churn, tera discipline, withdraw block).
 None of those stages had ever been A/B'd on or off
-(docs/architecture-review-2026-08-26.md F5). Every one now has a config
+(docs/internal/architecture-review-2026-08-26.md F5). Every one now has a config
 switch (`bot::Gates`, `src/bot/agent/gates.h`; parsed from `gate_*` keys
 in the config JSON; `SmartAgentOptions::gates` in code). The default of
 each flag IS the shipped behaviour, and since **fix36 (2026-09-06)** that
@@ -12,7 +12,7 @@ is no longer uniformly `true`: the guaranteed-KO shortcut and both finish
 rules measured null / negative on the results ledger below and ship
 **off** — the code stays behind the gate, so `gate_gko: true` +
 `gate_finish_rule: true` + `gate_finish_discipline: true` reproduces the
-fix35 bot exactly (golden pin `docs/golden-pins/fix36-gates_gko_finish.txt`).
+fix35 bot exactly (golden pin `docs/internal/golden-pins/fix36-gates_gko_finish.txt`).
 The "Shipped" column is the default; a config key overrides it.
 
 | Key | Stage | Shipped (fix36) | What `false` does |
@@ -26,7 +26,7 @@ The "Shipped" column is the default; a config key overrides it.
 | `gate_anti_churn` | 8, emission | `true` (ledger: off 31-29 but churn games lost more — kept) | A repeat switch (turnsSinceSwitch <= 1) is played whenever the search chose it; no calibrated-edge test. |
 | `gate_tera_rewrite` | 8, emission | `true` | The search's tera decision stands as chosen: no teraDiscipline clause chain, no sweep-denial forcing (clause logged as `search`). Shortcut/fallback paths (`withTera`) are unchanged — they have no search answer to rewrite. |
 | `gate_withdraw_block` | 8, emission | `true` | A search-chosen switch is never refused for giving up the only answer to a win-condition. |
-| `gate_belief` | 7, world sampling + root import | `false` | **`true`** (Step 7 live half, docs/belief-state-2026-08-27.md): the battle state keeps one live `OpponentBelief` per opponent mon (`BeliefTracker`: reveals, the Boots read, damage bands from their hits into our known active, turn order against our exact speed — never the click term); `sampleWorld` draws each revealed mon's (role, item, ability) from it instead of uniformly over the compatible roles (importance weight 1: the belief is the proposal, so Step 3's likelihood world weights read 1), and the root's item / ability pins read the belief's support — the single-candidate pin, the pessimistic Band / Specs / Life Orb guess over the belief-supported items, and the manager's Choice Scarf read replaced by a soft pin at P(Scarf) >= 0.5 (flagged `itemPessimistic`, re-drawn per world). `false` = the shipped behaviour, byte-identical (golden-replay dump unchanged; the state never builds a belief). `worldSets` is logged either way. |
+| `gate_belief` | 7, world sampling + root import | `false` | **`true`** (Step 7 live half, docs/internal/belief-state-2026-08-27.md): the battle state keeps one live `OpponentBelief` per opponent mon (`BeliefTracker`: reveals, the Boots read, damage bands from their hits into our known active, turn order against our exact speed — never the click term); `sampleWorld` draws each revealed mon's (role, item, ability) from it instead of uniformly over the compatible roles (importance weight 1: the belief is the proposal, so Step 3's likelihood world weights read 1), and the root's item / ability pins read the belief's support — the single-candidate pin, the pessimistic Band / Specs / Life Orb guess over the belief-supported items, and the manager's Choice Scarf read replaced by a soft pin at P(Scarf) >= 0.5 (flagged `itemPessimistic`, re-drawn per world). `false` = the shipped behaviour, byte-identical (golden-replay dump unchanged; the state never builds a belief). `worldSets` is logged either way. |
 
 Gates change nothing about what is logged: the `reason` string and the
 `stage` id of the decision log say which stage actually decided, so a gated
@@ -41,3 +41,41 @@ worlds), `gate_interior_rm` (regret matching at interior nodes),
 `gate_solver_hidden` (endgame solver per sampled world when an opponent mon
 is unrevealed). Each is a config key; `true` turns it on. They are research
 switches: the shipped defaults are the measured configuration.
+
+### Search-first flags (2026-12)
+
+**On by default since 2026-12-22:** `gate_lean_eval`, `gate_search_replacement`,
+`gate_trust_search`, `gate_firm_pick`, `gate_our_puct` and `gate_learned_eval`,
+with `sample_worlds` 32. The rest of this table is off. Set those six to
+`false` for the earlier hand-written rules; with `gate_trust_search` on, the
+individual rules in the table above stay off whatever their own key says.
+In code and tests the old set is `Gates::handRules()`, and `--gates hand` in
+`golden-replay` and `selfplay`.
+
+Against Foul Play at equal time (1 s a move, 400 games): 153-209 before the
+double-faint fix, 174-220 after it, 210-190 and then 185-202 with the learned
+score and 32 worlds: 395-392 together, level within about 25 Elo either way.
+
+Found by comparing decisions with Foul Play, a strong open-source bot that also
+searches without a neural network. Self-play records are the variant's wins
+first. A 1000-game match resolves about +/-22 Elo.
+
+| Key | What `true` changes | Self-play |
+|---|---|---|
+| `gate_lean_eval` | Positions score material, status, hazards and boosts only. Much faster per position. | 459-338 at a fixed 200 iterations, 256-243 at longer time |
+| `gate_search_replacement` | Our forced switches (a faint, our pivot move) are chosen by the search, not a hand-written score. | 546-453 |
+| `gate_trust_search` | The search's move is played: no switch vetoes, sacks, anti-churn, withdraw block, tera rewrite, priority finisher, or no-progress / recoil / repeat-Protect vetoes. Overrides those individual gates. | 539-456 |
+| `gate_firm_pick` | The root mix only draws among moves holding a 0.30 share or more (0.10 otherwise). | 530-462 |
+| `gate_our_puct` | Our side explores with PUCT and a flat prior, like the opponent's side, instead of UCB1. | 538-458 |
+| `gate_root_explore` | One root visit in four tours our moves in turn, so an early leader cannot starve the rest. | 481-515, no clear effect |
+| `gate_sleep_odds` | After its first lost turn, an inflicted sleep can end on any click instead of lasting a fixed turn more. | 501-496, no clear effect |
+| `gate_learned_eval` | Positions are scored with weights fitted to 11,600 finished self-play games (`tools/ml/fit_eval.py`), including the actives' damage and speed matchup. | 2094-1888 over two runs, about +18 Elo at equal iterations (roughly 15% slower) |
+| `gate_root_centre` | A number, default 1: leaves are scored relative to the current position. 0 scores the win chance of the position reached. | 0: 515-481; 0.5: 513-480; with the learned score 507-488. No clear effect |
+| `gate_opp_tera` | The opponent may terastallize any mon in every sampled world. | 507-486, no clear effect |
+| `gate_tera_dear` | Spending tera costs 75 eval points, not 25. | 501-496, no clear effect |
+| `gate_visit_pick` | The root plays by visit share instead of the regret-matching mix. | 465-528, then 501-494 with `gate_trust_search` |
+| `gate_uniform_prior` | Opponent moves lose the imitation prior. | 423-573, keep off |
+
+Worlds, at the same total iterations against 8 (32,000 a move): 2 worlds
+390-605, 4 worlds 468-526, 16 worlds 532-465, 32 worlds 503-491. Splitting the budget over more sampled opponent teams beats searching
+fewer of them deeper.

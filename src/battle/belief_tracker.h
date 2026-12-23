@@ -1,7 +1,7 @@
 #pragma once
 
 // The live half of the opponent belief state (master plan Step 7,
-// docs/belief-state-2026-08-27.md "Live wiring"): one OpponentBelief per
+// docs/internal/belief-state-2026-08-27.md "Live wiring"): one OpponentBelief per
 // opponent mon, owned by BattleState and fed from the same protocol lines
 // observe() consumes.
 //

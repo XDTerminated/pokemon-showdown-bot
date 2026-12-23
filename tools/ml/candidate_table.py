@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Flatten schema-2 decisions.jsonl rows into a candidate table (plumbing for
-the learning lanes of docs/learning-lanes.md; no training here).
+the learning lanes of docs/internal/learning-lanes.md; no training here).
 
 Since Step 2 every search decision logs its root candidate table:
 `candidates` = [{key, visits, mixProb, avgScore, worlds: [{visits, avgScore,
@@ -148,7 +148,7 @@ def mix_argmax(rows, weights=None):
 
 
 def belief_reweight_flip_rate(decisions, world_weights, baseline="logged"):
-    """The Step 7 decision-flip metric (docs/belief-state-2026-08-27.md):
+    """The Step 7 decision-flip metric (docs/internal/belief-state-2026-08-27.md):
     re-average every decision's per-world mixes by the weights an alternative
     world model assigns (`world_weights(rows) -> [w_0..w_K-1]` or None to skip
     the decision) and count how often the top row changes.
@@ -295,7 +295,7 @@ def report_flips(by):
         print(f"Dirichlet({conc}) noise control: {f}/{n} = {100 * rate:.1f}% flips")
     with_sets = sum(1 for rows in by.values() if rows[0]["worldSets"])
     print(f"decisions carrying worldSets: {with_sets}/{len(by)} "
-          f"(the belief reweighting needs them; see docs/belief-state-2026-08-27.md)")
+          f"(the belief reweighting needs them; see docs/internal/belief-state-2026-08-27.md)")
 
 
 if __name__ == "__main__":

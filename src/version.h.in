@@ -4,7 +4,7 @@
 // on EVERY build via the `bot_version` target — never edit the copy in the
 // build tree. BOT_GIT_HASH is `git rev-parse --short=12 HEAD` plus "-dirty"
 // when tracked files had uncommitted changes. `showdown-bot --version` prints
-// it, and the binary lineage in CLAUDE.md records it instead of hand-copied
+// it, and the binary lineage in docs/internal records it instead of hand-copied
 // SHA prefixes.
 #define BOT_VERSION "@PROJECT_VERSION@"
 #define BOT_GIT_HASH "@BOT_GIT_HASH@"

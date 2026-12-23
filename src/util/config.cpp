@@ -34,7 +34,7 @@ Config Config::load(const std::string& path) {
     cfg.agent = j.value("agent", "mcts");
     cfg.search_depth = j.value("search_depth", 2);
     cfg.search_time_ms = j.value("search_time_ms", 6000);
-    cfg.sample_worlds = j.value("sample_worlds", 8);
+    cfg.sample_worlds = j.value("sample_worlds", 32);
     cfg.search_iterations = j.value("search_iterations", 0);
     cfg.seed = j.value("seed", 0u);
     cfg.search_threads = j.value("search_threads", 1);
@@ -54,6 +54,19 @@ Config Config::load(const std::string& path) {
     cfg.gates.sharedTree = j.value("gate_shared_tree", false);
     cfg.gates.interiorRm = j.value("gate_interior_rm", false);
     cfg.gates.solverHidden = j.value("gate_solver_hidden", false);
+    cfg.gates.leanEval = j.value("gate_lean_eval", true);
+    cfg.gates.oppTera = j.value("gate_opp_tera", false);
+    cfg.gates.uniformPrior = j.value("gate_uniform_prior", false);
+    cfg.gates.trustSearch = j.value("gate_trust_search", true);
+    cfg.gates.ourPuct = j.value("gate_our_puct", true);
+    cfg.gates.learnedEval = j.value("gate_learned_eval", true);
+    cfg.gates.rootCentre = j.value("gate_root_centre", 1.0);
+    cfg.gates.rootExplore = j.value("gate_root_explore", false);
+    cfg.gates.sleepOdds = j.value("gate_sleep_odds", false);
+    cfg.gates.teraDear = j.value("gate_tera_dear", false);
+    cfg.gates.firmPick = j.value("gate_firm_pick", true);
+    cfg.gates.visitPick = j.value("gate_visit_pick", false);
+    cfg.gates.searchReplacement = j.value("gate_search_replacement", true);
     cfg.data_dir = j.value("data_dir", "data");
     cfg.challenge_user = j.value("challenge_user", "");
     if (j.contains("accept_from")) {
@@ -113,6 +126,15 @@ static const char* const kKnownKeys[] = {
     "gate_shared_tree",
     "gate_interior_rm",
     "gate_solver_hidden",
+    "gate_lean_eval",
+    "gate_opp_tera",
+    "gate_uniform_prior",
+    "gate_search_replacement",
+    "gate_visit_pick",
+    "gate_tera_dear",
+    "gate_our_puct",
+    "gate_firm_pick",
+    "gate_trust_search",
     "data_dir",
     "challenge_user",
     "accept_from",

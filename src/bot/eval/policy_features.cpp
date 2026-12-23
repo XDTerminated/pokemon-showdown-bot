@@ -127,6 +127,41 @@ double bestEffDamage(const ThreatTable& tt, const data::TypeList& defTypes, cons
     return best;
 }
 
+void setLiveContext(const DecisionView& v, DecisionContext& ctx) {
+    ctx.ourHp = std::max(0, v.actHpPct) / 100.0;
+    ctx.oppHp = std::max(0, v.oppHpPct) / 100.0;
+    ctx.ourBoosts = v.actBoostSum;
+    ctx.oppBoosts = v.oppBoostSum;
+    ctx.ourAlive = v.actAlive / 6.0;
+    ctx.oppAlive = v.oppAlive / 6.0;
+    ctx.turn = std::min(v.turn, 40) / 20.0;
+    ctx.hazOur = v.hazAct;
+    ctx.hazOpp = v.hazOpp;
+    ctx.ourStatusBad = v.actStatus.empty() ? 0.0 : 1.0;
+}
+
+void setLiveFeatures(const DecisionContext& ctx, const CandidateView& a, double* f) {
+    f[kOurHp] = ctx.ourHp;
+    f[kOppHp] = ctx.oppHp;
+    f[kOurBoosts] = ctx.ourBoosts;
+    f[kOppBoosts] = ctx.oppBoosts;
+    f[kOurAlive] = ctx.ourAlive;
+    f[kOppAlive] = ctx.oppAlive;
+    f[kTurn] = ctx.turn;
+    f[kHazOur] = ctx.hazOur;
+    f[kHazOpp] = ctx.hazOpp;
+    f[kOurStatusBad] = ctx.ourStatusBad;
+    if (a.isSwitch) {
+        f[kSwxOurHp] = ctx.ourHp;
+        f[kSwxOurBoosts] = ctx.ourBoosts;
+        f[kSwxHazOur] = ctx.hazOur;
+        f[kSwxTurn] = ctx.turn;
+        f[kSwxOurStatus] = ctx.ourStatusBad;
+        f[kSwTgtHp] = std::max(0, a.tgtHpPct) / 100.0;
+        f[kSwTgtStatus] = a.tgtStatus.empty() ? 0.0 : 1.0;
+    }
+}
+
 DecisionContext makeDecisionContext(const DecisionView& v, const data::Dex& dex) {
     DecisionContext ctx;
     ctx.actSid = util::toId(v.actSpecies);
@@ -138,16 +173,7 @@ DecisionContext makeDecisionContext(const DecisionView& v, const data::Dex& dex)
     ctx.stOurBestDmg = bestEffDamage(actTt, *ctx.oppTypes, dex);
     ctx.stOppThreatUs = bestEffDamage(*ctx.oppTt, *ctx.actTypes, dex);
 
-    ctx.ourHp = std::max(0, v.actHpPct) / 100.0;
-    ctx.oppHp = std::max(0, v.oppHpPct) / 100.0;
-    ctx.ourBoosts = v.actBoostSum;
-    ctx.oppBoosts = v.oppBoostSum;
-    ctx.ourAlive = v.actAlive / 6.0;
-    ctx.oppAlive = v.oppAlive / 6.0;
-    ctx.turn = std::min(v.turn, 40) / 20.0;
-    ctx.hazOur = v.hazAct;
-    ctx.hazOpp = v.hazOpp;
-    ctx.ourStatusBad = v.actStatus.empty() ? 0.0 : 1.0;
+    setLiveContext(v, ctx);
 
     // The acting side's opponent's last move: category flag plus the revealed
     // damaging type the switch-target features price incoming hits with.
@@ -165,17 +191,8 @@ void candidateFeatures(const DecisionContext& ctx, const CandidateView& a, const
                        const PriorTables& tables, double* out) {
     double* f = out;
     std::fill(f, f + pn::kFeatures, 0.0);
-    f[kOurHp] = ctx.ourHp;
-    f[kOppHp] = ctx.oppHp;
-    f[kOurBoosts] = ctx.ourBoosts;
-    f[kOppBoosts] = ctx.oppBoosts;
-    f[kOurAlive] = ctx.ourAlive;
-    f[kOppAlive] = ctx.oppAlive;
-    f[kTurn] = ctx.turn;
-    f[kHazOur] = ctx.hazOur;
-    f[kHazOpp] = ctx.hazOpp;
+    setLiveFeatures(ctx, a, f);
     f[kOppLastStatus] = ctx.oppLastStatus;
-    f[kOurStatusBad] = ctx.ourStatusBad;
     f[kStOurBestDmg] = ctx.stOurBestDmg;
     f[kStOppThreatUs] = ctx.stOppThreatUs;
 
@@ -226,14 +243,7 @@ void candidateFeatures(const DecisionContext& ctx, const CandidateView& a, const
         f[kSwDmgDelta] = candDmg - ctx.stOurBestDmg;
         f[kSwxOurBestDmg] = ctx.stOurBestDmg;
         f[kSwxOppThreatUs] = ctx.stOppThreatUs;
-        f[kSwxOurHp] = ctx.ourHp;
-        f[kSwxOurBoosts] = ctx.ourBoosts;
-        f[kSwxHazOur] = ctx.hazOur;
-        f[kSwxTurn] = ctx.turn;
-        f[kSwxOurStatus] = ctx.ourStatusBad;
         f[kSwxOppLastStatus] = ctx.oppLastStatus;
-        f[kSwTgtHp] = std::max(0, a.tgtHpPct) / 100.0;
-        f[kSwTgtStatus] = a.tgtStatus.empty() ? 0.0 : 1.0;
         if (ctx.oppRevKnown) {
             f[kSwOppRevmoveEff] = dex.effectiveness(ctx.oppLastMv->type, tgtTypes);
             f[kSwOppRevmoveKnown] = 1.0;

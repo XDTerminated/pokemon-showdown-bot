@@ -5,7 +5,15 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# "Warning-free" is the commit bar (CLAUDE.md); -DBOT_WERROR=ON makes the
+# Whole-program optimization in Release: the search's hot path crosses files
+# (mcts -> search_sim -> calc).
+include(CheckIPOSupported)
+check_ipo_supported(RESULT BOT_IPO OUTPUT BOT_IPO_LOG LANGUAGES CXX)
+if(BOT_IPO)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+endif()
+
+# "Warning-free" is the commit bar; -DBOT_WERROR=ON makes the
 # compiler enforce it. Opt-in so a new compiler version cannot break the
 # build of a frozen lineage binary.
 option(BOT_WERROR "Treat warnings as errors" OFF)
@@ -14,8 +22,34 @@ option(BOT_WERROR "Treat warnings as errors" OFF)
 # binaries never consult the environment inside the search.
 option(BOT_BENCH "Compile the getenv-driven benchmark instrumentation" OFF)
 
-find_package(ixwebsocket CONFIG REQUIRED)
-find_package(nlohmann_json CONFIG REQUIRED)
+# Dependencies: an installed package (vcpkg on Windows) wins; otherwise the
+# pinned sources are fetched into the build directory, so macOS / Linux need
+# nothing installed beyond a compiler, cmake and ninja.
+include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)  # fetched archives get extraction timestamps
+endif()
+find_package(nlohmann_json CONFIG QUIET)
+if(NOT nlohmann_json_FOUND)
+    FetchContent_Declare(nlohmann_json
+        URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+        URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
+        SYSTEM)
+    FetchContent_MakeAvailable(nlohmann_json)
+endif()
+find_package(ixwebsocket CONFIG QUIET)
+if(NOT ixwebsocket_FOUND)
+    # wss:// needs TLS: Secure Transport on macOS, OpenSSL on Linux.
+    set(USE_TLS ON CACHE BOOL "" FORCE)
+    set(USE_ZLIB ON CACHE BOOL "" FORCE)
+    set(IXWEBSOCKET_INSTALL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(ixwebsocket
+        GIT_REPOSITORY https://github.com/machinezone/IXWebSocket.git
+        GIT_TAG v11.4.6
+        GIT_SHALLOW TRUE
+        SYSTEM)
+    FetchContent_MakeAvailable(ixwebsocket)
+endif()
 
 if(MINGW)
     # mbedtls/ixwebsocket need these Win32 libs (sockets, cert store,
@@ -24,7 +58,7 @@ if(MINGW)
     set(CMAKE_CXX_STANDARD_LIBRARIES
         "${CMAKE_CXX_STANDARD_LIBRARIES} -lws2_32 -lcrypt32 -lbcrypt")
     # Statically link the GCC runtime into every target so the exes run
-    # without MSYS2 DLLs (ab/bin/ copies, plain cmd, the local A/B server).
+    # without MSYS2 DLLs (local/bin/ copies, plain cmd, the local A/B server).
     add_link_options(-static)
 endif()
 
@@ -49,6 +83,7 @@ add_library(bot_core STATIC
     src/bot/search/endgame.cpp
     src/bot/search/mcts.cpp
     src/bot/search/search.cpp
+    src/bot/search/learned_eval.cpp
     src/bot/search/search_sim.cpp
     src/data/dex.cpp
     src/data/ids.cpp
@@ -98,14 +133,19 @@ add_dependencies(showdown-bot bot_version)
 enable_testing()
 
 # One test target per suite, all linking bot_core. The data directory is
-# passed explicitly (argv[1]) so the suites do not depend on the cwd.
+# passed explicitly (argv[1]) so the suites do not depend on the cwd. It is a
+# frozen snapshot: fixtures name concrete sets, and the monthly refresh of
+# data/ must not break them.
+set(TEST_DATA ${CMAKE_SOURCE_DIR}/tests/data)
 function(bot_test name source)
     add_executable(${name} tests/${source})
     target_link_libraries(${name} PRIVATE bot_core)
-    add_test(NAME ${name} COMMAND ${name} ${CMAKE_SOURCE_DIR}/data)
+    add_test(NAME ${name} COMMAND ${name} ${TEST_DATA})
 endfunction()
 
 bot_test(dex-test dex_test.cpp)
+# The live data must load and pass the same loader checks.
+add_test(NAME dex-live-data-test COMMAND dex-test ${CMAKE_SOURCE_DIR}/data)
 bot_test(battle-state-test battle_state_test.cpp)
 bot_test(calc-test calc_test.cpp)
 bot_test(search-test search_test.cpp)
@@ -127,42 +167,42 @@ add_executable(battle-manager-test tests/battle_manager_test.cpp
     src/battle/battle_manager.cpp src/net/login.cpp src/net/login_session.cpp
     src/net/send_queue.cpp src/net/showdown_client.cpp)
 target_link_libraries(battle-manager-test PRIVATE bot_core ixwebsocket::ixwebsocket)
-add_test(NAME battle-manager-test COMMAND battle-manager-test ${CMAKE_SOURCE_DIR}/data)
+add_test(NAME battle-manager-test COMMAND battle-manager-test ${TEST_DATA})
 
-add_executable(replay-extract tools/replay_extract.cpp)
+add_executable(replay-extract tools/cpp/replay_extract.cpp)
 target_link_libraries(replay-extract PRIVATE bot_core)
 
-add_executable(policy-featurize tools/policy_featurize.cpp)
+add_executable(policy-featurize tools/cpp/policy_featurize.cpp)
 target_link_libraries(policy-featurize PRIVATE bot_core)
 
-add_executable(sim-fidelity tools/sim_fidelity.cpp)
+add_executable(sim-fidelity tools/cpp/sim_fidelity.cpp)
 target_link_libraries(sim-fidelity PRIVATE bot_core)
 
 # Deterministic decision dump for behaviour-preserving refactors (Step 2).
-add_executable(golden-replay tools/golden_replay.cpp)
+add_executable(golden-replay tools/cpp/golden_replay.cpp)
 target_link_libraries(golden-replay PRIVATE bot_core)
 
 # Opponent-model sampler vs the real generator's sample (Step 3).
-add_executable(sampler-check tools/sampler_check.cpp)
+add_executable(sampler-check tools/cpp/sampler_check.cpp)
 target_link_libraries(sampler-check PRIVATE bot_core)
 
 # Step 8 measurement tools: the full-game self-play driver (regression gate;
 # `--quick` is the ctest smoke) and the turn-model fidelity tool.
-add_executable(selfplay tools/selfplay.cpp)
+add_executable(selfplay tools/cpp/selfplay.cpp)
 target_link_libraries(selfplay PRIVATE bot_core)
 add_test(NAME selfplay-smoke COMMAND selfplay --data ${CMAKE_SOURCE_DIR}/data --quick)
 
-add_executable(turn-fidelity tools/turn_fidelity.cpp)
+add_executable(turn-fidelity tools/cpp/turn_fidelity.cpp)
 target_link_libraries(turn-fidelity PRIVATE bot_core)
 
-add_executable(think-calibration tools/think_calibration.cpp)
+add_executable(think-calibration tools/cpp/think_calibration.cpp)
 target_link_libraries(think-calibration PRIVATE bot_core)
 
 # Step 7 offline gate: the opponent belief state scored against the eventual
-# reveals of the replay corpus (docs/belief-state-2026-08-27.md).
-add_executable(belief-eval tools/belief_eval.cpp)
+# reveals of the replay corpus (docs/internal/belief-state-2026-08-27.md).
+add_executable(belief-eval tools/cpp/belief_eval.cpp)
 target_link_libraries(belief-eval PRIVATE bot_core)
 # Step 7 live half: the decision-flip metric of the belief's world weights on
 # corpus positions (pre-registered band 3-25%).
-add_executable(belief-flip tools/belief_flip.cpp)
+add_executable(belief-flip tools/cpp/belief_flip.cpp)
 target_link_libraries(belief-flip PRIVATE bot_core)

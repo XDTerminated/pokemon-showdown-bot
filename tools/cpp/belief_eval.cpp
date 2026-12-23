@@ -1,5 +1,5 @@
 // belief-eval: the offline gate of the opponent belief state (master plan
-// Step 7, docs/belief-state-2026-08-27.md).
+// Step 7, docs/internal/belief-state-2026-08-27.md).
 //
 // Walks every corpus replay from BOTH players' perspectives, keeps one
 // OpponentBelief per opponent mon updated turn by turn from the same

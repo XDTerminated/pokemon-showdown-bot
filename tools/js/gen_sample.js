@@ -2,33 +2,30 @@
 // truth for every set the opponent can be running) and write
 //
 //   1. a per-(species, role) list of concrete sets (moves / ability / item /
-//      tera / level / lead) — the oracle tools/sampler_check.cpp measures the
-//      bot's opponent-model sampler against (docs/sampler-validation-*.md);
+//      tera / level / lead) — the oracle tools/cpp/sampler_check.cpp measures the
+//      bot's opponent-model sampler against (docs/internal/sampler-validation-*.md);
 //   2. data/gen9_role_abilities.json — the empirical per-role ability
 //      frequencies the dex loads for every role that lists more than one
 //      ability (getAbility in teams.ts is a moves x team-details rule chain;
 //      its marginal per role is what the world sampler needs, and a table
 //      carries no porting risk).
 //
-//   node tools/gen_sample.js <teams> <sample.json> [<role_abilities.json>]
+//   node tools/js/gen_sample.js <teams> <sample.json> [<role_abilities.json>]
 //
-// Runs read-only against ab/server/pokemon-showdown/dist (build the server
+// Runs read-only against local/server/pokemon-showdown/dist (build the server
 // first). 30000 teams take ~1-2 minutes.
 const path = require('path');
 const fs = require('fs');
-// PSB_SERVER overrides the server checkout (a worktree has no ab/server).
-// The vendored server lives in the main checkout (git worktrees do not carry
-// ab/server); GEN_SERVER overrides the lookup.
-const local = path.resolve(__dirname, '../ab/server/pokemon-showdown');
+// GEN_SERVER overrides the server checkout.
 const root = process.env.GEN_SERVER ||
-  (fs.existsSync(local + '/dist/sim') ? local : 'C:/ProgramFolder/pokemon-showdown-bot/ab/server/pokemon-showdown');
+  path.resolve(__dirname, '../../local/server/pokemon-showdown');
 const { Teams, Dex } = require(root + '/dist/sim');
 
 const N = parseInt(process.argv[2] || '30000', 10);
 const outSample = process.argv[3];
 const outAbilities = process.argv[4];
 if (!outSample) {
-  console.error('usage: node tools/gen_sample.js <teams> <sample.json> [<role_abilities.json>]');
+  console.error('usage: node tools/js/gen_sample.js <teams> <sample.json> [<role_abilities.json>]');
   process.exit(2);
 }
 

@@ -1,5 +1,5 @@
 """The ONE HTTP fetcher (Step 4, Q19): replay downloads in session.py and the
-corpus scraper (ml/scrape.py) used to carry two 429-retry loops.
+corpus scraper (tools/data/scrape_replays.py) used to carry two 429-retry loops.
 
 fetch_bytes(url) GETs the url and returns the body; None on 404; raises the
 last error once `retries` attempts are spent. 429 / 5xx and network or

@@ -1,4 +1,10 @@
-# ML training-data scraper
+# Data scripts
+
+- `update_data.py` — refresh the game data in `data/` (run it about monthly);
+  `merge_randbats.py` is its merge step.
+- `scrape_replays.py` — the replay corpus, described below.
+
+## Replay scraper
 
 Collects a corpus of **public, high-rated `gen9randombattle` replays** from
 Pokémon Showdown for imitation learning. The downstream pipelines (policy
@@ -8,8 +14,8 @@ paired-run operations scripts in `tools/ops/`; see `tools/README.md`.
 ## Usage
 
 ```
-python ml/scrape.py --min-rating 1500 --max-count 2000
-python ml/scrape.py --stats            # corpus stats + rating histogram
+python tools/data/scrape_replays.py --min-rating 1500 --max-count 2000
+python tools/data/scrape_replays.py --stats            # corpus stats + rating histogram
 ```
 
 Options:
@@ -24,10 +30,10 @@ Options:
 | `--recent-pages` | `400` | listing pages to scan in the recent-replays sweep |
 | `--sources` | `ladder,recent` | which sources to use |
 
-The scraper is **resumable**: replays are written to `ml/corpus/<id>.json`
+The scraper is **resumable**: replays are written to `local/corpus/replays/<id>.json`
 (the full replay JSON, including `log` and `inputlog`), an append-only
-`ml/manifest.jsonl` records `id / players / rating / turns / uploadtime /
-format`, and `ml/rejected.jsonl` records ids that were **fetched** and then
+`local/corpus/manifest.jsonl` records `id / players / rating / turns / uploadtime /
+format`, and `local/corpus/rejected.jsonl` records ids that were **fetched** and then
 discarded (`404`, `private-or-empty`, `low-rating` when the full replay's
 rating fell below the cutoff) so reruns never re-request them. Listings that
 are skipped on the listing's own `rating` (unrated or below the cutoff)
@@ -96,14 +102,10 @@ Both players of a battle may be crawled, so ids are deduped globally.
 ## Corpus layout
 
 ```
-ml/
-  scrape.py
+local/corpus/
   manifest.jsonl        # one line per stored replay
   rejected.jsonl        # fetched-but-discarded ids (never re-requested)
-  corpus/<id>.json      # full replay JSON incl. log + inputlog
-  calibration.json      # output of tools/ml/calibrate_winprob.py
-  imitation_rows*.jsonl # replay-extract output (untracked since 2026-08-26;
-                        # the 2026-08 rows live in archive/ml/)
+  replays/<id>.json     # full replay JSON incl. log + inputlog
 ```
 
 The corpus itself is intentionally **not committed** (large, regenerable).

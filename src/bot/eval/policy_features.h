@@ -2,7 +2,7 @@
 // The ONE per-candidate feature builder for the im2 opponent-imitation
 // policy, shared by live inference (bot/eval/policy_prior.cpp scoring THEIR
 // candidate actions with the baked policy_net.h tables) and the offline
-// featurizer (tools/policy_featurize.cpp rebuilding training rows from
+// featurizer (tools/cpp/policy_featurize.cpp rebuilding training rows from
 // replay-extract schema-2 JSONL with train-split tables + leave-one-out
 // debias). The original Python build pipeline (im2_build.py) was lost and
 // the C++ featurizer was its hand-mirrored twin; keeping exactly one
@@ -111,6 +111,13 @@ struct DecisionContext {
 };
 
 DecisionContext makeDecisionContext(const DecisionView& v, const data::Dex& dex);
+
+// The two halves of the builders that depend on the live position (HP,
+// boosts, alive counts, turn, hazards, status) rather than on which species
+// and moves are involved. The live prior caches the species/move half per
+// matchup and refreshes these; both builders above call them too.
+void setLiveContext(const DecisionView& v, DecisionContext& ctx);
+void setLiveFeatures(const DecisionContext& ctx, const CandidateView& a, double* f);
 
 // Raw (unscaled) features for one candidate, in policy_net.h order. out
 // must hold kFeatureCount doubles; it is zero-filled first.

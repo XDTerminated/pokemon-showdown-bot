@@ -15,7 +15,7 @@
 #include "util/parallel.h"
 
 // Heuristic thresholds and weights come from the strategy research (see
-// docs/strategy.md): poke-env SimpleHeuristicsPlayer, poke-engine's
+// docs/internal/archive/strategy.md): poke-env SimpleHeuristicsPlayer, poke-engine's
 // evaluator, foul-play, and the Smogon randbats guides.
 
 namespace bot {
@@ -29,7 +29,12 @@ SmartAgent::SmartAgent(const data::Dex& dex, const SmartAgentOptions& opts)
       sampleWorlds_(std::max(1, opts.sampleWorlds)),
       searchIterations_(std::max(0, opts.searchIterations)),
       searchThreads_(std::max(0, opts.searchThreads)),
-      gates_(opts.gates) {}
+      gates_(opts.gates) {
+    if (gates_.trustSearch) {
+        gates_.priorityFinisher = gates_.rootSwitchVeto = gates_.scoredSack = false;
+        gates_.antiChurn = gates_.teraRewrite = gates_.withdrawBlock = false;
+    }
+}
 
 SmartAgent::SmartAgent(const data::Dex& dex, int searchDepth, bool useMcts, int searchTimeMs,
                        int sampleWorlds)
@@ -344,8 +349,14 @@ void importTimers(search::SimMon& m, const battle::MonTimers& t) {
     if (t.cantLastTurn && !m.encored) m.lastMove.clear();
 }
 
-void importSleep(search::SimMon& m, const battle::SleepTimer& s) {
+void importSleep(search::SimMon& m, const battle::SleepTimer& s, bool rollWake) {
     if (m.c.status != data::Status::Slp) return;
+    // The server's 1-3 lost turns leave a 1/3 then 1/2 chance to wake after
+    // the first and second: 0 with the status kept is the sim's per-click roll.
+    if (rollWake && !s.rest && (s.failed == 1 || s.failed == 2) && m.c.ability != "earlybird") {
+        m.sleepTurns = 0;
+        return;
+    }
     m.sleepTurns = sleepTurnsLeft(s, m.c.ability == "earlybird");
     if (m.sleepTurns == 0) m.c.status = data::Status::None;  // wakes for certain on its next click
 }
@@ -437,7 +448,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
             }
             if (m.moves.empty()) m.moves = slot.moves;
         }
-        importSleep(m, state.ourSleep(slot.ident));
+        importSleep(m, state.ourSleep(slot.ident), gates_.sleepOdds);
         if (slot.terastallized) sim.us.teraUsed = true;
         sim.us.mons.push_back(std::move(m));
     }
@@ -524,7 +535,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
             m.choiceLock = mon.lastMove;
         }
         if (mon.active) importTimers(m, mon.timers);
-        importSleep(m, mon.sleep);
+        importSleep(m, mon.sleep, gates_.sleepOdds);
         if (!mon.teraType.empty()) sim.them.teraUsed = true;
         if (&mon == opp) oppIdx = i;
         sim.them.mons.push_back(std::move(m));
@@ -663,6 +674,8 @@ void fillEndgameTable(DecisionReadout& out, const std::vector<search::EndgameRes
     }
 }
 
+}  // namespace
+
 // MCTS policies -> readout table: per-world visits / mean value / mix, the
 // row's visits and mix world-summed, avgScore visit-weighted — the same
 // aggregation the pick below uses.
@@ -688,8 +701,6 @@ void fillMctsTable(DecisionReadout& out,
     out.worldIterations = iterations;
 }
 
-}  // namespace
-
 std::string SmartAgent::choose(const battle::Request& req, const battle::BattleState& state) {
     predictCache_.clear();
     worldSets_.clear();
@@ -702,7 +713,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         readout_.decide(Stage::TeamPreview);
         return "default";
     }
-    if (req.forceSwitch) return pickSwitch(req, state);
+    if (req.forceSwitch) {
+        if (gates_.searchReplacement && useMcts_) {
+            if (std::string pick = searchSwitch(req, state); !pick.empty()) return pick;
+        }
+        return pickSwitch(req, state);
+    }
     if (req.moves.empty()) {
         readout_.stage = Stage::Bailout;
         readout_.reason = "bailout: no moves in request";
@@ -887,7 +903,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         }
         // Consecutive Protect very likely fails; a pending Wish makes a second
         // Wish fail outright (observed -fail losing a mon).
-        if ((option.id == "protect" || option.id == "wish") && state.ourLastMove() == option.id) {
+        if (((option.id == "protect" && !gates_.trustSearch) || option.id == "wish") &&
+            state.ourLastMove() == option.id) {
             continue;
         }
         // Hard no-op filters: clicks that provably do nothing from this
@@ -941,7 +958,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             }
             // selfPct > 0 guard: a zero-recoil estimate must never veto (the
             // old hpPercent-truncation bug made 0 >= 0 drop EVERY move).
-            if (selfPct > 0 && selfPct >= ourHp) continue;
+            if (selfPct > 0 && selfPct >= ourHp && !gates_.trustSearch) continue;
         }
         evals.push_back(e);
     }
@@ -971,7 +988,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // No-progress: drop the churned row — three turns of it moved nothing
     // while we bled (or they healed/boosted through it) — as long as any
     // other option remains.
-    if (noProgress && evals.size() > 1) {
+    if (noProgress && evals.size() > 1 && !gates_.trustSearch) {
         std::vector<MoveEval> kept;
         for (const auto& e : evals) {
             if (e.option->id != stuckMove) kept.push_back(e);
@@ -1382,7 +1399,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     search::SimState sim = buildRootSim(req, state, activeMoveIds, &ctx);
     // Step 7 (gate_tree_replacement): every sampled world's context copies
     // this, so MCTS and both solvers decide replacements / pivot targets.
-    ctx.treeReplacement = gates_.treeReplacement;
+    applyGates(ctx);
     const size_t activeIdx = sim.us.active;
 
     // Root switch veto: never generate a switch into a bench mon the opponent's
@@ -1653,12 +1670,12 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             // certain), so the pwin/tera/anti-churn plumbing below reads
             // endgame values like any search value.
             best.action = rows[pick].first;
-            best.value = search::probToEval(rootEval, rows[pick].second / solvedWorlds);
+            best.value = search::probToEval(gates_.rootCentre * rootEval, rows[pick].second / solvedWorlds);
             if (movePick >= 0) {
                 best.hasBestMove = true;
                 best.bestMove = rows[movePick].first;
                 best.bestMoveValue =
-                    search::probToEval(rootEval, rows[movePick].second / solvedWorlds);
+                    search::probToEval(gates_.rootCentre * rootEval, rows[movePick].second / solvedWorlds);
             }
             searchStage = stage;
             endgameDecided = true;
@@ -1740,7 +1757,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             search::Action action;
         };
         std::map<std::string, Agg> agg;
-        const int budget = std::max(200, searchTimeMs_ / sampleWorlds_);
+        const int budget = std::max(20, searchTimeMs_ / sampleWorlds_);
         double rootEvalSum = 0;
         // Sample every world, then draw every world's search seed, THEN
         // search: the agent's generator is consumed in a fixed order that
@@ -1861,10 +1878,10 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 std::vector<double> mixWs;
                 double mixTotal = 0;
                 for (const auto& [k, v] : agg) mixTotal += v.mixSum;
-                if (mixTotal > 0) {
+                if (mixTotal > 0 && !gates_.visitPick) {
                     for (const auto& [k, v] : agg) {
                         const double p = v.mixSum / mixTotal;
-                        if (p >= search::EvalScale::kMixFloor) {
+                        if (p >= (gates_.firmPick ? 0.30 : search::EvalScale::kMixFloor)) {
                             mixRows.push_back(&v);
                             mixWs.push_back(p);
                         }
@@ -1894,7 +1911,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             searchStage = readout_.mixedPick ? Stage::MctsMix : Stage::Mcts;
             // Map [0,1] win-prob back onto the eval scale (200 pts ~ certain).
             const double avg = pick->weight > 0 ? pick->scoreSum / pick->weight : 0.5;
-            best.value = search::probToEval(rootEval, avg);
+            best.value = search::probToEval(gates_.rootCentre * rootEval, avg);
             // Best non-switch entry for the anti-churn tiebreak below.
             const Agg* bestMovePick = nullptr;
             for (const auto& [k, v] : agg) {
@@ -1906,7 +1923,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                 best.bestMove = bestMovePick->action;
                 const double mAvg =
                     bestMovePick->weight > 0 ? bestMovePick->scoreSum / bestMovePick->weight : 0.5;
-                best.bestMoveValue = search::probToEval(rootEval, mAvg);
+                best.bestMoveValue = search::probToEval(gates_.rootCentre * rootEval, mAvg);
             }
         }
     }

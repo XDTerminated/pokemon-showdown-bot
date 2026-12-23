@@ -4,7 +4,7 @@
     python tools/ml/train_policy.py --features policy_feats.jsonl \
         --out policy_model.npz
 
-Input is tools/policy_featurize.cpp's output: one JSON object per human
+Input is tools/cpp/policy_featurize.cpp's output: one JSON object per human
 decision with the per-candidate 47-feature matrix (the SAME features live
 inference computes — bot/eval/policy_features.cpp), the chosen candidate's
 index and the train/test split (deterministic replay-id hash, whole games on

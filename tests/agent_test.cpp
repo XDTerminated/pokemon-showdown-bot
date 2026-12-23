@@ -41,14 +41,23 @@ static bool contains(const std::vector<std::string>& list, const std::string& v)
     return std::find(list.begin(), list.end(), v) != list.end();
 }
 
+// The hand-written rules the search replaced by default on 2026-12-22 (sacks,
+// no-progress, priority finisher ...). They still ship behind their gates, so
+// the checks that pin them run with the old set switched on.
+static bot::SmartAgentOptions handRules(int searchDepth = 2) {
+    bot::SmartAgentOptions o;
+    o.searchDepth = searchDepth;
+    o.gates = bot::Gates::handRules();
+    return o;
+}
+
 // The fix35 heuristic stages that fix36 gated OFF by default (docs/gates.md
 // results ledger): the guaranteed-KO shortcut and the two finish rules.
 // Every check that pins what those stages do (fire, or refuse to fire on a
 // veto) constructs its agent from this so the pin stays meaningful; a
 // default-constructed `SmartAgent(dex, 2)` is the shipped (gated-off) bot.
 static bot::SmartAgentOptions legacyGates(int searchDepth = 2) {
-    bot::SmartAgentOptions o;
-    o.searchDepth = searchDepth;
+    bot::SmartAgentOptions o = handRules(searchDepth);
     o.gates.gko = true;
     o.gates.finishRule = true;
     o.gates.finishDiscipline = true;
@@ -237,7 +246,7 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald"}, 80, false));
         req.team.push_back(makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 40, false));
-        bot::SmartAgent fresh(dex, 2);  // fresh sack memory
+        bot::SmartAgent fresh(dex, handRules());  // fresh sack memory
         fresh.seed(1);
         CHECK(fresh.choose(req, state) == "switch 4");
         CHECK(fresh.readout().stage == bot::Stage::Sack);
@@ -345,7 +354,7 @@ int main(int argc, char** argv) {
             "|switch|p2a: Foe|Garchomp, L80|100/100\n"
             "|move|p2a: Foe|Earthquake|p1a: Us\n";
         const battle::BattleState state = makeState(frame);
-        bot::SmartAgent agent(dex, 2);
+        bot::SmartAgent agent(dex, handRules());
         // Prime the churn counter to 0 with a forced switch...
         battle::Request forceReq;
         forceReq.forceSwitch = true;
@@ -362,6 +371,38 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
         const std::string choice = agent.choose(req, state);
         CHECK(choice.rfind("switch", 0) == 0);
+    }
+
+    // The shipped search leaves a lethal stay too: Blissey at 40% in front of a
+    // faster Garchomp's Earthquake, an immune Corviknight and more on the bench.
+    {
+        const battle::BattleState state = makeState(
+            ">battle-gen9randombattle-3\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100\n"
+            "|move|p2a: Foe|Earthquake|p1a: Us\n"
+            "|turn|9\n");
+        battle::Request req;
+        req.moves.push_back({"softboiled", 16, false});
+        req.moves.push_back({"seismictoss", 16, false});
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, false));
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled", "seismictoss"}, 40, true));
+        req.team.push_back(makeSlot(dex, "Corviknight", 80, {"bravebird", "roost"}, 100, false));
+        req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald", "slackoff"}, 100, false));
+        req.team.push_back(
+            makeSlot(dex, "Magnezone", 80, {"thunderbolt", "flashcannon"}, 100, false));
+        int switched = 0;
+        for (unsigned seed = 100; seed < 105; ++seed) {
+            bot::SmartAgentOptions o;
+            o.useMcts = true;
+            o.sampleWorlds = 32;
+            o.searchIterations = 2000;
+            o.seed = seed;
+            bot::SmartAgent agent(dex, o);
+            switched += agent.choose(req, state).rfind("switch", 0) == 0;
+        }
+        CHECK(switched >= 3);
     }
 
     // --- Recoil hard-veto: never PREFER a recoil move whose expected recoil
@@ -592,7 +633,12 @@ int main(int argc, char** argv) {
                     const data::MoveData* md = dex.move(m);
                     if (!md || md->category == data::MoveCategory::Status) continue;
                     ++poolAttacks;
-                    if (md->type == data::typeFromName(hm.teraType)) poolHasTeraAttack = true;
+                    // The generator never forces a NO_STAB move (Dragon Tail, Sucker
+                    // Punch, ...) in to satisfy the tera rule.
+                    if (md->type == data::typeFromName(hm.teraType) &&
+                        battle::countsTowardStabRules(m)) {
+                        poolHasTeraAttack = true;
+                    }
                 }
                 for (const auto& m : hm.moves) {
                     const data::MoveData* md = dex.move(m);
@@ -625,7 +671,7 @@ int main(int argc, char** argv) {
         CHECK(!bot::SmartAgent::teraGateBlocks(0.30, 1, false));
     }
 
-    // --- Fitted win-prob calibration (win_prob.h == ml/calibration.json):
+    // --- Fitted win-prob calibration (win_prob.h == tools/ml/calibration.json):
     // sanity anchors on the exact coefficients. ---
     {
         // Even opening (turn 1, 6v6 with 5 hidden, full HP, no hazards) sits
@@ -849,7 +895,7 @@ int main(int argc, char** argv) {
             "|faint|p1a: Us\n"
             "|turn|10\n";
         const battle::BattleState state = makeState(frame);
-        bot::SmartAgent agent(dex, 2);
+        bot::SmartAgent agent(dex, handRules());
 
         battle::Request first;
         first.forceSwitch = true;
@@ -869,7 +915,7 @@ int main(int argc, char** argv) {
         CHECK(agent.readout().stage == bot::Stage::SackRevenge);
 
         // A FRESH agent (no sack memory) would have fed Gengar instead.
-        bot::SmartAgent fresh(dex, 2);
+        bot::SmartAgent fresh(dex, handRules());
         CHECK(fresh.choose(second, state) == "switch 2");
     }
 
@@ -900,7 +946,7 @@ int main(int argc, char** argv) {
             "|faint|p1a: Us\n"
             "|turn|10\n";
         const battle::BattleState state = makeState(frame);
-        bot::SmartAgent agent(dex, 2);
+        bot::SmartAgent agent(dex, handRules());
 
         battle::Request first;
         first.forceSwitch = true;
@@ -928,7 +974,7 @@ int main(int argc, char** argv) {
         CHECK(agent.readout().stage == bot::Stage::SwitchPick);
 
         // A FRESH agent (no sack memory) would have fed Heatran instead.
-        bot::SmartAgent fresh18(dex, 2);
+        bot::SmartAgent fresh18(dex, handRules());
         CHECK(fresh18.choose(third, state) == "switch 2");
         CHECK(fresh18.readout().stage == bot::Stage::Sack);
     }
@@ -971,7 +1017,7 @@ int main(int argc, char** argv) {
             req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 100, false));
             return req;
         };
-        bot::SmartAgent agent(dex, 2);
+        bot::SmartAgent agent(dex, handRules());
         agent.choose(reqAt(90), makeState(frameAt(3)));  // record 1
         agent.choose(reqAt(70), makeState(frameAt(4)));  // record 2
         // Record 3 completes the pattern: same move 3x, opp HP flat, ours
@@ -1009,9 +1055,9 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, true));
         req.team.push_back(makeSlot(dex, "Dragapult", 80, {"dragondarts"}, 70, false));
         req.team.push_back(makeSlot(dex, "Landorus-Therian", 80, {"earthquake"}, 40, false));
-        bot::SmartAgent agent(dex, 2);
+        bot::SmartAgent agent(dex, handRules());
         for (int i = 0; i < 3; ++i) {
-            bot::SmartAgent fresh(dex, 2);  // fresh sack memory each try
+            bot::SmartAgent fresh(dex, handRules());  // fresh sack memory each try
             CHECK(fresh.choose(req, state) == "switch 2");
             CHECK(fresh.readout().stage == bot::Stage::Sack);
         }
@@ -1024,7 +1070,7 @@ int main(int argc, char** argv) {
         req2.team.push_back(makeSlot(dex, "Dragapult", 80, {"dragondarts"}, 70, false));
         req2.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 40, false));
         for (int i = 0; i < 3; ++i) {
-            bot::SmartAgent fresh(dex, 2);
+            bot::SmartAgent fresh(dex, handRules());
             CHECK(fresh.choose(req2, state) == "switch 2");
         }
     }
@@ -1107,7 +1153,7 @@ int main(int argc, char** argv) {
                    "|turn|" +
                    std::to_string(turn) + "\n";
         };
-        bot::SmartAgent agent2(dex, 2);
+        bot::SmartAgent agent2(dex, handRules());
         agent2.choose(req, makeState(frameHp(3, 60)));
         agent2.choose(req, makeState(frameHp(4, 80)));
         CHECK(agent2.choose(req, makeState(frameHp(5, 95))) != "move 2");
@@ -1257,7 +1303,7 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 60, false));
         req.team.push_back(makeSlot(dex, "Torkoal", 80, {"lavaplume"}, 40, false));
         for (int i = 0; i < 3; ++i) {
-            bot::SmartAgent fresh(dex, 2);
+            bot::SmartAgent fresh(dex, handRules());
             CHECK(fresh.choose(req, state).rfind("switch", 0) == 0);
             CHECK(fresh.readout().stage == bot::Stage::SackHold);
         }
@@ -1265,7 +1311,7 @@ int main(int argc, char** argv) {
         battle::Request breakable = req;
         breakable.team.push_back(makeSlot(dex, "Mienshao", 80, {"closecombat"}, 20, false));
         for (int i = 0; i < 3; ++i) {
-            bot::SmartAgent fresh(dex, 2);
+            bot::SmartAgent fresh(dex, handRules());
             fresh.choose(breakable, state);
             CHECK(fresh.readout().stage == bot::Stage::Sack);
         }
@@ -1787,8 +1833,14 @@ int main(int argc, char** argv) {
                 makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
             const battle::BattleState state =
                 makeState(endgameFrame("eg-lost", "Blissey", "Garchomp"));
-            bot::SmartAgent agent(dex, 2, /*useMcts=*/true, /*searchTimeMs=*/400,
-                                  /*sampleWorlds=*/2);
+            // Under the search-first default the useless-heal veto is off, so
+            // the Softboiled stall can outlast the solver's budget and fall to
+            // the MCTS: this contract is the veto's.
+            bot::SmartAgentOptions solverOpts = handRules();
+            solverOpts.useMcts = true;
+            solverOpts.searchTimeMs = 400;
+            solverOpts.sampleWorlds = 2;
+            bot::SmartAgent agent(dex, solverOpts);
             const std::string choice = agent.choose(lostReq, state);
             CHECK(!choice.empty());
             CHECK(bot::endgameStage(agent.readout().stage));
@@ -2041,18 +2093,18 @@ int main(int argc, char** argv) {
         req.moves.push_back({"playrough", 16, false});
         req.team.push_back(makeSlot(dex, "Azumarill", 80, {"aquajet", "playrough"}, 10, true));
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"softboiled"}, 100, false));
-        bot::SmartAgent awake(dex, 2);
+        bot::SmartAgent awake(dex, handRules());
         awake.choose(req, makeState(base + "|turn|1"
                                            "\n"));
         CHECK(awake.readout().stage == bot::Stage::PriorityFinisher);
         // Our own status rides on the request slot's condition, not the log.
         battle::Request sleeping = req;
         sleeping.team[0].condition += " slp";
-        bot::SmartAgent asleep(dex, 2);
+        bot::SmartAgent asleep(dex, handRules());
         asleep.choose(sleeping, makeState(base + "|turn|1"
                                                  "\n"));
         CHECK(asleep.readout().stage != bot::Stage::PriorityFinisher);
-        bot::SmartAgent subbed(dex, 2);
+        bot::SmartAgent subbed(dex, handRules());
         subbed.choose(req, makeState(base + "|-start|p2a: Foe|Substitute"
                                             "\n"
                                             "|turn|1"
@@ -3517,27 +3569,33 @@ int main(int argc, char** argv) {
         opts.useMcts = true;
         opts.sampleWorlds = 4;
         opts.searchIterations = 200;
-        opts.seed = 5;
-        bot::SmartAgent agent(dex, opts);
-        CHECK(!agent.choose(req, state).empty());
-        const bot::DecisionReadout& r = agent.readout();
-        CHECK(r.worldWeights.size() == 4);
-        double sum = 0, lo = 1e9, hi = 0;
-        for (double w : r.worldWeights) {
-            sum += w;
-            lo = std::min(lo, w);
-            hi = std::max(hi, w);
-        }
-        CHECK(std::fabs(sum - 4.0) < 1e-9);
-        CHECK(hi > lo);  // both Diancie roles were drawn across 4 worlds (2/3 vs 1)
-        for (const auto& row : r.candidates) {
-            double mix = 0;
-            for (size_t w = 0; w < row.worlds.size(); ++w) {
-                CHECK(row.worlds[w].worldWeight == r.worldWeights[w]);
-                mix += row.worlds[w].mixProb * r.worldWeights[w];
+        // Which seed draws both Diancie roles depends on the standard library's
+        // distributions, so several are tried; each must log consistent weights.
+        bool sawUnequalWeights = false;
+        for (unsigned seed = 5; seed < 13; ++seed) {
+            opts.seed = seed;
+            bot::SmartAgent agent(dex, opts);
+            CHECK(!agent.choose(req, state).empty());
+            const bot::DecisionReadout& r = agent.readout();
+            CHECK(r.worldWeights.size() == 4);
+            double sum = 0, lo = 1e9, hi = 0;
+            for (double w : r.worldWeights) {
+                sum += w;
+                lo = std::min(lo, w);
+                hi = std::max(hi, w);
             }
-            CHECK(std::fabs(mix - row.mixProb) < 1e-9);
+            CHECK(std::fabs(sum - 4.0) < 1e-9);
+            sawUnequalWeights = sawUnequalWeights || hi > lo;  // likelihoods 2/3 vs 1
+            for (const auto& row : r.candidates) {
+                double mix = 0;
+                for (size_t w = 0; w < row.worlds.size(); ++w) {
+                    CHECK(row.worlds[w].worldWeight == r.worldWeights[w]);
+                    mix += row.worlds[w].mixProb * r.worldWeights[w];
+                }
+                CHECK(std::fabs(mix - row.mixProb) < 1e-9);
+            }
         }
+        CHECK(sawUnequalWeights);
     }
 
     // --- Q5: the ONE sack policy (bot/agent/sack.h). Both former copies are
@@ -3661,6 +3719,38 @@ int main(int argc, char** argv) {
         all.gates.treeReplacement = all.gates.sharedTree = all.gates.interiorRm = true;
         const auto a1 = run(all), a2 = run(all);
         CHECK(a1.first == a2.first && a1.second.chosenKey == a2.second.chosenKey);
+    }
+
+    {
+        // Both actives fainted: gate_search_replacement still searches, with
+        // both replacements open at once, instead of falling to pickSwitch.
+        battle::BattleState state = makeState(
+            ">battle-gen9randombattle-1\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Garchomp, L80|100/100\n"
+            "|switch|p2a: Skarm|Skarmory, L80|100/100\n"
+            "|switch|p2a: Boom|Heatran, L80|100/100\n"
+            "|turn|9\n"
+            "|faint|p2a: Boom\n"
+            "|faint|p1a: Us\n");
+        CHECK(state.opponentActive() == nullptr);
+        battle::Request req;
+        req.forceSwitch = true;
+        req.team.push_back(makeSlot(dex, "Garchomp", 80, {"earthquake"}, 0, true));
+        req.team.push_back(makeSlot(dex, "Slowbro", 80, {"scald", "slackoff"}, 100, false));
+        req.team.push_back(makeSlot(dex, "Magnezone", 80, {"thunderbolt"}, 100, false));
+        bot::SmartAgentOptions o;
+        o.useMcts = true;
+        o.sampleWorlds = 4;
+        o.searchIterations = 200;
+        o.seed = 11;
+        o.searchThreads = 1;
+        o.gates.searchReplacement = true;
+        bot::SmartAgent agent(dex, o);
+        const std::string choice = agent.choose(req, state);
+        CHECK(choice == "switch 2" || choice == "switch 3");
+        CHECK(agent.readout().reason.rfind("search replacement", 0) == 0);
+        CHECK(agent.readout().worldIterations == std::vector<int>(4, 200));
     }
 
     return finishSuite("agent");

@@ -2509,7 +2509,7 @@ int main(int argc, char** argv) {
         CHECK(tie.solved && std::abs(tie.bestValue - 0.5) < 0.05);
     }
 
-    // ===== Step 1 simulator group (docs/master-plan-2026-08-26.md) =====
+    // ===== Step 1 simulator group (docs/internal/master-plan-2026-08-26.md) =====
     const Action kSplash{Action::Move, "splash", 0};
 
     // --- S3/M6: recoil and drain read the damage actually DEALT (clipped to

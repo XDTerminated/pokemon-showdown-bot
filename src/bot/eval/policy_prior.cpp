@@ -2,7 +2,7 @@
 // im2_build.py's semantics with "our" = the ACTING side (here: them) and
 // "opp" = their opponent (here: us). The per-candidate feature builder lives
 // in policy_features.cpp (ONE implementation, shared with the offline
-// featurizer tools/policy_featurize.cpp); this file owns the SimState ->
+// featurizer tools/cpp/policy_featurize.cpp); this file owns the SimState ->
 // DecisionView mapping and everything downstream of the net scores (softmax,
 // tendency reweight, uniform blend). Sim-side approximations, each set to the
 // value the training pipeline would have produced:
@@ -25,6 +25,8 @@
 #include "bot/eval/policy_prior.h"
 
 #include <algorithm>
+#include <unordered_map>
+#include <array>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -108,6 +110,54 @@ int aliveCount(const SimSide& side) {
     return n;
 }
 
+// The species/move half of the features, kept per matchup: a search asks for
+// the same few matchups at every node, and building them from the dex and
+// the count tables is most of the prior's cost.
+struct Matchup {
+    struct Candidate {
+        bool isSwitch = false;
+        uint32_t id = 0;  // move, or the switch target's species
+        double f[pn::kFeatures];
+    };
+    DecisionContext ctx;
+    bool threatened = false;
+    std::vector<Candidate> candidates;
+
+    Candidate* find(bool isSwitch, uint32_t id) {
+        for (Candidate& c : candidates) {
+            if (c.id == id && c.isSwitch == isSwitch) return &c;
+        }
+        return nullptr;
+    }
+};
+
+class MatchupCache {
+public:
+    using Key = std::array<uint32_t, 4>;  // actives, then their last moves
+    template <class Build>
+    Matchup& at(const Key& key, Build&& build) {
+        if (const auto it = map_.find(key); it != map_.end()) return it->second;
+        if (map_.size() >= kCap) map_.clear();
+        Matchup& m = map_[key];
+        build(m);
+        return m;
+    }
+
+private:
+    static constexpr size_t kCap = 4096;
+    struct Hash {
+        size_t operator()(const Key& k) const {
+            uint64_t h = 1469598103934665603ull;
+            for (const uint32_t v : k) {
+                h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+                h ^= h >> 32;
+            }
+            return static_cast<size_t>(h);
+        }
+    };
+    std::unordered_map<Key, Matchup, Hash> map_;
+};
+
 }  // namespace
 
 std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Action>& theirActions,
@@ -121,41 +171,60 @@ std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Ac
     const SimMon& act = s.them.mons[s.them.active];
     const SimMon& opp = s.us.mons[s.us.active];
 
+    // Only the live numbers here; the names are filled in when a matchup or
+    // candidate is seen for the first time (below).
     DecisionView view;
-    view.actSpecies = act.c.species.str();
     view.actHpPct = act.c.hpPercent;
     view.actStatus = std::string(data::statusName(act.c.status));
     view.actBoostSum = positiveBoostSum(act.c.boosts);
-    view.actLastMove = act.lastMove.str();
-    view.oppSpecies = opp.c.species.str();
     view.oppHpPct = opp.c.hpPercent;
     view.oppBoostSum = positiveBoostSum(opp.c.boosts);
-    view.oppLastMove = opp.lastMove.str();
     view.actAlive = aliveCount(s.them);
     view.oppAlive = aliveCount(s.us);
     view.turn = s.turn;
     view.hazAct = hazardScore(s.them.cond);
     view.hazOpp = hazardScore(s.us.cond);
-    const DecisionContext ctx = makeDecisionContext(view, dex);
-    const PriorTables& tables = bakedPriorTables();
+
+    static thread_local MatchupCache cache;
+    Matchup& matchup =
+        cache.at({act.c.species.h, opp.c.species.h, act.lastMove.h, opp.lastMove.h}, [&](Matchup& m) {
+            view.actSpecies = act.c.species.str();
+            view.actLastMove = act.lastMove.str();
+            view.oppSpecies = opp.c.species.str();
+            view.oppLastMove = opp.lastMove.str();
+            m.ctx = makeDecisionContext(view, dex);
+            m.threatened = speciesThreatens(view.oppSpecies, view.actSpecies, dex);
+        });
+    DecisionContext& ctx = matchup.ctx;
+    setLiveContext(view, ctx);
 
     std::vector<double> scores(n);
-    double f[pn::kFeatures];
     for (size_t ai = 0; ai < n; ++ai) {
         const Action& a = theirActions[ai];
         CandidateView cand;
-        if (a.kind == Action::Move) {
-            cand.isSwitch = false;
-            cand.moveId = a.moveId.str();
-        } else {
+        cand.isSwitch = a.kind != Action::Move;
+        uint32_t id = a.moveId.h;
+        if (cand.isSwitch) {
             const SimMon& tgt = s.them.mons[a.switchTo];
-            cand.isSwitch = true;
-            cand.tgtSpecies = tgt.c.species.str();
+            id = tgt.c.species.h;
             cand.tgtHpPct = tgt.c.hpPercent;
             cand.tgtStatus = std::string(data::statusName(tgt.c.status));
         }
-        candidateFeatures(ctx, cand, dex, tables, f);
-        scores[ai] = pn::policyScoreNet(f);
+        Matchup::Candidate* row = matchup.find(cand.isSwitch, id);
+        if (row != nullptr) {
+            setLiveFeatures(ctx, cand, row->f);
+        } else {
+            if (cand.isSwitch) {
+                cand.tgtSpecies = s.them.mons[a.switchTo].c.species.str();
+            } else {
+                cand.moveId = a.moveId.str();
+            }
+            row = &matchup.candidates.emplace_back();
+            row->isSwitch = cand.isSwitch;
+            row->id = id;
+            candidateFeatures(ctx, cand, dex, bakedPriorTables(), row->f);
+        }
+        scores[ai] = pn::policyScoreNet(row->f);
     }
 
     // Row softmax over the candidate set, then blend 35/65 with uniform (the
@@ -187,7 +256,7 @@ std::vector<double> opponentActionPriors(const SimState& s, const std::vector<Ac
     // switch mass below the v1 0.5 floor that kept us insuring against
     // pivots they never make. Non-threatened context, or no conditional
     // data: the v1 global-pivotRate path, unchanged.
-    const bool threatened = speciesThreatens(opp.c.species.str(), act.c.species.str(), dex);
+    const bool threatened = matchup.threatened;
     double swMult;
     if (threatened && prof.threatPivotRate >= 0) {
         const bool strong = prof.threatDecisions >= 10;

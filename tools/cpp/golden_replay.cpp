@@ -7,7 +7,7 @@
 // behaviour-identical iff their dumps are byte-identical:
 //
 //   golden-replay <data_dir> <out.txt> [--positions N] [--agent M] [--iters I]
-//                 [--gates tree,shared,rm,solverhidden,gko,finish]
+//                 [--gates hand,tree,shared,rm,solverhidden,gko,finish]
 //                 [--bench T [--benchpos K]]
 //
 // --gates: gate flags (docs/gates.md) turned ON for every stage that takes
@@ -16,7 +16,8 @@
 // gate_solver_hidden (the agent's stochastic-solver stage with an unrevealed
 // opponent slot); and the heuristic stages fix36 retired: gko = gate_gko,
 // finishrule / finishdiscipline / finish (both) = the finish rules, so
-// `--gates gko,finish` reproduces the fix35 agent. The flags-off dump is the
+// `--gates hand` is the agent before 2026-12-22 and `--gates hand,gko,finish`
+// the fix35 one. The flags-off dump is the
 // behaviour pin of the shipped tree; a flags-on dump pins that flag's
 // behaviour.
 //
@@ -88,6 +89,7 @@ int main(int argc, char** argv) {
                 const size_t comma = list.find(',', pos);
                 const std::string name =
                     list.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                if (name == "hand") gates = Gates::handRules();  // list it first
                 if (name == "tree") gates.treeReplacement = true;
                 if (name == "shared") gates.sharedTree = true;
                 if (name == "rm") gates.interiorRm = true;

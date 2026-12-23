@@ -99,134 +99,141 @@ constexpr int kMod2 = 8192;
 //   - the Dex: one dex per process; type chart and species data are static
 //   - SideConditions beyond reflect/lightScreen/auroraVeil: hazards never
 //     enter the damage formula
-// 64-bit word mixer (below); collisions are astronomically unlikely and accepted.
-thread_local uint64_t g_estimateCalls = 0;
-thread_local uint64_t g_estimateMemoHits = 0;
-thread_local std::unordered_map<uint64_t, DamageEstimate> g_damageMemo;
-constexpr size_t kDamageMemoCap = 1u << 20;  // hard bound; cleared per search too
+// 64-bit keys; collisions are astronomically unlikely and accepted.
+//
+// The table is direct-mapped: a colliding slot is overwritten and recomputed,
+// so eviction costs time and never changes a result.
+struct DamageMemo {
+    static constexpr size_t kSlots = 1u << 15;
+    struct Slot {
+        uint64_t key = 0;
+        DamageEstimate est;
+    };
+    std::vector<Slot> slots{kSlots};
+    // Matchup level: bestExpectedDamage of a whole move list.
+    struct BestSlot {
+        uint64_t key = 0;
+        double best = 0;
+    };
+    std::vector<BestSlot> bestSlots{kSlots};
+    uint64_t calls = 0;
+    uint64_t hits = 0;
+};
+DamageMemo& damageMemo() {
+    static thread_local DamageMemo memo;
+    return memo;
+}
 
-// Word-at-a-time mixer. Every step is a multiply-xorshift (the splitmix64
-// finalizer's shape) over the running state XOR the word: the boost
-// hash_combine form it replaced (h ^= w + C + (h<<6) + (h>>2)) has no
-// multiply, and with small-integer words (the POD state's enum / symbol
-// fields) two different combatants collided inside one search — golden
-// position 43 moved when the status word became an int. Verified against a
-// memo-off run (BOT_BENCH + CALC_MEMO_OFF): identical.
-struct Fnv1a {
+// Two words per step through a 64x64 -> 128 multiply folded back to 64 bits
+// (the wyhash construction). The compiler without a 128-bit type takes two
+// multiply-xorshift rounds instead.
+struct KeyMixer {
     uint64_t h = 1469598103934665603ull;
-    void word(uint64_t w) {
-        h = (h ^ w) * 0x9E3779B97F4A7C15ull;
-        h ^= h >> 29;
-        h *= 0xBF58476D1CE4E5B9ull;
-        h ^= h >> 32;
+    static uint64_t round(uint64_t x) {
+        x *= 0x9E3779B97F4A7C15ull;
+        x ^= x >> 29;
+        x *= 0xBF58476D1CE4E5B9ull;
+        return x ^ (x >> 32);
     }
-    void bytes(const void* p, size_t n) {
-        const unsigned char* c = static_cast<const unsigned char*>(p);
-        uint64_t w;
-        while (n >= 8) {
-            std::memcpy(&w, c, 8);
-            word(w);
-            c += 8;
-            n -= 8;
-        }
-        if (n > 0) {
-            w = 0;
-            std::memcpy(&w, c, n);
-            word(w ^ (static_cast<uint64_t>(n) << 56));
-        }
-    }
-    void num(int64_t v) { word(static_cast<uint64_t>(v)); }
-    void real(double v) {
-        uint64_t w;
-        std::memcpy(&w, &v, sizeof w);
-        word(w);
-    }
-    void str(const std::string& s) {
-        bytes(s.data(), s.size());
-        num(0x1F);  // length/field separator: "ab","c" != "a","bc"
+    void pair(uint64_t a, uint64_t b) {
+        a ^= 0xA0761D6478BD642Full;
+        b ^= 0xE7037ED1A0B428DBull;
+#ifdef __SIZEOF_INT128__
+        __extension__ using Wide = unsigned __int128;
+        const Wide m = static_cast<Wide>(a ^ h) * (b ^ (h >> 32 | h << 32));
+        h = static_cast<uint64_t>(m) ^ static_cast<uint64_t>(m >> 64) ^ (a + b);
+#else
+        h = round(round(h ^ a) ^ b);
+#endif
     }
 };
+
+// `v` in the low `bits` bits of the word being built.
+uint64_t field(int64_t v, int bits, int shift) {
+    return (static_cast<uint64_t>(v) & ((1ull << bits) - 1)) << shift;
+}
+uint64_t realBits(double v) {
+    uint64_t w;
+    std::memcpy(&w, &v, sizeof w);
+    return w;
+}
 
 // NOTE: update when Combatant grows a field (see the memo contract above).
 // `hpWord` is the caller's HP-dependent word (damageKey below): the exact
 // percent only when this move reads it, else the threshold bucket.
-void hashCombatant(Fnv1a& k, const Combatant& c, int hpWord) {
-    k.num(c.level);
-    k.num(c.species.h);
-    k.num(c.stats.hp);
-    k.num(c.stats.atk);
-    k.num(c.stats.def);
-    k.num(c.stats.spa);
-    k.num(c.stats.spd);
-    k.num(c.stats.spe);
-    for (const data::Type t : c.types) k.num(static_cast<int>(t));
-    k.num(-2);  // types list terminator
-    k.num(static_cast<int>(c.teraType));
-    k.num(c.boosts.atk);
-    k.num(c.boosts.def);
-    k.num(c.boosts.spa);
-    k.num(c.boosts.spd);
-    k.num(c.boosts.spe);
-    k.num(static_cast<int>(c.status));
-    k.num(hpWord);
-    k.num(c.ability.h);
-    k.num(c.item.h);
-    k.num(c.itemGone);  // distinct from item: two mons differ on Knock Off alone
-    k.num(c.boosterActivated);
-    k.num(c.nfe);
-    k.real(c.weightKg);
-    k.num(c.disguiseBusted);
-    k.num(c.proteanUsed);
-    k.num(c.timesAttacked);
-    k.num(c.lastMoveFailed);
-    k.num(c.statsLoweredThisTurn);
+void hashCombatant(KeyMixer& k, const Combatant& c, int hpWord) {
+    static_assert(sizeof(data::Type) == 1);
+    const uint64_t types = c.types.n | field(c.types.n > 0 ? static_cast<int>(c.types.v[0]) : 0, 8, 8) |
+                           field(c.types.n > 1 ? static_cast<int>(c.types.v[1]) : 0, 8, 16) |
+                           field(static_cast<int>(c.teraType), 8, 24);
+    const uint64_t flags = field(c.itemGone, 1, 0) | field(c.boosterActivated, 1, 1) |
+                           field(c.nfe, 1, 2) | field(c.disguiseBusted, 1, 3) |
+                           field(c.proteanUsed, 1, 4) | field(c.lastMoveFailed, 1, 5) |
+                           field(c.statsLoweredThisTurn, 1, 6) | field(c.slowStartDone, 1, 7);
+    k.pair(field(c.species.h, 32, 0) | field(c.item.h, 32, 32),
+           field(c.ability.h, 32, 0) | types << 32);
+    k.pair(field(c.stats.hp, 32, 0) | field(c.stats.atk, 32, 32),
+           field(c.stats.def, 32, 0) | field(c.stats.spa, 32, 32));
+    k.pair(field(c.stats.spd, 32, 0) | field(c.stats.spe, 32, 32), realBits(c.weightKg));
+    k.pair(field(c.boosts.atk, 8, 0) | field(c.boosts.def, 8, 8) | field(c.boosts.spa, 8, 16) |
+               field(c.boosts.spd, 8, 24) | field(c.boosts.spe, 8, 32) |
+               field(static_cast<int>(c.status), 8, 40) | flags << 48,
+           field(hpWord, 16, 0) | field(c.level, 16, 16) | field(c.timesAttacked, 32, 32));
+}
+
+// The moves whose damage scales with an exact HP percent (see damageKey).
+bool readsAttackerHp(data::MoveId id) {
+    return id == "eruption" || id == "waterspout" || id == "dragonenergy";
+}
+bool readsDefenderHp(data::MoveId id) {
+    return id == "superfang" || id == "ruination";
 }
 
 uint64_t damageKey(const Combatant& attacker, const Combatant& defender, const data::MoveData& move,
                    const DamageContext& ctx) {
-    Fnv1a k;
+    KeyMixer k;
     // HP enters the calc at exactly these points (computeDamage): the
     // attacker's percent scales Eruption / Water Spout / Dragon Energy and
     // gates the pinch abilities at <= 33; the defender's percent is halved
     // by Super Fang / Ruination and gates Tera Shell, Multiscale / Shadow
     // Shield and Sturdy / Focus Sash at 100. Everything else is HP-blind,
     // so keying the raw percent made every 1% chip a memo miss.
-    const bool attackerHpExact =
-        move.id == "eruption" || move.id == "waterspout" || move.id == "dragonenergy";
-    const bool defenderHpExact = move.id == "superfang" || move.id == "ruination";
+    const bool attackerHpExact = readsAttackerHp(move.id);
+    const bool defenderHpExact = readsDefenderHp(move.id);
     hashCombatant(k, attacker, attackerHpExact ? attacker.hpPercent : (attacker.hpPercent <= 33));
     hashCombatant(k, defender, defenderHpExact ? defender.hpPercent : (defender.hpPercent >= 100));
-    // The calc dispatches its name-special cases on move.name, so the name is
-    // the move's identity here (a stable string, cheap to hash — no intern
-    // lookup). The per-move flags the calc reads are keyed explicitly below
-    // so a synthetic MoveData sharing a name (Beat Up's power copy) cannot
-    // alias one that differs only by a flag.
-    k.str(move.name);
-    k.num(static_cast<int>(move.type));
-    k.num(static_cast<int>(move.category));
-    k.num(move.basePower);
-    k.num(move.priority);
-    k.num(move.fixedDamage);
-    k.num(move.damageIsLevel);
-    k.real(move.expectedHits);
-    k.num((move.variableMultihit << 8) | (move.makesContact << 7) | (move.isBite << 6) |
-          (move.isPunch << 5) | (move.isSlicing << 4) | (move.isPulse << 3) | (move.isBullet << 2) |
-          (move.isSound << 1) | move.targetsFoe);
-    k.real(move.secondaryChance);
-    k.real(move.flinchChance);
-    k.real(move.targetDropChance);
-    k.num((move.willCrit << 7) | (move.multiaccuracy << 6) | (move.ignoreDefensive << 5) |
-          (move.ignoreAbility << 4) | (move.hasSecondaries << 3) | (move.isWind << 2) |
-          (move.hasCrashDamage << 1) | (move.recoilFraction > 0));
-    k.num(move.accuracy);  // per-hit accuracy of multi-accuracy moves
-    k.num(static_cast<int>(ctx.weather));
-    k.num(static_cast<int>(ctx.terrain));
+    // The calc dispatches its special cases on move.name. The dex derives id
+    // and name together, so the id stands for it; a hand-built copy with its
+    // name changed is told apart by the name's length and first bytes. The
+    // per-move flags the calc reads are keyed explicitly below so a synthetic
+    // MoveData sharing an id (Beat Up's power copy) cannot alias one that
+    // differs only by a flag.
+    const uint32_t identity = move.id.empty() ? data::symHash(move.name) : move.id.h;
+    uint64_t nameHead = 0;
+    std::memcpy(&nameHead, move.name.data(), std::min<size_t>(7, move.name.size()));
+    nameHead |= field(static_cast<int64_t>(move.name.size()), 8, 56);
     const bool reflect = ctx.defenderSide && ctx.defenderSide->reflect;
     const bool lightScreen = ctx.defenderSide && ctx.defenderSide->lightScreen;
     const bool auroraVeil = ctx.defenderSide && ctx.defenderSide->auroraVeil;
-    k.num((ctx.movesLast << 4) | (ctx.defenderSwitchedIn << 3) | (reflect << 2) |
-          (lightScreen << 1) | auroraVeil);
-    k.num(ctx.attackerFallen);
+    k.pair(field(identity, 32, 0) | field(move.basePower, 32, 32),
+           field(static_cast<int>(move.type), 8, 0) | field(static_cast<int>(move.category), 8, 8) |
+               field(move.priority, 8, 16) | field(move.damageIsLevel, 1, 24) |
+               field(ctx.movesLast, 1, 25) | field(ctx.defenderSwitchedIn, 1, 26) |
+               field(reflect, 1, 27) | field(lightScreen, 1, 28) | field(auroraVeil, 1, 29) |
+               field(move.id.empty(), 1, 30) | field(move.fixedDamage, 32, 32));
+    k.pair(field(move.variableMultihit, 1, 0) | field(move.makesContact, 1, 1) |
+               field(move.isBite, 1, 2) | field(move.isPunch, 1, 3) | field(move.isSlicing, 1, 4) |
+               field(move.isPulse, 1, 5) | field(move.isBullet, 1, 6) | field(move.isSound, 1, 7) |
+               field(move.targetsFoe, 1, 8) | field(move.willCrit, 1, 9) |
+               field(move.multiaccuracy, 1, 10) | field(move.ignoreDefensive, 1, 11) |
+               field(move.ignoreAbility, 1, 12) | field(move.hasSecondaries, 1, 13) |
+               field(move.isWind, 1, 14) | field(move.hasCrashDamage, 1, 15) |
+               field(move.recoilFraction > 0, 1, 16) | field(static_cast<int>(ctx.weather), 8, 20) |
+               field(static_cast<int>(ctx.terrain), 8, 28) | field(ctx.attackerFallen, 8, 36) |
+               field(move.accuracy, 16, 44),
+           realBits(move.expectedHits));
+    k.pair(realBits(move.secondaryChance), realBits(move.flinchChance));
+    k.pair(realBits(move.targetDropChance), nameHead);
     return k.h;
 }
 
@@ -516,15 +523,16 @@ double moveAccuracy(const data::MoveData& move, data::Weather weather, const Com
 }
 
 uint64_t estimateDamageCalls() {
-    return g_estimateCalls;
+    return damageMemo().calls;
 }
 
 uint64_t estimateDamageMemoHits() {
-    return g_estimateMemoHits;
+    return damageMemo().hits;
 }
 
 void clearDamageMemo() {
-    g_damageMemo.clear();
+    for (DamageMemo::Slot& slot : damageMemo().slots) slot.key = 0;
+    for (DamageMemo::BestSlot& slot : damageMemo().bestSlots) slot.key = 0;
 }
 
 namespace {
@@ -1260,7 +1268,8 @@ bool itemUnremovable(const Combatant& mon) {
 DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defender,
                               const data::MoveData& move, const data::Dex& dex,
                               const DamageContext& ctx) {
-    ++g_estimateCalls;
+    DamageMemo& memo = damageMemo();
+    ++memo.calls;
     // Status moves never reach the pipeline: skip the hash for the free path.
     if (move.category == data::MoveCategory::Status) return {};
 #ifdef BOT_BENCH
@@ -1270,15 +1279,46 @@ DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defend
     if (memoOff) return computeDamage(attacker, defender, move, dex, ctx);
 #endif
     const uint64_t key = damageKey(attacker, defender, move, ctx);
-    const auto it = g_damageMemo.find(key);
-    if (it != g_damageMemo.end()) {
-        ++g_estimateMemoHits;
-        return it->second;
+    DamageMemo::Slot& slot = memo.slots[key & (DamageMemo::kSlots - 1)];
+    if (slot.key == key) {
+        ++memo.hits;
+        return slot.est;
     }
-    const DamageEstimate est = computeDamage(attacker, defender, move, dex, ctx);
-    if (g_damageMemo.size() >= kDamageMemoCap) g_damageMemo.clear();
-    g_damageMemo.emplace(key, est);
-    return est;
+    slot.est = computeDamage(attacker, defender, move, dex, ctx);
+    slot.key = key;
+    return slot.est;
+}
+
+double bestExpectedDamage(const Combatant& attacker, const Combatant& defender,
+                          const data::MoveList& moves, const data::Dex& dex,
+                          const DamageContext& ctx) {
+    bool attackerHpExact = false, defenderHpExact = false;
+    KeyMixer k;
+    for (size_t i = 0; i < moves.size(); i += 2) {
+        k.pair(moves[i].h, i + 1 < moves.size() ? moves[i + 1].h : 0);
+    }
+    for (const data::MoveId id : moves) {
+        attackerHpExact = attackerHpExact || readsAttackerHp(id);
+        defenderHpExact = defenderHpExact || readsDefenderHp(id);
+    }
+    hashCombatant(k, attacker, attackerHpExact ? attacker.hpPercent : (attacker.hpPercent <= 33));
+    hashCombatant(k, defender, defenderHpExact ? defender.hpPercent : (defender.hpPercent >= 100));
+    const SideConditions* side = ctx.defenderSide;
+    k.pair(field(static_cast<int>(ctx.weather), 8, 0) | field(static_cast<int>(ctx.terrain), 8, 8) |
+               field(ctx.movesLast, 1, 16) | field(ctx.defenderSwitchedIn, 1, 17) |
+               field(side && side->reflect, 1, 18) | field(side && side->lightScreen, 1, 19) |
+               field(side && side->auroraVeil, 1, 20) | field(ctx.attackerFallen, 8, 24),
+           moves.size());
+    DamageMemo::BestSlot& slot = damageMemo().bestSlots[k.h & (DamageMemo::kSlots - 1)];
+    if (slot.key == k.h) return slot.best;
+    double best = 0;
+    for (const data::MoveId id : moves) {
+        if (const data::MoveData* m = dex.move(id)) {
+            best = std::max(best, estimateDamage(attacker, defender, *m, dex, ctx).expected());
+        }
+    }
+    slot = {k.h, best};
+    return best;
 }
 
 double effectiveSpeed(const Combatant& mon, bool tailwind, data::Weather weather,

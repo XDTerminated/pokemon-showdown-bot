@@ -72,10 +72,13 @@ TEST_CASE(config_defaultsOverridesAndGates) {
     // (docs/gates.md flag table: gko / finish rules OFF since fix36).
     CHECK(!cfg.gates.priorityFinisher && cfg.gates.gko);
     CHECK(!cfg.gates.finishRule && !cfg.gates.finishDiscipline);
+    CHECK(cfg.gates.leanEval && cfg.gates.learnedEval && cfg.gates.ourPuct);
+    CHECK(cfg.gates.trustSearch && cfg.gates.firmPick && cfg.gates.searchReplacement);
     CHECK(cfg.gates.rootSwitchVeto && cfg.gates.antiChurn && !cfg.gates.belief);
     CHECK(cfg.seed == 9u && cfg.search_threads == 0);
     // Defaults survive an empty object.
     CHECK(cfg.format == "gen9randombattle" && cfg.agent == "mcts");
+    CHECK(Config().sample_worlds == 32);
     CHECK(cfg.login_retry_max == 24 && cfg.login_retry_base_s == 60);
     std::error_code ec;
     fs::remove(good, ec);

@@ -2,7 +2,7 @@
 
 Usage:
     python tools/ml/calibrate_winprob.py --decisions decisions.jsonl
-        [--out ml/calibration.json] [--test-fraction 0.25] [--seed 7]
+        [--out tools/ml/calibration.json] [--test-fraction 0.25] [--seed 7]
 
 Outputs the calibration JSON (coefficients + metrics) and prints a full
 report including a paste-ready C++ snippet for src/bot/eval/win_prob.h.
@@ -177,7 +177,7 @@ def main():
     ap.add_argument("--decisions", required=True, help="decisions.jsonl to fit on")
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "calibration.json"),
                     help="where to write the fitted coefficients (default: the system temp "
-                         "dir; pass ml/calibration.json explicitly to replace the shipped fit)")
+                         "dir; pass tools/ml/calibration.json explicitly to replace the shipped fit)")
     ap.add_argument("--test-fraction", type=float, default=0.25)
     ap.add_argument("--seed", type=int, default=7)
     args = ap.parse_args()

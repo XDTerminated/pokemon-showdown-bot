@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """Conditional analyses (endgame + lead buckets) for pool and paired runs.
 
-Pool runs (ab/run-ab.ps1 layout: <runDir>/botA-out.log, <runDir>/A/decisions.jsonl,
-same for B), pooled across every run dir given:
+Pool runs (tools/ops/run_ab.py layout: <runDir>/pair<k>/{A,B}/ with bot.log +
+decisions.jsonl), pooled across every run dir given:
 
-    python tools/audit/conditionals.py pool ab/logs/run-20260818-000624 [more run dirs...]
+    python tools/audit/conditionals.py pool local/runs/run-20260818-000624 [more run dirs...]
 
 Paired ladder runs (each instance's own grind log + decisions.jsonl):
 
@@ -20,12 +20,13 @@ Buckets (a game counts once per bucket it ever entered):
   held-lead@0.7  any decision with pwin >= 0.7
   +1-mon@t25     exactly +1 living mon at any turn >= 25
 
-Read docs/longgame-mining-2026-08-18.md before interpreting anything keyed on
+Read docs/internal/longgame-mining-2026-08-18.md before interpreting anything keyed on
 game length; raw length buckets carry the forfeit-asymmetry selection effect.
 The n=60 pool reads +/-12%: a bucket covering a small game fraction will read
 even by construction.
 """
 import argparse
+import glob
 import os
 import sys
 
@@ -43,12 +44,13 @@ def run_pool(args):
     for side in ("A", "B"):
         results, buckets = {}, {}
         for run in args.run_dirs:
-            log = os.path.join(run, f"bot{side}-out.log")
-            dec = os.path.join(run, side, "decisions.jsonl")
-            oo = outcomes(log)
-            results.update(oo)
-            merge(buckets, endgame_buckets(dec, set(oo)))
-            merge(buckets, lead_buckets(dec, set(oo)))
+            for home in sorted(glob.glob(os.path.join(run, "pair*", side))):
+                dec = os.path.join(home, "decisions.jsonl")
+                # Battle ids restart with every local server: qualify by run.
+                oo = outcomes(os.path.join(home, "bot.log"))
+                results.update({(run, b): won for b, won in oo.items()})
+                for found in (endgame_buckets(dec, set(oo)), lead_buckets(dec, set(oo))):
+                    merge(buckets, {k: {(run, b) for b in v} for k, v in found.items()})
         bucket_report(side, results, buckets)
 
 

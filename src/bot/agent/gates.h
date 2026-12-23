@@ -63,6 +63,50 @@ struct Gates {
     // solver stays hidden-free: its exact 0/1 claims must not rest on a
     // sampled phantom. Off = both solvers require hiddenCount == 0.
     bool solverHidden = false;
+    // --- Search first (2026-12; docs/gates.md has the match results). The ones
+    // that won their matches default TRUE; handRules() below is the old set. ---
+    bool leanEval = true;       // gate_lean_eval: leaves score material, status, hazards and
+                                // boosts only; the sweep census, no-progress, setup-race,
+                                // free-setup, denial and first-tera terms are skipped
+    bool oppTera = false;       // gate_opp_tera: the opponent may terastallize any mon in
+                                // EVERY sampled world, not only the active in world 0
+    bool uniformPrior = false;  // gate_uniform_prior: opponent nodes select by UCB1 like ours,
+                                // without the imitation prior
+    // gate_trust_search: the move the search likes is the move played. Drops the
+    // hand-written overrides around it: the no-progress / lethal-recoil /
+    // repeated-Protect move vetoes, the switch vetoes and sacks, anti-churn,
+    // withdraw block, the tera rewrite, the priority finisher and the in-tree
+    // heal / boost vetoes. Clicks that provably fail stay filtered.
+    bool trustSearch = true;
+    bool ourPuct = true;    // gate_our_puct: our side selects by PUCT with a flat prior, so
+                            // both sides explore alike (UCB1 for us and PUCT for them prices
+                            // our wider exploration into every value as pessimism)
+    bool learnedEval = true;   // gate_learned_eval: leaves use the score fitted to finished
+                               // self-play games (learned_eval.h); pair with root_centre 0
+    double rootCentre = 1.0;   // gate_root_centre: 1 scores leaves relative to the current
+                               // position, 0 as the win chance of the position reached
+    bool rootExplore = false;  // gate_root_explore: one root visit in four tours our rows in
+                               // turn, so the early leader cannot starve the others
+    bool sleepOdds = false;    // gate_sleep_odds: after a first lost turn an inflicted sleep
+                               // may end on any click (rolled per visit) instead of counting
+                               // down a fixed one more turn
+    bool teraDear = false;  // gate_tera_dear: spending tera costs 75 eval points, not 25
+    bool firmPick = true;   // gate_firm_pick: the root mix only draws among moves holding at
+                            // least a 0.30 share (0.10 otherwise)
+    bool visitPick = false;  // gate_visit_pick: the root plays by visit share (a draw among rows
+                             // within 75% of the best) instead of the regret-matching mix
+    bool searchReplacement = true;   // gate_search_replacement: OUR forced switches (a faint,
+                                     // our pivot move) are decided by the MCTS, not pickSwitch's
+                                     // hand-written score
+
+    // The bot before 2026-12-22: the hand-weighted evaluator and the rules
+    // around the search, which the defaults above now leave to the search.
+    static Gates handRules() {
+        Gates g;
+        g.leanEval = g.learnedEval = g.ourPuct = false;
+        g.trustSearch = g.firmPick = g.searchReplacement = false;
+        return g;
+    }
 };
 
 }  // namespace bot

@@ -54,7 +54,7 @@ def main():
         tag = "no rows" if hi == 0 else f"{lo}-{hi}"
         print(f"  {tag:>7}: {sw}/{len(sub)} = {sw / max(1, len(sub)):.3f}")
     print("  (raw length buckets carry the forfeit-asymmetry selection effect;")
-    print("   see docs/longgame-mining-2026-08-18.md before reading them)")
+    print("   see docs/internal/longgame-mining-2026-08-18.md before reading them)")
 
 
 if __name__ == "__main__":

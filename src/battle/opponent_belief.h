@@ -22,7 +22,7 @@
 // refactor is search-side).
 //
 // This half is OFFLINE only (tools/belief_eval scores it on the replay
-// corpus; docs/belief-state-2026-08-27.md). sampleWorld does not draw from
+// corpus; docs/internal/belief-state-2026-08-27.md). sampleWorld does not draw from
 // it yet.
 
 #include <map>
@@ -65,7 +65,7 @@ struct DamageObservation {
 
 // They moved before / after our mon in a turn where nothing but speed
 // decides the order (equal priority, no Trick Room, no switch or |cant| in
-// between â€” the caller's job, see tools/belief_eval.cpp and the manager's
+// between â€” the caller's job, see tools/cpp/belief_eval.cpp and the manager's
 // observeTurnOrder). Our speed is a band: exact live, [neutral, neutral x
 // possible-Scarf x possible-speed-ability] offline.
 struct TurnOrderObservation {

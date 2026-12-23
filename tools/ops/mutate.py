@@ -8,10 +8,10 @@ text, replacement, ctest target, expected failing check substring). Running
 one applies the mutation, rebuilds the suite, runs it, asserts the named
 check failed, and restores the source byte-exact (also on any error).
 
-    python tools/mutate.py --list
-    python tools/mutate.py sack-earn-pass          # one mutation
-    python tools/mutate.py --all                   # every mutation
-    python tools/mutate.py --build build/release --data data sack-earn-pass
+    python tools/ops/mutate.py --list
+    python tools/ops/mutate.py sack-earn-pass          # one mutation
+    python tools/ops/mutate.py --all                   # every mutation
+    python tools/ops/mutate.py --build build/release --data data sack-earn-pass
 
 Exit code 0 = every requested mutation was caught by its named check.
 Never run this against a tree with uncommitted edits to the mutated files:
@@ -23,7 +23,7 @@ import os
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # name -> (relative file, exact old text, new text, ctest target/exe, expected
 # substring of a FAIL line). `old` must occur exactly once.

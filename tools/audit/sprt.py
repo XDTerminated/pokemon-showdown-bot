@@ -18,7 +18,7 @@ accepts H1 at LLR >= ln((1-beta)/alpha) and H0 at LLR <= ln(beta/(1-alpha));
 anything between is "continue". Ties are not decided games.
 
     python tools/audit/sprt.py --wins 38 --losses 22
-    python tools/audit/sprt.py --log ab/logs/run-.../botA-out.log --elo1 35
+    python tools/audit/sprt.py --log local/runs/run-.../pair0/A/bot.log --elo1 35
     python tools/audit/sprt.py --wins 20 --losses 40 --alpha 0.05 --beta 0.10
 
 Exit code: 0 continue, 1 accept H0, 2 accept H1 (so a shell wrapper can stop
