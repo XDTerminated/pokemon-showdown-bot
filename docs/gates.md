@@ -56,6 +56,11 @@ Against Foul Play at equal time (1 s a move, 400 games): 153-209 before the
 double-faint fix, 174-220 after it, 210-190 and then 185-202 with the learned
 score and 32 worlds: 395-392 together, level within about 25 Elo either way.
 
+On the ladder (2026-12-23, 16 s of search over 8 threads, about 2 s a move):
+63-36, displayed rating 1547 -> 2039, implied strength 2014 +/- 39 (one
+standard error) from opponent ratings averaging 1891. Conditions differ between
+sessions, so this is not a comparison with older builds.
+
 Found by comparing decisions with Foul Play, a strong open-source bot that also
 searches without a neural network. Self-play records are the variant's wins
 first. A 1000-game match resolves about +/-22 Elo.
