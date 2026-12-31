@@ -7,6 +7,8 @@ namespace net {
 ShowdownClient::ShowdownClient(const std::string& url, bool insecureTls, int reconnectMax)
     : sendQueue_([this](const std::string& text) { ws_.sendText(text); }) {
     ws_.setUrl(url);
+    // A dead socket shows up as a missed pong, not as minutes of silence.
+    ws_.setPingInterval(15);
     reconnect_.maxRetries = reconnectMax;
 
     ix::SocketTLSOptions tls;

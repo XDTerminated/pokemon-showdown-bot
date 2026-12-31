@@ -23,6 +23,7 @@
 #include "data/dex.h"
 #include "net/showdown_client.h"
 #include "protocol/message.h"
+#include "util/big_thread.h"
 #include "util/config.h"
 
 namespace battle {
@@ -66,6 +67,11 @@ public:
     // Finished the configured number of battles AND nothing is still live —
     // never shut down mid-game, it forfeits for a real opponent.
     bool done() const { return finished_.load() >= maxBattles_ && live_.load() == 0; }
+    // A stop (stop.grind or requestStop) was asked for and nothing is left in
+    // flight: no game, no accepted challenge, no search that could still match.
+    bool drained();
+    // Finish the live games, start no more (what stop.grind does).
+    void requestStop();
     bool idle() const { return live_.load() == 0; }  // no battles in flight
 
 private:
@@ -137,6 +143,11 @@ private:
     void identifyOpponent(ActiveBattle& state, const std::string& name);
     void endLive(const ActiveBattle& state);  // the room is no longer in flight
     void battleFinished(const std::string& room, const std::string& resultLine);
+    void resendThrottledLocked();
+    void renameRoomLocked(const std::string& from, const std::string& to);
+    // The room is gone without a result: free its slot. Caller holds mutex_.
+    void dropRoomLocked(const std::string& room);
+    [[nodiscard]] bool stopWanted() const;
     void queueNext();  // start the next battle if we still owe some
     // Restore grace expired: drop every room that never answered the
     // re-join (tombstoned like a |deinit| abort) and refill. Caller holds mutex_.
@@ -157,7 +168,10 @@ private:
     std::deque<std::string> choiceQueue_;
     std::condition_variable choiceCv_;
     bool stopping_ = false;
-    std::vector<std::thread> workers_;
+    bool stopRequested_ = false;
+    bool searchCancelled_ = false;  // /cancelsearch sent for the pending search
+    std::unordered_map<std::string, std::string> renamed_;  // old room id -> new
+    std::vector<util::BigThread> workers_;
 
     // Search-retry: a /search the server rejects with a POPUP (per-IP rate
     // limit: "limited to 12 battles every 3 minutes") sends NO updatesearch,

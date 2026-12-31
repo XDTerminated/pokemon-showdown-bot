@@ -150,6 +150,12 @@ TEST_CASE(loginRetry_backoffAndRejections) {
     r.reset();
     CHECK(r.attempts == 0 && r.nextDelaySeconds() == 60);
     // A long run must not overflow the shift.
+    // With games running the first retries beat the server's 60 s forfeit.
+    net::LoginRetry urgent;
+    urgent.urgent = true;
+    CHECK(urgent.nextDelaySeconds() == 2 && urgent.nextDelaySeconds() == 5);
+    CHECK(urgent.nextDelaySeconds() == 10 && urgent.nextDelaySeconds() == 20);
+    CHECK(urgent.nextDelaySeconds() == 60);
     net::LoginRetry big;
     big.maxAttempts = 40;
     int last = 0;

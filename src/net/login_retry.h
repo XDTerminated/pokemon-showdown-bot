@@ -20,13 +20,19 @@ struct LoginRetry {
     int maxAttempts = 24;  // 24 attempts at the schedule below spans ~3.5h
     int baseSeconds = 60;
     int capSeconds = 600;
+    // Re-login with games running: the server forfeits them 60 s after the
+    // drop, so the first retries come at 2, 5, 10 and 20 s.
+    bool urgent = false;
     int attempts = 0;  // rejections seen since the last successful login
 
     // Delay before the next retry, or -1 when the attempt budget is spent.
     // Consumes one attempt.
     int nextDelaySeconds() {
         if (attempts >= maxAttempts) return -1;
-        const int shift = std::min(attempts, 20);  // avoid overflow on long runs
+        static constexpr int kUrgent[] = {2, 5, 10, 20};
+        if (urgent && attempts < 4) return kUrgent[attempts++];
+        // Capped: no overflow on long runs.
+        const int shift = std::min(urgent ? attempts - 4 : attempts, 20);
         long long delay = static_cast<long long>(baseSeconds) << shift;
         ++attempts;
         return static_cast<int>(std::min<long long>(delay, capSeconds));

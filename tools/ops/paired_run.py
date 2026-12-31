@@ -45,7 +45,7 @@ def write_config(home, account, password, games, extra, args):
 def play(leg, bins, args):
     procs = {s: subprocess.Popen([str(bins[s]), "config.json"], cwd=leg / s,
                                  stdout=open(leg / s / "bot.log", "wb"),
-                                 stderr=subprocess.STDOUT)
+                                 stderr=subprocess.STDOUT, start_new_session=True)
              for s in bins}
     end = time.time() + args.deadline_h * 3600
     seen = {}

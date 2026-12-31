@@ -160,6 +160,7 @@ void BattleManager::onLoggedIn() {
         std::cout << "[battle] Searching for a " << format_ << " battle...\n";
         client_.sendGlobal("/search " + format_);
         pendingSearch_ = true;
+        searchCancelled_ = false;
         lastSearchSent_ = std::chrono::steady_clock::now();
     } else {
         std::cout << "[battle] Waiting for incoming challenges (" << format_ << ")\n";
@@ -183,9 +184,18 @@ void BattleManager::handleMessageLocked(const protocol::Message& msg) {
         // Authoritative search state. A /search can be silently rejected
         // (popup), which would strand pendingSearch_ true and deadlock the
         // refill loop once all live games finish.
-        const std::string json = protocol::joinArgs(msg.args);
-        const bool searching = json.find("\"searching\":[]") == std::string::npos &&
-                               json.find("\"searching\": []") == std::string::npos;
+        const auto j = nlohmann::json::parse(protocol::joinArgs(msg.args), nullptr, false);
+        if (!j.is_object()) return;
+        const bool searching =
+            j.contains("searching") && j["searching"].is_array() && !j["searching"].empty();
+        // A match clears the search and lists its room BEFORE that room's
+        // |init|: the search was consumed, not dropped. Searching again here
+        // put one ladder game too many on the board.
+        if (!searching && j.contains("games") && j["games"].is_object()) {
+            for (const auto& [room, title] : j["games"].items()) {
+                if (!battles_.count(room) && !closedRooms_.count(room)) return;
+            }
+        }
         // An empty-searching update that lands within 2s of our /search is
         // the server describing the state BEFORE our search reached it (the
         // login-time and game-end updates): acting on it re-issued the
@@ -224,22 +234,7 @@ void BattleManager::handleMessageLocked(const protocol::Message& msg) {
             pendingChallengeAt_ = std::chrono::steady_clock::now();
         }
     } else if (msg.type == "raw" && msg.raw.find("message-throttle-notice") != std::string::npos) {
-        // The throttle notice arrives with an EMPTY room, so it must be
-        // handled here — an in-room check never fires. It's the only trace of
-        // a silently-dropped message. The victim is whatever we sent just
-        // before it: resend the choices sent in the last 1.5s, not every
-        // room's outstanding choice — a choice the server accepted 20s ago
-        // (opponent still thinking) draws a "too late" rejection when resent,
-        // and those cascaded into defaults that replaced searched moves.
-        const auto now = std::chrono::steady_clock::now();
-        for (auto& [room, st] : battles_) {
-            if (st.over || st.pendingChoice.empty()) continue;
-            if (now - st.pendingChoiceSent > std::chrono::milliseconds(1500)) continue;
-            std::cerr << "[battle] " << room
-                      << ": server throttle dropped a message; resending choice\n";
-            st.pendingChoiceSent = now;
-            client_.sendRoom(room, st.pendingChoice);
-        }
+        resendThrottledLocked();
     } else if (msg.type == "updatechallenges") {
         handleChallenges(protocol::joinArgs(msg.args));
     } else if (msg.type == "pm" && msg.args.size() >= 3 && msg.args[2] == "/challenge" &&
@@ -263,8 +258,88 @@ void BattleManager::handleMessageLocked(const protocol::Message& msg) {
     }
 }
 
+// The throttle notice (in the room the message was for, or with no room) is
+// the only trace of a silently dropped message.
+void BattleManager::resendThrottledLocked() {
+    // The victim is whatever we sent just
+    // before it: resend the choices sent in the last 1.5s, not every
+    // room's outstanding choice — a choice the server accepted 20s ago
+    // (opponent still thinking) draws a "too late" rejection when resent,
+    // and those cascaded into defaults that replaced searched moves.
+    const auto now = std::chrono::steady_clock::now();
+    for (auto& [room, st] : battles_) {
+        if (st.over || st.pendingChoice.empty()) continue;
+        if (now - st.pendingChoiceSent > std::chrono::milliseconds(1500)) continue;
+        std::cerr << "[battle] " << room
+                  << ": server throttle dropped a message; resending choice\n";
+        st.pendingChoiceSent = now;
+        client_.sendRoom(room, st.pendingChoice);
+    }
+}
+
+void BattleManager::renameRoomLocked(const std::string& from, const std::string& to) {
+    auto node = battles_.extract(from);
+    if (node.empty()) return;
+    std::cout << "[battle] " << from << " is now " << to << "\n";
+    node.key() = to;
+    battles_.insert(std::move(node));
+    if (auto agent = smartAgents_.extract(from); !agent.empty()) {
+        agent.key() = to;
+        smartAgents_.insert(std::move(agent));
+    }
+    for (std::string& queued : choiceQueue_) {
+        if (queued == from) queued = to;
+    }
+    renamed_[from] = to;  // a worker mid-search still knows the old name
+    closedRooms_.insert(from);
+}
+
+void BattleManager::dropRoomLocked(const std::string& room) {
+    // Not counted as played, no longer live, tombstoned so a straggler cannot
+    // resurrect it. A worker mid-choose() finds it gone and drops the pick.
+    const auto it = battles_.find(room);
+    const bool live = it != battles_.end() && it->second.started && !it->second.over;
+    if (live) endLive(it->second);
+    smartAgents_.erase(room);
+    battles_.erase(room);
+    closedRooms_.insert(room);
+    if (live) queueNext();
+}
+
+void BattleManager::requestStop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stopRequested_ = true;
+}
+
+bool BattleManager::stopWanted() const {
+    return stopRequested_ || std::ifstream("stop.grind").good();
+}
+
+bool BattleManager::drained() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return stopWanted() && live_.load() == 0 && !pendingAccept_ &&
+           (!pendingSearch_ || (searchCancelled_ && std::chrono::steady_clock::now() -
+                                                            lastSearchSent_ >
+                                                        std::chrono::seconds(5)));
+}
+
 void BattleManager::handleBattleMessage(const protocol::Message& msg) {
     if (closedRooms_.count(msg.room)) return;  // tombstoned: left after the result
+    if (msg.type == "noinit") {
+        // |noinit|rename|NEWID|TITLE: a player hid the room. Anything else
+        // (nonexistent, joinfailed): the room we tried to rejoin is gone.
+        if (msg.args.size() > 1 && msg.args[0] == "rename") {
+            renameRoomLocked(msg.room, msg.args[1]);
+        } else {
+            std::cerr << "[battle] " << msg.room << ": " << msg.raw << "; dropping the room\n";
+            dropRoomLocked(msg.room);
+        }
+        return;
+    }
+    if (msg.type == "raw" && msg.raw.find("message-throttle-notice") != std::string::npos) {
+        resendThrottledLocked();
+        return;
+    }
     auto& state = battles_[msg.room];
     // gate_belief: the room's state keeps a live belief per opponent mon
     // (needs the dex; idempotent). Off = the state never builds one.
@@ -353,6 +428,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
         const bool alreadyResolved =
             err.find("too late to make a different move") != std::string::npos ||
             err.find("There's nothing to choose") != std::string::npos ||
+            err.find("Can't undo") != std::string::npos ||
             err.find("not allowed to choose actions") != std::string::npos;
         if (alreadyResolved) {
             state.pendingChoice.clear();
@@ -434,6 +510,17 @@ void BattleManager::tick() {
         abandonUnrestoredLocked();
     }
     if (disconnected_) return;  // nothing below can reach the server
+    if (ladder_ && pendingSearch_) {
+        if (stopWanted() && !searchCancelled_) {
+            // Match made while this travels: drained() leaves it 5 s to open.
+            std::cout << "[battle] Stopping; cancelling the ladder search\n";
+            client_.sendGlobal("/cancelsearch");
+            searchCancelled_ = true;
+            lastSearchSent_ = now;
+        } else if (now - lastSearchSent_ > std::chrono::seconds(180)) {
+            queueNext();  // its staleness net; nothing else calls it while idle
+        }
+    }
     // An /accept whose |init| never came (challenger cancelled first) would
     // otherwise block every future accept — the room opens within seconds
     // when the accept is good, so 30s of silence means it is dead.
@@ -471,17 +558,10 @@ void BattleManager::abandonUnrestoredLocked() {
         if (st.started && !st.over && st.awaitingRestore) dead.push_back(room);
     }
     for (const auto& room : dead) {
-        // Same exit as a |deinit| without a result: not counted as played,
-        // no longer live, tombstoned so a straggler cannot resurrect it. A
-        // worker mid-choose() for the room finds it gone and drops the pick.
         std::cerr << "[battle] " << room << ": not restored " << (reconnectGrace_.count() / 1000)
                   << "s after re-login; abandoning\n";
-        endLive(battles_[room]);
-        smartAgents_.erase(room);
-        battles_.erase(room);
-        closedRooms_.insert(room);
+        dropRoomLocked(room);
     }
-    if (!dead.empty()) queueNext();
 }
 
 // Choice Scarf inference (foul-play's highest-value trick): if the opponent
@@ -586,6 +666,7 @@ void BattleManager::handleRequest(ActiveBattle& state, const std::string& room,
         c.boosts = state.state.ourBoosts();
         c.status = data::statusFromName(slot.statusToken());
         c.item = slot.item;
+        c.ability = slot.ability;  // Slow Start halves it: a foe that outspeeds is no Scarf
         state.ourEffSpeed = battle::calc::effectiveSpeed(
             c, state.state.ourConditions().tailwind, data::weatherFromName(state.state.weather()));
     }
@@ -628,7 +709,7 @@ void BattleManager::workerLoop() {
     for (;;) {
         choiceCv_.wait(lock, [&] { return stopping_ || !choiceQueue_.empty(); });
         if (stopping_) return;
-        const std::string room = choiceQueue_.front();
+        std::string room = choiceQueue_.front();
         choiceQueue_.pop_front();
 
         auto it = battles_.find(room);
@@ -668,6 +749,9 @@ void BattleManager::workerLoop() {
         const bot::DecisionReadout readout = agent->readout();
         lock.lock();
 
+        for (auto it2 = renamed_.find(room); it2 != renamed_.end(); it2 = renamed_.find(room)) {
+            room = it2->second;
+        }
         auto after = battles_.find(room);
         if (after == battles_.end()) continue;  // room vanished mid-search
         ActiveBattle& st = after->second;
@@ -695,7 +779,11 @@ void BattleManager::workerLoop() {
             lock.unlock();
             std::cout << "[decide] " << room << ": " << choice << " (" << readout.reason << ")\n";
             // Bank the decision for future ML: one JSONL line per choose().
-            decisionLog_.logDecision(room, req, snapshot, choice, readout);
+            try {
+                decisionLog_.logDecision(room, req, snapshot, choice, readout);
+            } catch (const std::exception& e) {
+                std::cerr << "[battle] " << room << ": decision not logged: " << e.what() << "\n";
+            }
             lock.lock();
         }
     }
@@ -736,9 +824,10 @@ void BattleManager::answerChallenge(const std::string& user, const std::string& 
     bool open = false;
     if (ladder_) {
         open = mayChallenge(user) && friendlyLive_ == 0 && finished_.load() < maxBattles_ &&
-               !std::ifstream("stop.grind").good();
+               !stopWanted();
     } else {
-        open = (acceptFrom_.empty() || mayChallenge(user)) && live_.load() < concurrent_ &&
+        open = !stopWanted() && (acceptFrom_.empty() || mayChallenge(user)) &&
+               live_.load() < concurrent_ &&
                finished_.load() + live_.load() < maxBattles_;
     }
     if (challengeUser_.empty() && format == format_ && open && !pendingAccept_) {
@@ -798,8 +887,8 @@ void BattleManager::queueNext() {
     if (finished_.load() >= maxBattles_) return;
     // Graceful shutdown: a "stop.grind" file in the working directory stops
     // re-queuing so live games finish cleanly before the process exits.
-    if (std::ifstream("stop.grind").good()) {
-        std::cout << "[battle] stop.grind present; not queuing further battles\n";
+    if (stopWanted()) {
+        std::cout << "[battle] Stop requested; not queuing further battles\n";
         return;
     }
     if (!challengeUser_.empty()) {
@@ -836,6 +925,7 @@ void BattleManager::queueNext() {
         std::cout << "[battle] Searching for the next battle... (" << live_.load() << " live)\n";
         client_.sendGlobal("/search " + format_);
         pendingSearch_ = true;
+        searchCancelled_ = false;
         lastSearchSent_ = std::chrono::steady_clock::now();
     }
     // accept-only mode: just go idle and wait for the next challenge

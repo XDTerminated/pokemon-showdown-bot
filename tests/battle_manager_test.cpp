@@ -227,6 +227,61 @@ TEST_CASE(ladder_acceptsNamedChallenger) {
     CHECK(bm.done());
 }
 
+// The search bookkeeping around a match, a lost room, a hidden room and a stop.
+TEST_CASE(ladder_searchAndRoomLifecycle) {
+    Config cfg;
+    cfg.username = "OurBot";
+    cfg.format = "gen9randombattle";
+    cfg.agent = "random";
+    cfg.max_battles = 50;
+    cfg.concurrent_battles = 2;
+    cfg.ladder = true;
+    cfg.set_timer = false;
+    net::ShowdownClient client("wss://127.0.0.1:1/showdown/websocket", false);
+    std::vector<std::string> sent;
+    client.setSendObserver([&](const std::string& line) { sent.push_back(line); });
+    battle::BattleManager bm(client, cfg, testDex());
+    const std::string search = "|/search gen9randombattle";
+    const auto room = [](const std::string& n) { return ">battle-gen9randombattle-" + n + "\n"; };
+    const auto open = [&](const std::string& n) {
+        feed(bm, room(n) + "|init|battle\n|player|p1|OurBot|169|1300\n|player|p2|Foe|1|1300\n");
+    };
+    bm.onLoggedIn();
+    CHECK(count(sent, search) == 1);
+    // More than 2 s later (the stale-update guard) the match arrives: the
+    // search list empties and names the new room before its |init|.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+    feed(bm, "|updatesearch|{\"searching\":[],\"games\":{\"battle-gen9randombattle-1\":\"x\"}}\n");
+    CHECK(count(sent, search) == 1);  // consumed, not dropped
+    open("1");
+    CHECK(count(sent, search) == 2);  // the second slot
+    // A search that really was dropped is sent again.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+    feed(bm, "|updatesearch|{\"searching\":[],\"games\":{\"battle-gen9randombattle-1\":\"x\"}}\n");
+    CHECK(count(sent, search) == 3);
+    open("2");
+    CHECK(count(sent, search) == 3);  // both slots full
+
+    // A room that is gone frees its slot.
+    feed(bm, room("1") + "|noinit|nonexistent|The room does not exist.\n");
+    CHECK(count(sent, search) == 4);
+    // A hidden room keeps its battle under the new name.
+    feed(bm, room("2") + "|noinit|rename|battle-gen9randombattle-2-abcpw|OurBot vs. Foe\n");
+    CHECK(!bm.idle() && count(sent, search) == 4);
+    feed(bm, room("2-abcpw") + "|win|OurBot\n");
+    CHECK(bm.idle());
+
+    // Stopping cancels the search and waits for a match already under way.
+    bm.requestStop();
+    bm.tick();
+    bm.tick();
+    CHECK(count(sent, "|/cancelsearch") == 1 && !bm.drained());
+    open("3");
+    CHECK(!bm.drained());
+    feed(bm, room("3") + "|win|Foe\n");
+    CHECK(bm.drained() && count(sent, search) == 4);
+}
+
 int main(int argc, char** argv) {
     std::optional<data::Dex> dexOpt = loadDexOrFail(argc, argv);
     if (!dexOpt) return 1;

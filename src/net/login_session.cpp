@@ -22,6 +22,7 @@ long long LoginSession::nowMs() {
 }
 
 bool LoginSession::schedule(const char* why) {
+    retry_.urgent = logins_.load() > 0;
     const int delay = retry_.nextDelaySeconds();
     if (delay < 0) {
         std::cerr << "[login] " << why << "; giving up after " << retry_.attempts << " retries.\n";

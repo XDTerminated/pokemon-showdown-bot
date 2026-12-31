@@ -79,7 +79,8 @@ Config Config::load(const std::string& path) {
     if (j.contains("accept_from")) {
         if (j["accept_from"].is_array()) {
             for (const auto& u : j["accept_from"]) {
-                if (u.is_string()) cfg.accept_from.push_back(u.get<std::string>());
+                if (!u.is_string()) throw std::runtime_error("accept_from: names must be strings");
+                cfg.accept_from.push_back(u.get<std::string>());
             }
         } else if (j["accept_from"].is_string() && !j["accept_from"].get<std::string>().empty()) {
             cfg.accept_from.push_back(j["accept_from"].get<std::string>());
@@ -149,6 +150,10 @@ static const char* const kKnownKeys[] = {
     "gate_our_puct",
     "gate_firm_pick",
     "gate_trust_search",
+    "gate_learned_eval",
+    "gate_root_centre",
+    "gate_root_explore",
+    "gate_sleep_odds",
     "data_dir",
     "challenge_user",
     "accept_from",

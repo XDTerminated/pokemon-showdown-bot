@@ -28,7 +28,7 @@ std::optional<std::string> assertionFromLoginJson(const std::string& payload) {
         return std::nullopt;
     }
     auto j = nlohmann::json::parse(payload.substr(jsonStart), nullptr, /*allow_exceptions=*/false);
-    if (j.is_discarded() || !j.contains("assertion")) {
+    if (j.is_discarded() || !j.contains("assertion") || !j["assertion"].is_string()) {
         std::cerr << "[login] Login response had no assertion: " << payload << "\n";
         return std::nullopt;
     }

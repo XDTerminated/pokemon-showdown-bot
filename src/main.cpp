@@ -20,8 +20,12 @@ namespace {
 
 std::atomic<bool> g_running{true};
 
+volatile std::sig_atomic_t g_interrupts = 0;
+
+// The first Ctrl-C finishes the live games, the second one leaves them.
 void handleSignal(int) {
-    g_running = false;
+    g_interrupts = g_interrupts + 1;
+    if (g_interrupts > 1) g_running = false;
 }
 
 // The randbats sets change with every Showdown update; a bot modelling
@@ -147,14 +151,20 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, handleSignal);
     client.connect();
 
+    bool stopAsked = false;
     while (g_running && !battles.done()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         battles.tick();            // choice watchdog + reconnect restore grace
         if (!login.poll()) break;  // a due login retry whose budget is spent
         // Graceful stop: once stop.grind exists and all battles have finished,
         // exit without abandoning anyone mid-game.
-        if (battles.idle() && std::ifstream("stop.grind").good()) {
-            std::cout << "[battle] stop.grind honored; exiting after live games finished\n";
+        if (g_interrupts > 0 && !stopAsked) {
+            stopAsked = true;
+            std::cout << "[battle] Interrupted: finishing the live games (Ctrl-C again to quit)\n";
+            battles.requestStop();
+        }
+        if (battles.drained()) {
+            std::cout << "[battle] Stop honored; exiting after live games finished\n";
             break;
         }
     }

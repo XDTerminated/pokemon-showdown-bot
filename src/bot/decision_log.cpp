@@ -185,12 +185,12 @@ void DecisionLog::logDecision(const std::string& battleId, const battle::Request
     }
     j["worldSets"] = std::move(sets);
     j["vetoedSwitches"] = r.vetoedSwitches;
-    write(j.dump());
+    write(j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
 }
 
 void DecisionLog::logResult(const std::string& battleId, const std::string& result) {
     const nlohmann::json j{{"type", "result"}, {"battle", battleId}, {"result", result}};
-    write(j.dump());
+    write(j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
 }
 
 }  // namespace bot

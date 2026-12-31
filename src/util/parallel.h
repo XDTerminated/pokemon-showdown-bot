@@ -6,6 +6,8 @@
 #include <thread>
 #include <vector>
 
+#include "util/big_thread.h"
+
 namespace util {
 
 // Runs fn(i) for every i in [0, n) on up to `threads` threads (<= 1 runs
@@ -36,7 +38,7 @@ void parallelFor(int n, int threads, F&& fn) {
             }
         }
     };
-    std::vector<std::thread> pool;
+    std::vector<BigThread> pool;
     pool.reserve(threads - 1);
     for (int t = 1; t < threads; ++t) pool.emplace_back(worker);
     worker();
