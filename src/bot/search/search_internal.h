@@ -74,6 +74,10 @@ inline bool statusImmune(const SimMon& target, const data::MoveData& move, data:
                          data::Terrain terrain = data::Terrain::None,
                          data::Weather weather = data::Weather::None) {
     const data::TypeList types = effectiveTypes(target.c);
+    if (move.isPowder && (hasType(types, data::Type::Grass) || target.c.ability == "overcoat" ||
+                          target.c.heldItem() == "safetygoggles")) {
+        return true;
+    }
     if (move.respectsTypeImmunity && dex.effectiveness(move.type, types) == 0.0) {
         return true;
     }
@@ -122,6 +126,8 @@ inline double movePriorityOf(const SimMon& user, const data::MoveData& m, data::
         p += 3;
     }
     if (moveId == "grassyglide" && terrain == data::Terrain::Grassy) p += 1;
+    // Mycelium Might: status moves go last within their bracket.
+    if (user.c.ability == "myceliummight" && m.category == data::MoveCategory::Status) p -= 0.1;
     return p;
 }
 
@@ -314,7 +320,18 @@ inline bool themDefeated(const SimState& s) {
 // Bird — the legacy wake-on-act model for a sleep of unknown length),
 // freeze 0.20, paralysis 0.75; 1.0 otherwise. The ONE table applyMove, the
 // Protect gate in runTurn and the stochastic solver's click branches read.
+inline int sleepStep(const SimMon& m) { return m.c.ability == "earlybird" ? 2 : 1; }
+// A counted sleep (sleepTurns > 0) is certain either way: the next click is
+// lost, or the mon wakes and acts on it.
+inline bool sleepsThrough(const SimMon& m) {
+    return m.c.status == data::Status::Slp && m.sleepTurns > sleepStep(m);
+}
+inline bool wakesNow(const SimMon& m) {
+    return m.c.status == data::Status::Slp && m.sleepTurns > 0 && !sleepsThrough(m);
+}
 inline double actChanceOf(const SimMon& m) {
+    if (wakesNow(m)) return 1.0;
+    if (sleepsThrough(m)) return 0.0;
     if (m.c.status == data::Status::Slp) return m.c.ability == "earlybird" ? 0.65 : 0.45;
     if (m.c.status == data::Status::Frz) return 0.20;
     if (m.c.status == data::Status::Par) return 0.75;

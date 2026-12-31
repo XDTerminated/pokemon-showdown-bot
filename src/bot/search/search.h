@@ -138,6 +138,8 @@ struct SimMon {
     // user leaves the field, and bench typing is live inside a search.
     // Empty whenever no retype is in force.
     data::TypeList baseTypes;
+    // "trace" while c.ability is a traced copy; leaveField puts it back.
+    data::AbilityId baseAbility;
     // Root-only: c.item is the root builder's damage-pessimism GUESS (Band /
     // Specs / Life Orb), not an observation. sampleWorld re-draws it from the
     // sampled role, so the guess never fixes every world's item (S1).
@@ -148,10 +150,15 @@ struct SimMon {
     // root-observed sleep with no counter keeps the legacy 0.45 act chance
     // and wakes the moment it acts.
     int sleepTurns = 0;
+    // Root-only: |cant|slp turns an inflicted sleep has served (-1 = not one,
+    // or its length is known); sampleWorld draws the rest of it.
+    int sleepServed = -1;
     int protectCount = 0;       // consecutive successful Protects (1/3^n next)
     data::MoveId choiceLock;    // move a Choice item has locked (cleared on switch)
     bool mustRecharge = false;  // Hyper Beam class: the next click is lost
-    int turnsOnField = 0;       // full turns since entry (Fake Out / Speed Boost)
+    // The server's activeTurns: 0 on the turn it switched in, 1 on its first
+    // turn to act (a lead or a replacement starts there).
+    int turnsOnField = 0;
     int encoreTurns = 0;        // > 0: only lastMove is legal
     int tauntTurns = 0;         // > 0: status moves are illegal
     int confusedTurns = 0;      // > 0 with `confused`: ends at 0 (0 = unknown length)
@@ -220,6 +227,7 @@ struct SimMon {
     // leaveField puts them back, so a re-entering Ditto copies whatever is
     // in front of it THEN (the old sim kept the first copy forever and the
     // copied ability then blocked every later transform). ---
+    bool statsRaisedThisTurn = false;  // Alluring Voice confuses it
     bool transformed = false;
     battle::calc::Stats preTransformStats;
     data::TypeList preTransformTypes;
@@ -240,12 +248,12 @@ struct SimMon {
 
 // Root import helper: derive the turn-parity / countdown state of an ACTIVE
 // mon from the turns it has already served (`turnsOnField`, set first).
-// Truant loafs on odd turns (it acted on its first); Slow Start's 5-turn
-// counter ticks at the end of every turn after the entry turn.
+// Truant acts on its first turn and loafs on every second one; Slow Start's
+// counter of 5 ticks at the end of every turn it was there for.
 inline void seedFieldCounters(SimMon& m) {
-    if (m.c.ability == "truant") m.truantNext = m.turnsOnField % 2 == 1;
+    if (m.c.ability == "truant") m.truantNext = m.turnsOnField > 0 && m.turnsOnField % 2 == 0;
     if (m.c.ability == "slowstart") {
-        m.slowStartTurns = m.turnsOnField == 0 ? 5 : std::max(0, 6 - m.turnsOnField);
+        m.slowStartTurns = std::clamp(6 - m.turnsOnField, 0, 5);
         m.c.slowStartDone = m.slowStartTurns == 0;
     }
 }
@@ -264,6 +272,7 @@ struct SimSide {
     // stays pending across the user switching out.
     int futureSightPending = 0;
     int wishPending = 0;
+    int wishHeal = 0;  // raw HP the pending Wish restores (0 = unknown: half the receiver's)
     // Remaining turns of the side conditions (decremented at end of turn,
     // the condition ends at 0). 0 with the flag set = unknown remaining
     // (root-observed): treated as not expiring within the search.
@@ -326,6 +335,10 @@ struct SimState {
     // Battle turn number: set from BattleState at the root, +1 per simulated
     // turn. Only consumed by the imitation policy prior's turn feature.
     int turn = 0;
+    // Who fainted last this turn (1 us, 2 them, 0 nobody). When both sides
+    // lose their last mon together, that side wins (server checkWin).
+    int lastFainted = 0;
+    double doubleKoValue() const { return lastFainted == 1 ? 1.0 : lastFainted == 2 ? 0.0 : 0.5; }
     // Consecutive decision turns THEIR active has stayed in since it entered
     // the field (0 = it just arrived, or it switched last turn). Set at the
     // root from BattleState::oppActionLog(), reset to 0 whenever their active
@@ -379,6 +392,9 @@ struct RootContext {
     // gate_trust_search: only clicks that provably fail are kept out of the
     // tree; the judgement calls (heal, boost, Rest, stall odds) are searched.
     bool trustSearch = false;
+    // Mid-turn pivot: their move is already chosen, so at the root they may
+    // not switch.
+    bool themMustMove = false;
     bool ourPuct = false;   // gate_our_puct: OUR tree picks explore as tightly as theirs
     // gate_root_centre: how much of the root's own eval a leaf is measured
     // against. 1 = every root starts near 0.5 however lost or won it is;
@@ -477,6 +493,9 @@ struct Action {
 // the arrival pays entry (hazards, Imposter/Intimidate). No-op when `to` is
 // not a living bench mon. Their side's stay streak restarts at 0.
 void applyReplacement(SimState& s, bool ours, size_t to, const data::Dex& dex);
+// Both sides at once (a double KO): both stand on the field before either's
+// entry ability fires.
+void applyReplacements(SimState& s, size_t ourTo, size_t theirTo, const data::Dex& dex);
 // Resolve every pending replacement greedily (what the shipped physics do
 // at the end of every turn).
 void resolvePendingReplacements(SimState& s, const data::Dex& dex);

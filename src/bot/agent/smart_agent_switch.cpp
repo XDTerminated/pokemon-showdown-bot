@@ -323,6 +323,7 @@ std::string SmartAgent::searchSwitch(const battle::Request& req, const battle::B
             sim.us.mustReplace = true;
             ctx.treeReplacement = true;
         } else {
+            ctx.themMustMove = true;
             active.moves.clear();
             active.mustRecharge = false;
             active.lockedMoveTurns = 0;

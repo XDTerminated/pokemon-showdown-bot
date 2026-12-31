@@ -82,7 +82,7 @@ battle::calc::Combatant toCombatant(const battle::ObservedPokemon& p, const batt
     c.hpPercent = p.hpPercent();
     c.status = data::statusFromName(p.status);
     c.teraType = data::typeFromName(p.teraType);
-    c.ability = p.ability;
+    c.ability = p.liveAbility();
     c.item = p.item;
     c.boosts = boosts;
     if (const data::Species* sp = p.species.empty() ? nullptr : dex.species(p.species)) {

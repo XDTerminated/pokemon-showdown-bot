@@ -180,6 +180,10 @@ double effectiveSpeed(const Combatant& mon, bool tailwind,
 // Soundproof (sound flag), and Good as Gold (foe-targeted status moves).
 // estimateDamage consults it for damaging moves; the sim's status-move path
 // must call it directly (estimateDamage returns early on Status category).
+// The type `move` really has when `attacker` uses it (Tera Blast, Ivy Cudgel,
+// -ate abilities ...).
+data::Type effectiveMoveType(const data::MoveData& move, const Combatant& attacker,
+                             data::Weather weather);
 bool defenderImmuneToMove(const Combatant& defender, const data::MoveData& move,
                           data::Type moveType);
 

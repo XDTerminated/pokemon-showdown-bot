@@ -1,6 +1,7 @@
 // SmartAgent: sampled opponent worlds for the MCTS.
 // Split from smart_agent.cpp; pure relocation.
 
+#include <algorithm>
 #include <utility>
 
 #include "battle/belief_tracker.h"
@@ -17,6 +18,16 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
                                          search::RootContext* ctx) {
     search::SimState world = sim;
     double weight = 1.0;  // product of the revealed mons' draw likelihoods
+    // An inflicted sleep lasts 1-3 lost turns, equally likely: draw what is
+    // left of it given the turns already served.
+    for (search::SimSide* side : {&world.us, &world.them}) {
+        for (search::SimMon& mon : side->mons) {
+            if (mon.c.status != data::Status::Slp || mon.sleepServed < 0) continue;
+            const int most = std::max(1, 4 - mon.sleepServed);
+            const int least = mon.sleepServed == 0 ? 2 : 1;
+            mon.sleepTurns = std::uniform_int_distribution<int>(std::min(least, most), most)(rng_);
+        }
+    }
     // What this world drew per revealed mon (log-only: DecisionReadout::worldSets).
     std::vector<DecisionReadout::WorldSet> sets;
     if (worldSets_.size() <= static_cast<size_t>(w)) worldSets_.resize(w + 1);
@@ -58,6 +69,17 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         weight *= drawn.likelihood;
         if (!drawn.moves.empty()) mon.moves = drawn.moves;  // PP-filtered at the source
         if (mon.c.ability.empty() && !drawn.ability.empty()) mon.c.ability = drawn.ability;
+        // Regenerator and Natural Cure work as the mon leaves, and the log says
+        // nothing until it comes back: the last HP and status seen are stale.
+        if (!obs.active && !obs.fainted) {
+            if (mon.c.ability == "regenerator") {
+                mon.c.hpPercent = std::min(100, mon.c.hpPercent + 33);
+            } else if (mon.c.ability == "naturalcure") {
+                mon.c.status = data::Status::None;
+                mon.sleepTurns = 0;
+                mon.sleepServed = -1;
+            }
+        }
         // The root's damage-pessimism item is a guess, not a reveal: each
         // world draws its own item from the role it sampled (S1). Only an
         // observed item (obs.item, which sampleRevealedSet returns as-is)
@@ -71,7 +93,7 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
         // world that drew Boots for the same reveals keeps the full set. The
         // root sets the lock only from a revealed item.
         if (obs.active && mon.choiceLock.empty() && search::isChoiceItem(mon.c.item) &&
-            !obs.lastMove.empty()) {
+            !obs.lastMove.empty() && !obs.itemNewSinceMove) {
             mon.choiceLock = obs.lastMove;
         }
         sets.back() = {obs.species, drawn.role, mon.c.item.str(), mon.c.ability.str()};

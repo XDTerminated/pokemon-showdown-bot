@@ -163,7 +163,7 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
                 // Throat Chop disables sound moves.
                 if (m && active.healBlockTurns > 0 && m->heals) continue;
                 if (m && active.throatChopTurns > 0 && m->isSound) continue;
-                if ((mId == "fakeout" || mId == "firstimpression") && active.turnsOnField > 0) {
+                if ((mId == "fakeout" || mId == "firstimpression") && active.turnsOnField > 1) {
                     continue;
                 }
                 // Gigaton Hammer / Blood Moon can't be selected two turns in
@@ -276,7 +276,7 @@ bool uselessMove(const SimState& s, bool ours, data::MoveId moveId, const data::
 
     // Heuristic vetoes from here on. Fake Out and First Impression only work
     // on the entry turn; Yawn / Taunt into a target already under them fail.
-    if ((moveId == "fakeout" || moveId == "firstimpression") && user.turnsOnField > 0) {
+    if ((moveId == "fakeout" || moveId == "firstimpression") && user.turnsOnField > 1) {
         return true;
     }
     if (moveId == "yawn" && (target.c.status != data::Status::None || target.yawnTurns > 0))
@@ -299,6 +299,12 @@ bool uselessMove(const SimState& s, bool ours, data::MoveId moveId, const data::
     if (m->reflectable && target.c.ability == "magicbounce") return true;
 
     if (root.trustSearch && (m->heals || m->selfBoostSum > 0)) {
+        if (moveId == "revivalblessing") return fallenCount(atkSide) == 0;
+        // These act on somebody else at full HP: the next mon in, or their Attack.
+        if (moveId == "wish" || moveId == "strengthsap" || moveId == "healingwish" ||
+            moveId == "lunardance") {
+            return false;
+        }
         if (m->heals) return user.c.hpPercent >= 100;
         const auto& b = user.c.boosts;
         return (m->selfBoostAtk <= 0 || b.atk >= 6) && (m->selfBoostSpa <= 0 || b.spa >= 6) &&
@@ -386,7 +392,16 @@ bool uselessMove(const SimState& s, bool ours, data::MoveId moveId, const data::
     if (moveId == "encore") {
         // Locking a mon INTO its setup/status move helps it (audit: Encored a
         // +3 Comfey's Calm Mind); re-Encore and no-last-move are guaranteed fails.
-        if (target.encored || target.lastMove.empty()) return true;
+        if (target.encored) return true;
+        if (root.trustSearch) {
+            // A fresh arrival can still be encored once it has moved first.
+            return target.lastMove.empty() &&
+                   battle::calc::effectiveSpeed(user.c, atkSide.cond.tailwind, s.weather,
+                                                s.terrain) >
+                       battle::calc::effectiveSpeed(target.c, defSide.cond.tailwind, s.weather,
+                                                    s.terrain);
+        }
+        if (target.lastMove.empty()) return true;
         if (const data::MoveData* lm = dex.move(target.lastMove)) {
             if (lm->category == data::MoveCategory::Status || lm->selfBoostSum > 0) {
                 return true;

@@ -43,8 +43,19 @@ private:
 // |turn|, ended by |-end|), so the root import can hand the sim a real
 // countdown instead of "0 = unknown". Cleared when the mon leaves the field.
 struct MonTimers {
-    int tauntTurns = 0;   // Taunt: 3 (+1 when the target had not moved yet)
+    int tauntTurns = 0;   // Taunt: 3 (+1 when the target had already moved)
     int encoreTurns = 0;  // Encore: 3 (+1 likewise)
+    int healBlockTurns = 0;   // Psychic Noise: 2
+    int throatChopTurns = 0;  // Throat Chop: 2
+    // Outrage-class lock: the move it must repeat, "" = free. `lockPending`
+    // is the click whose hit has not been seen yet (a miss sets no lock).
+    std::string lockedMove;
+    std::string lockPending;
+    // Successful Protect-class clicks in a row: the next one is 1/3^n. A
+    // failure or any other turn starts over. `stallBefore` is the chain the
+    // standing click extends once its |-singleturn| proves it worked.
+    int protectCount = 0;
+    int stallBefore = 0;
     int yawnTurns = 0;    // Yawn: 2 -> falls asleep when it reaches 0
     // |-activate|X|confusion lines since it started (the server's 1-4
     // confused attempts count down per ATTEMPT, not per turn).
@@ -89,7 +100,24 @@ struct ObservedPokemon {
     // self/ally-targeted ones (Roost, Swords Dance) — the target decides, so
     // the split is resolved where the dex is available (ppExhausted).
     std::vector<int> moveUsesPressured;
-    std::string ability;  // ability id, "" until revealed
+    std::string ability;  // its own (generated) ability id, "" until revealed
+    // Trace: the ability it copied and really has until it leaves the field.
+    // `ability` stays "trace", which is what set inference needs.
+    std::string tracedAbility;
+    // Evidence that it has ability `id`. While a traced one is in force that
+    // evidence is about the copy, never about the generated set.
+    void noteAbility(const std::string& id) {
+        if (!tracedAbility.empty()) return;
+        // Calyrex announces "As One", then Unnerve and its Neigh by name; the
+        // generated ability is the rider form's As One.
+        if (ability.rfind("asone", 0) == 0) return;
+        ability = id != "asone"                                ? id
+                  : species.find("Shadow") != std::string::npos ? "asonespectrier"
+                                                               : "asoneglastrier";
+    }
+    const std::string& liveAbility() const {
+        return tracedAbility.empty() ? ability : tracedAbility;
+    }
     // |-ability|...|Intrepid Sword / Dauntless Shield|boost has been seen:
     // the once-per-battle +1 is spent (the sim must not re-fire it).
     bool swordShieldFired = false;
@@ -121,6 +149,8 @@ struct ObservedPokemon {
     bool active = false;
     bool fainted = false;
     std::string lastMove;  // last move id used (choice-lock tracking)
+    // Its item arrived (Trick) after lastMove: a Choice item locks nothing yet.
+    bool itemNewSinceMove = false;
     // Transform (Impostor Ditto): the species OF OURS it copied and the level
     // that species' stats should be computed at (our mon's level — Transform
     // copies the target's actual stats). Empty = not transformed; cleared on
@@ -277,6 +307,12 @@ public:
     // Set on our |move|, decremented on each |turn|.
     int ourFutureSightPending() const { return ourFutureSightPending_; }
     int ourWishPending() const { return ourWishPending_; }
+    // Nickname of the mon whose Wish is pending: it heals half ITS max HP.
+    const std::string& ourWisher() const { return ourWisher_; }
+    // Our active popped Booster Energy during this stay: the boost is still up.
+    bool ourBoosterPopped() const { return ourBoosterPopped_; }
+    // A Trick handed our active its item after its last move.
+    bool ourItemNewSinceMove() const { return ourItemNewSinceMove_; }
     // Our active's turn-counted volatiles (Taunt / Encore / Yawn countdowns,
     // confusion attempts, toxic ticks, Salt Cure, recharge, |cant| last turn).
     const MonTimers& ourTimers() const { return ourTimers_; }
@@ -389,8 +425,14 @@ private:
     bool ourSwitchedThisTurn_ = false, oppSwitchedThisTurn_ = false;
     int ourTurnsOnField_ = 0;
     int turn_ = 0;
+    // Before turn 1 or after |upkeep|: whatever starts now has not been
+    // through a residual phase when the next |turn| arrives.
+    bool betweenTurns_ = true;
+    bool ourBoosterPopped_ = false;
+    bool ourItemNewSinceMove_ = false;
     int ourFutureSightPending_ = 0;
     int ourWishPending_ = 0;
+    std::string ourWisher_;
     // Our active's species/level (from our own |switch| details): the
     // -transform handler snapshots these into the transformed opponent.
     std::string ourActiveSpecies_;

@@ -74,6 +74,7 @@
 #include "bot/search/search.h"
 #include "bot/search/search_internal.h"
 #include "data/dex.h"
+#include "util/big_thread.h"
 #include "protocol/message.h"
 
 using namespace bot;
@@ -524,7 +525,12 @@ private:
     std::string entryLines(int side, size_t idx) const {
         const search::SimMon& m = sideOf(truth_, side).mons[idx];
         std::string out;
-        if (announcedOnEntry(m.c.ability.str())) {
+        if (m.baseAbility == "trace") {
+            const search::SimSide& foes = sideOf(truth_, 1 - side);
+            out += "|-ability|" + ident(side, idx) + "|" +
+                   abilityName(dex_, m.c.ability.str()) + "|Trace|[from] ability: Trace|[of] " +
+                   ident(1 - side, foes.active) + "\n";
+        } else if (announcedOnEntry(m.c.ability.str())) {
             out +=
                 "|-ability|" + ident(side, idx) + "|" + abilityName(dex_, m.c.ability.str()) + "\n";
         }
@@ -676,6 +682,7 @@ private:
             slot.moves = data::names(m.moves);
             slot.item = m.c.itemGone ? std::string() : m.c.item.str();
             slot.ability = m.c.ability.str();
+            slot.baseAbility = m.baseAbility.empty() ? slot.ability : m.baseAbility.str();
             slot.teraType = std::string(data::typeName(
                 m.c.teraType == data::Type::None ? m.pendingTeraType : m.c.teraType));
             slot.terastallized = m.c.teraType != data::Type::None;
@@ -948,7 +955,7 @@ int main(int argc, char** argv) {
             }
         }
     };
-    std::vector<std::thread> pool;
+    std::vector<util::BigThread> pool;
     for (int t = 1; t < opt.threads; ++t) pool.emplace_back(worker);
     worker();
     for (auto& t : pool) t.join();

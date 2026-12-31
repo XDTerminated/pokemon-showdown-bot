@@ -83,6 +83,7 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::B
     }
     if (slot.terastallized) c.teraType = data::typeFromName(slot.teraType);
     if (active) c.boosts = state.ourBoosts();
+    if (active && state.ourBoosterPopped()) c.boosterActivated = true;
     c.status = data::statusFromName(slot.statusToken());
     // Ceil with a floor of 1 while alive: integer truncation turned 2/262 HP
     // into hpPercent 0, which read as "fainted" downstream — the recoil veto
@@ -181,7 +182,7 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     // Known for sure, or pinned down to a single possibility.
     c.ability =
         !mon.ability.empty()
-            ? mon.ability
+            ? mon.liveAbility()
             : (predicted.possibleAbilities.size() == 1 ? predicted.possibleAbilities[0] : "");
     // Only a CONSUMED or knocked-off item proves they are holding nothing; an
     // unknown item is still an item (every randbats set carries one), so an
@@ -307,23 +308,15 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
 
 namespace {
 
-// Failing sleep turns the sim should count down, from what the log exposed
-// (S18): Rest = exactly 2, an inflicted sleep 1-3 (the EV pick is 2, as
-// the sim's own roll), each served |cant|X|slp taken off. Early Bird
-// halves the server's counter, so Rest is 1 and an inflicted sleep 1-then-
-// wake. 0 = the mon wakes for CERTAIN on its next click (Rest after two
-// lost turns, an inflicted sleep after three) — the caller clears the
-// status then, because the sim's 0 means "unknown: 45% act, wake on act".
+// The server's sleep counter as far as the log exposes it (SimMon::
+// sleepTurns): Rest starts at 3, an inflicted sleep at 2-4 (3 stands for it
+// until sampleWorld draws one), and each served |cant|X|slp takes one off
+// (two with Early Bird). 1 = wakes and acts on its next click; the status
+// stays until then, as on the server.
 int sleepTurnsLeft(const battle::SleepTimer& s, bool earlyBird) {
-    int left = 0;
-    if (earlyBird) {
-        left = s.rest ? 1 - s.failed : (s.failed == 0 ? 1 : 0);
-    } else if (s.rest) {
-        left = 2 - s.failed;
-    } else {
-        left = s.failed == 0 ? 2 : s.failed <= 2 ? 1 : 0;
-    }
-    return std::max(0, left);
+    if (earlyBird) return std::max(1, 3 - 2 * s.failed);
+    if (s.rest) return std::max(1, 3 - s.failed);
+    return s.failed == 0 ? 3 : s.failed <= 2 ? 2 : 1;
 }
 
 // Confused attempts left (plus the snap-out attempt) for the sim's
@@ -339,6 +332,9 @@ void importTimers(search::SimMon& m, const battle::MonTimers& t) {
     m.tauntTurns = t.tauntTurns;
     m.encoreTurns = t.encoreTurns;
     m.yawnTurns = t.yawnTurns;
+    m.healBlockTurns = t.healBlockTurns;
+    m.throatChopTurns = t.throatChopTurns;
+    m.protectCount = t.protectCount;
     m.saltCure = t.saltCure;
     m.mustRecharge = t.mustRecharge;
     if (m.c.status == data::Status::Tox) m.toxCounter = t.toxTicks;
@@ -358,7 +354,7 @@ void importSleep(search::SimMon& m, const battle::SleepTimer& s, bool rollWake) 
         return;
     }
     m.sleepTurns = sleepTurnsLeft(s, m.c.ability == "earlybird");
-    if (m.sleepTurns == 0) m.c.status = data::Status::None;  // wakes for certain on its next click
+    if (!s.rest && m.c.ability != "earlybird") m.sleepServed = s.failed;
 }
 
 }  // namespace
@@ -396,6 +392,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         m.c = ourCombatant(slot, state, slot.active);
         m.pendingTeraType = data::typeFromName(slot.teraType);
         m.swordShieldFired = state.ourSwordShieldFired(slot.ident);
+        if (slot.baseAbility == "trace" && slot.ability != "trace") m.baseAbility = "trace";
         if (slot.active) {
             activeIdx = i;
             // A standing typechange on our active (Protean burned this stay)
@@ -432,14 +429,19 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
             m.encored = state.ourEncored();
             m.lastMove = state.ourLastMove();
             m.c.timesAttacked = state.ourTimesAttacked(slot.ident);  // Rage Fist
-            // 1 = first turn out on the protocol's count; the sim's counter is
-            // full turns already served (Fake Out / Speed Boost read it).
-            m.turnsOnField = std::max(0, state.ourActiveTurnsOnField() - 1);
+            m.turnsOnField = std::max(1, state.ourActiveTurnsOnField());
             search::seedFieldCounters(m);
-            if (search::isChoiceItem(m.c.item) && !state.ourLastMove().empty()) {
+            if (search::isChoiceItem(m.c.item) && !state.ourLastMove().empty() &&
+                !state.ourItemNewSinceMove()) {
                 m.choiceLock = state.ourLastMove();
             }
             importTimers(m, state.ourTimers());
+            // The request states a rampage lock itself: nothing else is enabled.
+            if (const std::string& locked = state.ourTimers().lockedMove;
+                !locked.empty() && activeMoves.size() == 1 && activeMoves[0] == locked) {
+                m.lockedMove = locked;
+                m.lockedMoveTurns = 1;
+            }
         } else {
             // A benched mon's PP is what the last request that had it active
             // reported (the request carries PP for the active slot only).
@@ -458,10 +460,18 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
     // veto drops the illegal re-click at the root, not just in lookahead.
     sim.us.futureSightPending = state.ourFutureSightPending();
     sim.us.wishPending = state.ourWishPending();
+    if (sim.us.wishPending > 0) {
+        for (const auto& slot : req.team) {
+            const size_t colon = slot.ident.find(": ");
+            if (colon != std::string::npos && slot.ident.substr(colon + 2) == state.ourWisher()) {
+                sim.us.wishHeal = slot.maxHp() / 2;
+            }
+        }
+    }
 
     // Their side: revealed mons with predicted movesets; hidden ones count in eval.
     size_t oppIdx = 0;
-    for (size_t i = 0; i < state.opponentTeam().size(); ++i) {
+    for (size_t i = 0; i < state.opponentTeam().size() && sim.them.mons.size() < 6; ++i) {
         const auto& mon = state.opponentTeam()[i];
         const battle::PredictedSet p = predictFor(mon);
         search::SimMon m;
@@ -470,6 +480,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         // A live typechange means the once-per-stay Protean/Libero change is
         // already burned this stay (opponentCombatant set c.proteanUsed) —
         // the sim must not fire it again...
+        if (!mon.tracedAbility.empty()) m.baseAbility = "trace";
         m.swordShieldFired = mon.swordShieldFired;  // the once-per-battle +1 is spent
         // ...and the retype ENDS when its user leaves the field, so the search
         // needs the pre-retype typing to put back. applyMove only fills
@@ -509,6 +520,8 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
                 const std::string slotSpecies = slot.details.substr(0, slot.details.find(','));
                 if (slotSpecies == mon.transformedInto) {
                     m.moves = slot.moves;
+                    // Transform copies the ability too (Volt Absorb, Levitate ...).
+                    if (m.c.ability.empty()) m.c.ability = slot.ability;
                     break;
                 }
             }
@@ -531,10 +544,17 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         // their last move until they leave the field; legalActions honours
         // it in every world. A pinned or pessimistic c.item is not evidence
         // of a lock — worlds that draw a Choice item lock themselves (S1).
-        if (mon.active && search::isChoiceItem(mon.item) && !mon.lastMove.empty()) {
+        if (mon.active && search::isChoiceItem(mon.item) && !mon.lastMove.empty() &&
+            !mon.itemNewSinceMove) {
             m.choiceLock = mon.lastMove;
         }
-        if (mon.active) importTimers(m, mon.timers);
+        if (mon.active) {
+            importTimers(m, mon.timers);
+            if (!mon.timers.lockedMove.empty()) {
+                m.lockedMove = mon.timers.lockedMove;
+                m.lockedMoveTurns = 1;  // one or two clicks left: the sim's own EV pick
+            }
+        }
         importSleep(m, mon.sleep, gates_.sleepOdds);
         if (!mon.teraType.empty()) sim.them.teraUsed = true;
         if (&mon == opp) oppIdx = i;
@@ -582,9 +602,9 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
                 }
             }
             sim.themStayStreak = streak;
-            // Full turns their active has served (Fake Out / Speed Boost).
+            // The server's activeTurns: 1 on its first turn out.
             if (oppIdx < sim.them.mons.size()) {
-                sim.them.mons[oppIdx].turnsOnField = streak;
+                sim.them.mons[oppIdx].turnsOnField = streak + 1;
                 search::seedFieldCounters(sim.them.mons[oppIdx]);
             }
         }
@@ -855,14 +875,20 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // |-immune| (a type/ability immunity belongs to the mon in front of us,
     // not to the move — two mispredicted Earthquakes into Flying switch-ins
     // used to kill Earthquake battle-wide, grounded targets included).
-    if (state.ourLastMoveFailed() && !state.ourLastMove().empty()) {
+    // Protect-class moves, Rest and Substitute fail on our own state (a
+    // chain, full HP), which the search prices itself: never counted.
+    const std::string& failed = state.ourLastMove();
+    if (state.ourLastMoveFailed() && !failed.empty() && failed != "rest" &&
+        failed != "substitute" && !search::isProtectMove(data::MoveId(failed))) {
         // The target the verdict was recorded AGAINST, captured at |-fail| /
         // |-immune| time. Their active at THIS request is a different mon
         // whenever anything pivoted in between (U-turn, Eject Button,
         // post-faint replacement), and charging the immunity to the arrival —
         // typically the grounded mon our Earthquake OHKOs — is exactly the
         // misattribution the per-target key exists to prevent.
-        const bool perTarget = state.ourLastMove() == "suckerpunch" || state.ourLastMoveImmune();
+        const data::MoveData* failedMove = dex_.move(failed);
+        const bool perTarget =
+            state.ourLastMoveImmune() || (failedMove && failedMove->targetsFoe);
         const auto keyFor = [&](const std::string& species) {
             return perTarget ? state.ourLastMove() + "|" + util::toId(species)
                              : state.ourLastMove();
@@ -878,15 +904,18 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         const bool countable = !perTarget || !failTarget.empty();
         if (countable && state.turn() != lastFailCountedTurn_) {
             lastFailCountedTurn_ = state.turn();
-            ++moveFailCounts_[keyFor(failTarget)];
+            MoveFails& fails = moveFailCounts_[keyFor(failTarget)];
+            if (!fails.immune && state.turn() - fails.lastTurn > kFailVetoTurns) fails.count = 0;
+            ++fails.count;
+            fails.lastTurn = state.turn();
+            fails.immune = fails.immune || state.ourLastMoveImmune();
         }
         noProgress = true;  // the click provably did nothing
         // ...but the row counts as STUCK only where the veto actually applies:
         // a target-conditional verdict recorded against a mon that has since
         // pivoted out says nothing about the one in front of us now, and
         // stuckMove drops the row from the eval list outright.
-        const auto live = moveFailCounts_.find(keyFor(opp->species));
-        if (live != moveFailCounts_.end() && live->second >= 2) {
+        if (failVetoed(keyFor(opp->species), state.turn())) {
             stuckMove = state.ourLastMove();
         }
     }
@@ -929,8 +958,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // whole set.
         {
             const auto vetoed = [&](const std::string& key) {
-                const auto fit = moveFailCounts_.find(key);
-                return fit != moveFailCounts_.end() && fit->second >= 2;
+                return failVetoed(key, state.turn());
             };
             if (vetoed(option.id) || vetoed(option.id + "|" + util::toId(opp->species))) {
                 continue;

@@ -131,6 +131,7 @@ struct AbilityData {
     // moves (Sunsteel Strike class) suppress ONLY these. The Ruin auras,
     // Shadow Shield, Prism Armor and Full Metal Body are not breakable.
     bool breakable = false;
+    bool noTrace = false;  // flags.notrace: Trace cannot copy it
 };
 
 // Per-stat EV / IV spread of a role. The generator hands every set 85 EVs and

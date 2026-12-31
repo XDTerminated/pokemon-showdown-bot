@@ -34,7 +34,8 @@ struct TeamSlot {
     bool active = false;
     std::vector<std::string> moves;  // move ids, the full moveset
     std::string item;                // item id, "" if none
-    std::string ability;             // ability id
+    std::string ability;             // ability id it has right now
+    std::string baseAbility;         // its own one (differs after Trace)
     std::string teraType;
     bool terastallized = false;
     // Revival Blessing's replacement request: `reviving` on the acting slot

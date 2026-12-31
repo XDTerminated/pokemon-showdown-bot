@@ -445,6 +445,7 @@ data::Type resolveMoveType(const data::MoveData& move, const Combatant& attacker
         return attacker.types.empty() ? move.type : attacker.types[0];
     }
     if (move.name == "Struggle") return Type::None;  // typeless
+    if (move.isSound && attacker.ability == "liquidvoice") return Type::Water;
     if (move.type == data::Type::Normal) {
         // -ate abilities retype Normal moves (and add 1.2x power, see the
         // BasePower chain).
@@ -457,6 +458,11 @@ data::Type resolveMoveType(const data::MoveData& move, const Combatant& attacker
 }
 
 }  // namespace
+
+data::Type effectiveMoveType(const data::MoveData& move, const Combatant& attacker,
+                             data::Weather weather) {
+    return resolveMoveType(move, attacker, weather);
+}
 
 // Defender ability/item grants full immunity to this move. Type absorbers
 // (heal/boost instead of damage — Earth Eater included), flag-based blockers
@@ -589,9 +595,9 @@ data::Type itemBoostedType(data::ItemId item) {
 
 // Items the sim refuses to remove (Knock Off deals no bonus damage and the
 // item stays): Arceus plates, Ogerpon masks, the Origin-forme orbs, the
-// Rusted weapons, Booster Energy on a Paradox mon. Sticky Hold likewise.
+// Rusted weapons, Booster Energy on a Paradox mon. (Sticky Hold keeps the
+// item too, but Knock Off still hits it at 1.5x.)
 bool itemUnremovableImpl(const Combatant& d) {
-    if (d.ability == "stickyhold") return true;
     const data::ItemId it = heldItem(d);
     if (it.empty()) return false;
     if (data::isPlateItem(it) && data::startsWith(d.species.str(), "Arceus")) return true;
@@ -608,13 +614,17 @@ bool itemUnremovableImpl(const Combatant& d) {
 // the Atk and Def stat chains, the BasePower chain, the base formula,
 // weather / crit / STAB / type / burn, the ModifyDamage chain, hit count.
 
+double weightOf(const Combatant& c) {
+    return c.weightKg * (c.ability == "heavymetal" ? 2.0 : c.ability == "lightmetal" ? 0.5 : 1.0);
+}
+
 // Variable-power callbacks (basePowerCallback): 0 when the move has none.
 int variableBasePower(const data::MoveData& move, const Combatant& attacker,
                       const Combatant& defender, data::Weather weather, const DamageContext& ctx) {
     int variablePower = 0;
     if (move.name == "Grass Knot" || move.name == "Low Kick") {
         // Defender WEIGHT based.
-        const double w = defender.weightKg;
+        const double w = weightOf(defender);
         variablePower = w >= 200   ? 120
                         : w >= 100 ? 100
                         : w >= 50  ? 80
@@ -623,7 +633,7 @@ int variableBasePower(const data::MoveData& move, const Combatant& attacker,
                                    : 20;
     } else if (move.name == "Heavy Slam" || move.name == "Heat Crash") {
         // Weight RATIO attacker/defender.
-        const double r = defender.weightKg > 0 ? attacker.weightKg / defender.weightKg : 0;
+        const double r = defender.weightKg > 0 ? weightOf(attacker) / weightOf(defender) : 0;
         variablePower = r >= 5 ? 120 : r >= 4 ? 100 : r >= 3 ? 80 : r >= 2 ? 60 : 40;
     } else if (move.name == "Stored Power" || move.name == "Power Trip") {
         // 20 + 20 per positive boost stage across ALL stats (regression: a
@@ -1110,6 +1120,21 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
             boostedStat(attacker.stats.spa, attacker.boosts.spa)) {
         physical = true;
     }
+    // Photon Geyser reads the same comparison without needing a Tera.
+    if (move.name == "Photon Geyser" && boostedStat(attacker.stats.atk, attacker.boosts.atk) >
+                                            boostedStat(attacker.stats.spa, attacker.boosts.spa)) {
+        physical = true;
+    }
+    // Shell Side Arm takes whichever side does more damage.
+    if (move.name == "Shell Side Arm") {
+        const double phys =
+            static_cast<double>(boostedStat(attacker.stats.atk, attacker.boosts.atk)) /
+            std::max(1, boostedStat(defender.stats.def, defender.boosts.def));
+        const double spec =
+            static_cast<double>(boostedStat(attacker.stats.spa, attacker.boosts.spa)) /
+            std::max(1, boostedStat(defender.stats.spd, defender.boosts.spd));
+        physical = phys > spec;
+    }
     // Always-crit moves: 1.5x, the attacker's negative offensive stages and
     // the defender's positive defensive stages are ignored, screens are
     // bypassed. (Random crits — 1/24 — are not modeled.)
@@ -1262,7 +1287,7 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
 }  // namespace
 
 bool itemUnremovable(const Combatant& mon) {
-    return itemUnremovableImpl(mon);
+    return mon.ability == "stickyhold" || itemUnremovableImpl(mon);
 }
 
 DamageEstimate estimateDamage(const Combatant& attacker, const Combatant& defender,
@@ -1336,7 +1361,8 @@ double effectiveSpeed(const Combatant& mon, bool tailwind, data::Weather weather
     if ((mon.ability == "swiftswim" && weather == data::Weather::RainDance) ||
         (mon.ability == "chlorophyll" && weather == data::Weather::SunnyDay) ||
         (mon.ability == "sandrush" && weather == data::Weather::Sandstorm) ||
-        (mon.ability == "slushrush" && weather == data::Weather::Snow)) {
+        (mon.ability == "slushrush" && weather == data::Weather::Snow) ||
+        (mon.ability == "surgesurfer" && terrain == data::Terrain::Electric)) {
         mods *= 2.0;
     } else if (mon.ability == "quickfeet" && mon.status != data::Status::None) {
         mods *= 1.5;

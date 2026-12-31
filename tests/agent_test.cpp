@@ -2236,7 +2236,7 @@ int main(int argc, char** argv) {
         if (!sim.them.mons.empty()) {
             CHECK(sim.them.mons[0].c.boosterActivated);
             CHECK(sim.them.mons[0].c.itemGone);
-            CHECK(sim.them.mons[0].turnsOnField == sim.themStayStreak);
+            CHECK(sim.them.mons[0].turnsOnField == sim.themStayStreak + 1);
         }
         CHECK(!sim.us.mons.empty() && sim.us.mons[0].turnsOnField >= 1);
         // A revealed Choice item + a last move = a lock in every world.
@@ -2785,18 +2785,18 @@ int main(int argc, char** argv) {
         req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss", "softboiled"}, 100, true));
         bot::SmartAgent agent(dex, 2);
         // Their Rest: 2 failing turns, one served -> 1; two served -> it wakes
-        // for certain on its next click (status cleared for the sim).
+        // and acts on its next click (the counter reads 1, as on the server).
         const std::string rest =
             "|move|p2a: Foe|Rest|p2a: Foe\n|-status|p2a: Foe|slp|[from] move: Rest\n|turn|2\n";
         bot::search::SimState root = agent.buildRootSim(req, makeState(base + rest));
-        CHECK(root.them.mons[0].c.status == data::Status::Slp && root.them.mons[0].sleepTurns == 2);
+        CHECK(root.them.mons[0].c.status == data::Status::Slp && root.them.mons[0].sleepTurns == 3);
         root = agent.buildRootSim(req, makeState(base + rest + "|cant|p2a: Foe|slp\n|turn|3\n"));
-        CHECK(root.them.mons[0].sleepTurns == 1);
+        CHECK(root.them.mons[0].sleepTurns == 2);
         root = agent.buildRootSim(
             req,
             makeState(base + rest + "|cant|p2a: Foe|slp\n|turn|3\n|cant|p2a: Foe|slp\n|turn|4\n"));
-        CHECK(root.them.mons[0].c.status == data::Status::None &&
-              root.them.mons[0].sleepTurns == 0);
+        CHECK(root.them.mons[0].c.status == data::Status::Slp &&
+              root.them.mons[0].sleepTurns == 1);
         // Their counted volatiles, our Taunt on them included.
         root = agent.buildRootSim(
             req, makeState(base + "|move|p1a: Us|Taunt|p2a: Foe\n|-start|p2a: Foe|move: Taunt\n"
@@ -2804,7 +2804,7 @@ int main(int argc, char** argv) {
                                   "|turn|2\n|-damage|p2a: Foe|82/100 tox|[from] psn\n|turn|3\n"
                                   "|-start|p2a: Foe|Salt Cure\n|move|p2a: Foe|Hyper Beam|p1a: Us\n"
                                   "|-mustrecharge|p2a: Foe\n|turn|4\n"));
-        CHECK(root.them.mons[0].tauntTurns == 1);  // 4 at turn 1, three |turn|s since
+        CHECK(root.them.mons[0].tauntTurns == 0);  // 3 at turn 1, three |turn|s since
         CHECK(root.them.mons[0].toxCounter == 2 && root.them.mons[0].saltCure);
         CHECK(root.them.mons[0].mustRecharge);
         // A |cant| turn leaves no lastMove for the sim (Protect chain broken)
@@ -2826,8 +2826,8 @@ int main(int argc, char** argv) {
                       "|turn|2\n"));
         CHECK(root.them.reflectTurns == 4 && root.us.tailwindTurns == 3);
         CHECK(root.weatherTurns == 4 && root.trickRoomTurns == 4);
-        CHECK(root.us.mons[0].tauntTurns == 3);  // 4 (we had not moved yet) - 1 |turn|
-        CHECK(root.us.mons[0].c.status == data::Status::Slp && root.us.mons[0].sleepTurns == 2);
+        CHECK(root.us.mons[0].tauntTurns == 2);  // 3 (we had not moved yet) - 1 |turn|
+        CHECK(root.us.mons[0].c.status == data::Status::Slp && root.us.mons[0].sleepTurns == 3);
         // Unknown durations stay 0 (never expire): a reflect the state never
         // saw start keeps the sim's legacy semantics via the flag alone.
         CHECK(agent.buildRootSim(req, makeState(base)).trickRoomTurns == 0);
@@ -2918,6 +2918,30 @@ int main(int argc, char** argv) {
         CHECK(agent.buildRootSim(req, plain).us.mons[0].c.stats.spa == slot.stats.spa);
     }
 
+    // --- Regenerator / Natural Cure on the way out are silent in the log: a
+    // benched foe has more HP, or no status, than it was last seen with. ---
+    {
+        const std::string log =
+            ">battle-gen9randombattle-regen\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Blissey, L80|100/100\n"
+            "|switch|p2a: Pex|Toxapex, L82|100/100\n"
+            "|turn|1\n|-damage|p2a: Pex|40/100\n|turn|2\n"
+            "|switch|p2a: Al|Altaria, L89|100/100\n|-status|p2a: Al|par\n|turn|3\n"
+            "|switch|p2a: Foe|Garchomp, L80|100/100\n|turn|4\n";
+        battle::Request req;
+        req.moves.push_back({"seismictoss", 32, false});
+        req.team.push_back(makeSlot(dex, "Blissey", 80, {"seismictoss"}, 100, true));
+        bot::SmartAgent agent(dex, 2);
+        const battle::BattleState state = makeState(log);
+        const bot::search::SimState world =
+            agent.sampleWorld(agent.buildRootSim(req, state), state, 0);
+        CHECK(world.them.mons[0].c.ability == "regenerator");
+        CHECK(world.them.mons[0].c.hpPercent == 73);
+        CHECK(world.them.mons[1].c.ability != "naturalcure" ||
+              world.them.mons[1].c.status == data::Status::None);
+    }
+
     // --- S10: a |drag| restarts the stay streak (and the arrival's
     // turnsOnField); a |cant| turn advances it. ---
     {
@@ -2937,10 +2961,10 @@ int main(int argc, char** argv) {
         bot::search::SimState root = agent.buildRootSim(req, makeState(dragged));
         CHECK(root.themStayStreak == 0);
         CHECK(root.them.mons[root.them.active].c.species == "Garchomp");
-        CHECK(root.them.mons[root.them.active].turnsOnField == 0);
+        CHECK(root.them.mons[root.them.active].turnsOnField == 1);
         root = agent.buildRootSim(req, makeState(dragged + "|cant|p2a: Other|par\n|turn|5\n"));
         CHECK(root.themStayStreak == 1);
-        CHECK(root.them.mons[root.them.active].turnsOnField == 1);
+        CHECK(root.them.mons[root.them.active].turnsOnField == 2);
     }
 
     // --- Step 3 / S5: contradictory evidence relaxes item -> ability -> tera
@@ -3751,6 +3775,33 @@ int main(int argc, char** argv) {
         CHECK(choice == "switch 2" || choice == "switch 3");
         CHECK(agent.readout().reason.rfind("search replacement", 0) == 0);
         CHECK(agent.readout().worldIterations == std::vector<int>(4, 200));
+    }
+
+    {
+        // Ladder challenge 2733564170 turn 8: Gardevoir had just traced our
+        // Volt Absorb, and the bot terastallized into a Thunderbolt.
+        battle::BattleState state = makeState(
+            ">battle-gen9randombattle-1\n"
+            "|player|p1|OurBot|169|\n"
+            "|switch|p1a: Us|Thundurus-Therian, L80|100/100\n"
+            "|switch|p2a: Gard|Gardevoir, L83, F|100/100\n"
+            "|-ability|p2a: Gard|Volt Absorb|Trace|[from] ability: Trace|[of] p1a: Us\n"
+            "|turn|8\n");
+        battle::Request req;
+        req.moves = {{"thunderbolt", 24, false}, {"sludgebomb", 16, false}};
+        req.teraType = "Electric";
+        req.team.push_back(
+            makeSlot(dex, "Thundurus-Therian", 80, {"thunderbolt", "sludgebomb"}, 100, true));
+        req.team[0].ability = req.team[0].baseAbility = "voltabsorb";
+        req.team[0].teraType = "Electric";
+        bot::SmartAgentOptions o;
+        o.useMcts = true;
+        o.sampleWorlds = 4;
+        o.searchIterations = 300;
+        o.seed = 5;
+        o.searchThreads = 1;
+        bot::SmartAgent agent(dex, o);
+        CHECK(agent.choose(req, state).rfind("move 2", 0) == 0);
     }
 
     {

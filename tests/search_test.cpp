@@ -326,6 +326,90 @@ int main(int argc, char** argv) {
         CHECK(t5.us.mons[0].c.hpPercent == 58);  // fresh 6% tick, not 25%
     }
 
+    // --- Server behaviour checked against the real simulator: each case was a
+    // mismatch once. ---
+    {
+        const Action kNoop = Action::noop();
+        const auto click = [](const char* m) { return Action{Action::Move, m, 0, false}; };
+        const auto duel = [&](const char* us, const char* move, const char* them) {
+            SimState s;
+            s.us.mons.push_back(makeMon(dex, us, 80, {move}));
+            s.them.mons.push_back(makeMon(dex, them, 80, {"splash"}));
+            return s;
+        };
+        // Stat changes made in the move's own code, not its data entry.
+        SimState s = simulateTurn(duel("Blissey", "strengthsap", "Garchomp"), click("strengthsap"),
+                                  kNoop, dex);
+        CHECK(s.them.mons[0].c.boosts.atk == -1);
+        s = duel("Manaphy", "takeheart", "Garchomp");
+        s.us.mons[0].c.status = data::Status::Brn;
+        s = simulateTurn(s, click("takeheart"), kNoop, dex);
+        CHECK(s.us.mons[0].c.boosts.spa == 1 && s.us.mons[0].c.boosts.spd == 1);
+        CHECK(s.us.mons[0].c.status == data::Status::None);
+        s = simulateTurn(duel("Maushold", "tidyup", "Garchomp"), click("tidyup"), kNoop, dex);
+        CHECK(s.us.mons[0].c.boosts.atk == 1 && s.us.mons[0].c.boosts.spe == 1);
+        // Pain Split and Heal Bell do something.
+        s = duel("Misdreavus", "painsplit", "Blissey");
+        s.us.mons[0].c.hpPercent = 10;
+        s = simulateTurn(s, click("painsplit"), kNoop, dex);
+        CHECK(s.us.mons[0].c.hpPercent == 100 && s.them.mons[0].c.hpPercent < 100);
+        s = duel("Blissey", "healbell", "Garchomp");
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"splash"}));
+        s.us.mons[1].c.status = data::Status::Par;
+        CHECK(simulateTurn(s, click("healbell"), kNoop, dex).us.mons[1].c.status ==
+              data::Status::None);
+        // Knock Off touches the Rocky Helmet it removes.
+        s = duel("Weavile", "knockoff", "Blissey");
+        s.them.mons[0].c.item = "rockyhelmet";
+        s = simulateTurn(s, click("knockoff"), kNoop, dex);
+        CHECK(s.us.mons[0].c.hpPercent == 84 && s.them.mons[0].c.itemGone);
+        // Recoil is paid on a Substitute; a berry is eaten after our own cost.
+        s = duel("Staraptor", "bravebird", "Blissey");
+        s.them.mons[0].substitute = true;
+        s.them.mons[0].subHpLeft = 25;
+        CHECK(simulateTurn(s, click("bravebird"), kNoop, dex).us.mons[0].c.hpPercent < 100);
+        s = duel("Blissey", "substitute", "Garchomp");
+        s.us.mons[0].c.hpPercent = 75;
+        s.us.mons[0].c.item = "sitrusberry";
+        s = simulateTurn(s, click("substitute"), kNoop, dex);
+        CHECK(s.us.mons[0].c.hpPercent == 75 && s.us.mons[0].c.itemGone);
+        // Nothing hit: no rampage, no drag. Powder never sleeps a Grass-type.
+        s = simulateTurn(duel("Dragonite", "outrage", "Clefable"), click("outrage"), kNoop, dex);
+        CHECK(s.us.mons[0].lockedMoveTurns == 0 && !s.us.mons[0].confused);
+        s = duel("Garchomp", "dragontail", "Togekiss");
+        s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"splash"}));
+        CHECK(simulateTurn(s, click("dragontail"), kNoop, dex).them.active == 0);
+        s = duel("Breloom", "spore", "Garchomp");
+        s.them.mons.push_back(makeMon(dex, "Meganium", 80, {"splash"}));
+        s = simulateTurn(s, click("spore"), Action::switchIn(1), dex);
+        CHECK(s.them.mons[1].c.status == data::Status::None);
+        // Weather on its last turn ends before it can chip.
+        s = duel("Blissey", "splash", "Blissey");
+        s.weather = data::Weather::Sandstorm;
+        s.weatherTurns = 1;
+        CHECK(simulateTurn(s, kNoop, kNoop, dex).us.mons[0].c.hpPercent == 100);
+        // Double switch: the faster mon leaves first, so its replacement's
+        // Intimidate lands on the slow mon that is about to leave.
+        s = duel("Weavile", "splash", "Blissey");
+        s.us.mons.push_back(makeMon(dex, "Incineroar", 80, {"splash"}));
+        s.us.mons[1].c.ability = "intimidate";
+        s.them.mons.push_back(makeMon(dex, "Dragonite", 80, {"splash"}));
+        s = simulateTurn(s, Action::switchIn(1), Action::switchIn(1), dex);
+        CHECK(s.them.active == 1 && s.them.mons[1].c.boosts.atk == 0);
+        // A passed Wish heals half the WISHER's HP.
+        s = duel("Blissey", "splash", "Garchomp");
+        s.us.mons[0].c.hpPercent = 10;
+        s.us.wishPending = 1;
+        s.us.wishHeal = s.us.mons[0].c.stats.hp / 5;
+        CHECK(simulateTurn(s, kNoop, kNoop, dex).us.mons[0].c.hpPercent == 30);
+        // The last mons fall together: whoever fainted last wins.
+        s = duel("Staraptor", "bravebird", "Blissey");
+        s.us.mons[0].c.hpPercent = 1;
+        s.them.mons[0].c.hpPercent = 20;
+        s = simulateTurn(s, click("bravebird"), kNoop, dex);
+        CHECK(s.us.mons[0].fainted() && s.them.mons[0].fainted() && s.doubleKoValue() == 1.0);
+    }
+
     // --- Leech Seed drains 12% AND credits the other side's active. ---
     {
         SimState s;
@@ -334,11 +418,12 @@ int main(int argc, char** argv) {
         s.us.mons.push_back(seeded);
         SimMon seeder = makeMon(dex, "Toxapex", 80, {"haze"});
         seeder.c.hpPercent = 50;
+        const int gain = 12 * seeded.c.stats.hp / seeder.c.stats.hp;  // raw HP moves across
         s.them.mons.push_back(seeder);
         const Action noop = Action::noop();
         const SimState after = simulateTurn(s, noop, noop, dex);
         CHECK(after.us.mons[0].c.hpPercent == 88);
-        CHECK(after.them.mons[0].c.hpPercent == 62);  // seed drain credited
+        CHECK(gain > 12 && after.them.mons[0].c.hpPercent == 50 + gain);
     }
 
     // --- Heal veto under a lethal ramp: Recover-class healing that can't
@@ -412,6 +497,7 @@ int main(int argc, char** argv) {
         CHECK(blocked.them.mons[0].c.hpPercent == 100);  // fresh Protect: no damage
         SimState s2 = s;
         s2.them.mons[0].lastMove = "protect";
+        s2.them.mons[0].protectCount = 1;
         const SimState scaled = simulateTurn(s2, eq, prot, dex);
         CHECK(scaled.them.mons[0].c.hpPercent < 100);  // consecutive: mostly fails
         const SimState open = simulateTurn(s, eq, {Action::Move, "haze", 0, false}, dex);
@@ -2327,6 +2413,7 @@ int main(int argc, char** argv) {
         SimState s;
         s.us.mons.push_back(makeMon(dex, "Lopunny", 80, {"fakeout", "return"}));
         s.them.mons.push_back(makeMon(dex, "Blissey", 80, {"seismictoss"}));
+        s.us.mons[0].turnsOnField = 1;  // its first turn to act
         const SimState flinched = simulateTurn(s, {Action::Move, "fakeout", 0, false},
                                                {Action::Move, "seismictoss", 0, false}, dex);
         CHECK(flinched.us.mons[0].c.hpPercent == 100);  // the Toss never came
@@ -2363,11 +2450,11 @@ int main(int argc, char** argv) {
         const SimState rested = simulateTurn(s, rest, kNoop, dex);
         CHECK(rested.us.mons[0].c.hpPercent == 100 &&
               rested.us.mons[0].c.status == data::Status::Slp);
-        CHECK(rested.us.mons[0].sleepTurns == 2);
+        CHECK(rested.us.mons[0].sleepTurns == 3);
         const SimState t1 = simulateTurn(rested, crash, kNoop, dex);
         CHECK(t1.them.mons[0].c.hpPercent == 100);  // asleep: no attack
         const SimState t2 = simulateTurn(t1, crash, kNoop, dex);
-        CHECK(t2.them.mons[0].c.hpPercent == 100 && t2.us.mons[0].c.status == data::Status::None);
+        CHECK(t2.them.mons[0].c.hpPercent == 100 && t2.us.mons[0].c.status == data::Status::Slp);
         const SimState t3 = simulateTurn(t2, crash, kNoop, dex);
         CHECK(t3.them.mons[0].c.hpPercent < 100);  // awake on the third turn
         const SimState talked = simulateTurn(rested, talk, kNoop, dex);
@@ -2853,14 +2940,14 @@ int main(int argc, char** argv) {
         CHECK(t2.them.mons[0].c.hpPercent == t1.them.mons[0].c.hpPercent);  // loafing
         const SimState t3 = simulateTurn(t2, hit, kSplash, dex);
         CHECK(t3.them.mons[0].c.hpPercent < t2.them.mons[0].c.hpPercent);
-        // Root seeding: an odd turn count means it acted last turn.
+        // Root seeding: it acts on its first turn out and loafs on its second.
         SimMon seeded = slaking;
         seeded.turnsOnField = 1;
         seedFieldCounters(seeded);
-        CHECK(seeded.truantNext);
+        CHECK(!seeded.truantNext);
         seeded.turnsOnField = 2;
         seedFieldCounters(seeded);
-        CHECK(!seeded.truantNext);
+        CHECK(seeded.truantNext);
     }
 
     // --- Slow Start halves Speed and expires after 5 turns on the field. ---
@@ -3270,6 +3357,30 @@ int main(int argc, char** argv) {
         subbed.them.mons[0].subHpLeft = 25;
         const SimState blocked = simulateTurn(subbed, {Action::Switch, "", 1}, kNoopMove, dex);
         CHECK(!blocked.us.mons[1].transformed && blocked.us.mons[1].c.ability == "imposter");
+    }
+    // Trace copies the ability in front of it on entry, for that stay only,
+    // and traces again on the next one. Protosynthesis cannot be copied.
+    {
+        const Action kNoopMove{Action::Move, "splash", 0};
+        SimState s;
+        s.us.mons.push_back(makeMon(dex, "Corviknight", 80, {"splash"}));
+        s.us.mons.push_back(makeMon(dex, "Gardevoir", 80, {"moonblast"}));
+        s.us.mons[1].c.ability = "trace";
+        s.them.mons.push_back(makeMon(dex, "Thundurus-Therian", 80, {"thunderbolt"}));
+        s.them.mons[0].c.ability = "voltabsorb";
+        s.them.mons.push_back(makeMon(dex, "Great Tusk", 80, {"splash"}));
+        s.them.mons[1].c.ability = "protosynthesis";
+        const SimState in =
+            simulateTurn(s, {Action::Switch, "", 1}, {Action::Move, "thunderbolt", 0}, dex);
+        CHECK(in.us.mons[1].c.ability == "voltabsorb" && in.us.mons[1].c.hpPercent == 100);
+        const SimState out =
+            simulateTurn(in, {Action::Switch, "", 0}, {Action::Switch, "", 1}, dex);
+        CHECK(out.us.mons[1].c.ability == "trace" && out.us.mons[1].baseAbility.empty());
+        const SimState again = simulateTurn(out, {Action::Switch, "", 1}, kNoopMove, dex);
+        CHECK(again.us.mons[1].c.ability == "trace");
+        // The next arrival it can copy is traced from the field.
+        const SimState back = simulateTurn(again, kNoopMove, {Action::Switch, "", 0}, dex);
+        CHECK(back.us.mons[1].c.ability == "voltabsorb");
     }
     // --- Baton Pass: +2 Atk, Leech Seed and Heal Block ride along (Salt
     // Cure is noCopy and stays; Taunt would too, but a taunted mon cannot
@@ -3831,9 +3942,9 @@ int main(int argc, char** argv) {
         forced ^= hashOf(simulateTurnForced(s, eq, lava, act, act, dex, true)) * 11u;
         std::printf("three-mode pin: ev=%016llx sampled=%016llx forced=%016llx\n", ev, sampled,
                     forced);
-        CHECK(ev == 0x5a543a96a1151025ULL);
-        CHECK(sampled == 0x450aff82c8411911ULL);
-        CHECK(forced == 0x62d1840609a9c969ULL);
+        CHECK(ev == 0xbed0e76eca9868aaULL);
+        CHECK(sampled == 0x2113ebb91c68d57dULL);
+        CHECK(forced == 0x2b6cb0613058d4c0ULL);
     }
 
     // --- Step 7 (gate_tree_replacement): the solvers enumerate a faint's

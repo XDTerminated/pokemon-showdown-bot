@@ -67,6 +67,7 @@ void hashSide(Hasher& k, const SimSide& side) {
     k.num((side.teraAvailable << 4) | (side.teraUsed << 3) | (side.healingWishPending << 2));
     k.num(side.futureSightPending);
     k.num(side.wishPending);
+    k.num(side.wishHeal);
     k.num(side.tailwindTurns);
     k.num(side.reflectTurns);
     k.num(side.lightScreenTurns);
@@ -125,6 +126,7 @@ void hashSide(Hasher& k, const SimSide& side) {
         for (const data::MoveId id : m.usedOnceMoves) k.str(id.str());
         k.num(static_cast<int64_t>(m.c.types.size()));
         for (const data::Type t : m.c.types) k.str(data::typeName(t));
+        k.str(m.baseAbility.str());
         k.num(static_cast<int64_t>(m.baseTypes.size()));
         for (const data::Type t : m.baseTypes) k.str(data::typeName(t));
         k.num(static_cast<int64_t>(m.roostTypes.size()));
@@ -132,6 +134,7 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.str(data::typeName(m.c.teraType));
         k.str(m.c.ability.str());
         k.str(m.c.item.str());
+        k.num(m.c.itemGone);
         // Impostor rewrites stats and moves on switch-in.
         k.num(m.c.stats.atk);
         k.num(m.c.stats.def);
@@ -187,12 +190,12 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     const SimMon& user = atk.mons[atk.active];
     // Deterministic non-clicks roll nothing: a counted sleep, a flinch, a
     // recharge turn (runTurn skips them without dice).
-    if ((user.c.status == data::Status::Slp && user.sleepTurns > 0 && a.moveId != "sleeptalk") ||
+    if ((sleepsThrough(user) && a.moveId != "sleeptalk") ||
         user.flinched || user.mustRecharge) {
         return out;
     }
-    if (user.c.status == data::Status::Slp || user.c.status == data::Status::Frz ||
-        user.c.status == data::Status::Par || user.confused) {
+    if ((user.c.status == data::Status::Slp && !wakesNow(user)) ||
+        user.c.status == data::Status::Frz || user.c.status == data::Status::Par || user.confused) {
         out.chanceFree = false;
         return out;
     }
@@ -394,8 +397,13 @@ double enumerateReplacements(const SimState& s, const data::Dex& dex, ValueFn&& 
         double worst = 2.0;
         for (const size_t t : theirs) {
             *next = s;
-            if (usPending) applyReplacement(*next, true, o, dex);
-            if (themPending) applyReplacement(*next, false, t, dex);
+            if (usPending && themPending) {
+                applyReplacements(*next, o, t, dex);
+            } else if (usPending) {
+                applyReplacement(*next, true, o, dex);
+            } else if (themPending) {
+                applyReplacement(*next, false, t, dex);
+            }
             worst = std::min(worst, childValue(*next));
             if (worst < best) break;
         }
@@ -427,11 +435,11 @@ struct Solver : SolverBase {
     // 80%-accuracy lethal deals 0.8x expected damage and never KOs in EV
     // mode, so a line we win 80% of the time got labelled a forced loss —
     // and must collapse to the heuristic leaf instead of a hard 0/1. A
-    // simultaneous last-mon double KO is a tie (0.5), as the server scores it.
+    // simultaneous last-mon double KO goes to the side that fainted last.
     double value(const SimState& s, int depthLeft, bool chanceFree) {
         const bool usDead = !sideAlive(s.us);
         const bool themDead = themDefeated(s);
-        if (usDead && themDead) return chanceFree ? 0.5 : leaf(s);
+        if (usDead && themDead) return chanceFree ? s.doubleKoValue() : leaf(s);
         if (usDead) return chanceFree ? 0.0 : leaf(s);
         if (themDead) return chanceFree ? 1.0 : leaf(s);
         if (depthLeft <= 0 || budgetBlown) {
@@ -504,13 +512,13 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk, 
     // Deterministic non-clicks (a counted sleep, a flinch, a recharge turn)
     // are one branch that never acts — runTurn skips them without dice and
     // still ticks the sleep counter. Sleep Talk acts through a counted sleep.
-    if ((user.c.status == data::Status::Slp && user.sleepTurns > 0 && a.moveId != "sleeptalk") ||
+    if ((sleepsThrough(user) && a.moveId != "sleeptalk") ||
         user.flinched || user.mustRecharge) {
         out.push_back({1.0, {false, -1}});
         return out;
     }
     double actP = actChanceOf(user);
-    if (user.c.status == data::Status::Slp && user.sleepTurns > 0) actP = 1.0;  // Sleep Talk
+    if (sleepsThrough(user)) actP = 1.0;  // Sleep Talk
 
     const SimMon& target = def.mons[def.active];
     const data::Weather effWeather =
@@ -579,7 +587,7 @@ ProtectSpec protectSpec(const SimSide& side, const Action& a) {
     const SimMon& mon = side.mons[side.active];
     out.active = true;
     out.pSucceed =
-        isProtectMove(mon.lastMove) ? std::pow(1.0 / 3.0, std::max(1, mon.protectCount)) : 1.0;
+        isProtectMove(mon.lastMove) ? std::pow(1.0 / 3.0, mon.protectCount) : 1.0;
     return out;
 }
 
@@ -699,7 +707,7 @@ struct Solver1v1 : SolverBase {
         const bool usDead = !sideAlive(s.us);
         const bool themDead = themDefeated(s);
         // Genuine terminals: every branch is a real state, so faints are real.
-        if (usDead && themDead) return 0.5;
+        if (usDead && themDead) return s.doubleKoValue();
         if (usDead) return 0.0;
         if (themDead) return 1.0;
         if (depthLeft <= 0 || budgetBlown) {

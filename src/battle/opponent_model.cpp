@@ -68,7 +68,12 @@ std::vector<const data::RandbatsRole*> compatibleRoles(const data::RandbatsSet& 
     std::vector<const data::RandbatsRole*> out;
     constexpr unsigned kOrder[] = {kRelaxNone, kRelaxItem, kRelaxItem | kRelaxAbility,
                                    kRelaxItem | kRelaxAbility | kRelaxTera};
+    // An ability no role lists came with a forme change (Embody Aspect, Tera
+    // Shell): it says nothing about the set, so the item still counts.
+    bool listed = mon.ability.empty();
+    for (const auto& role : set.roles) listed = listed || containsId(role.abilities, mon.ability);
     for (unsigned relax : kOrder) {
+        if (!listed) relax |= kRelaxAbility;
         for (const auto& role : set.roles) {
             if (roleCompatible(role, mon, relax)) out.push_back(&role);
         }
@@ -880,7 +885,7 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
     // set is its whole pool again (S12; the bench model collapsed to Volt
     // Switch and read the mon as harmless).
     const std::string& knownItem = mon.item;
-    if (mon.active && !mon.lastMove.empty() &&
+    if (mon.active && !mon.lastMove.empty() && !mon.itemNewSinceMove &&
         (knownItem == "choiceband" || knownItem == "choicespecs" || knownItem == "choicescarf")) {
         predicted.possibleMoves = {mon.lastMove};
         predicted.guaranteedMoves = {mon.lastMove};

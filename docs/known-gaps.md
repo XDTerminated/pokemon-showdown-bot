@@ -45,6 +45,9 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
   (`bestReplacement`, `replaceFainted`): the search cannot discover them
   bringing in a counter — open (architecture Phase 3a, Step 7).
 
+- **Glaive Rush's drawback** (Baxcalibur: double damage taken until its next
+  move) — open.
+
 ## Turn simulator — abilities
 
 - **Flash Fire's boosted state** — open (immunity modeled; the 1.5x Fire
@@ -53,9 +56,12 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
   (Justified, Stamina, Weak Armor, Flame Body …) — by design (rare): the
   calc suppresses breakable abilities for damage; the sim's reactions still
   fire.
+- **Dancer, Synchronize, Bad Dreams, Poison Puppeteer's confusion, Terapagos's
+  Stellar forme** — open, a handful of sets each (found by the 2026-12-30
+  comparison against the server).
 - **Cute Charm, Aftermath, Innards Out, Gooey / Tangling Hair, Cursed
   Body, Mummy / Lingering Aroma / Wandering Spirit, Perish Body, Pickpocket
-  / Magician, Sticky Hold vs Trick, Illusion inside the sim, Trace,
+  / Magician, Sticky Hold vs Trick, Illusion inside the sim,
   Receiver, Power of Alchemy, Neutralizing Gas, Unnerve, Commander, Zero to
   Hero, Cud Chew, Ripen, Gluttony, Toxic Debris, Emergency Exit / Wimp Out,
   Disguise's 1/8 bust chip, Ice Face's snow reform, Schooling / Zen Mode /
@@ -115,6 +121,9 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
 - **Magic Bounce** reflects reflectable moves (executed BY the bouncer
   against its user with the bouncer's click state preserved); **Magic
   Coat** (the move) is not modeled — by design.
+- **Relic Song's and Double Shock's type change** — open (one set each).
+- **Multi-hit moves** trigger Rocky Helmet, Rough Skin, Stamina and Weak Armor
+  once per EXPECTED hit, not per rolled hit — by design.
 - **Psychic Noise's Heal Block blocks EVERY heal** for two turns (server
   `healblock.onTryHeal`; Regenerator's switch-out heal is not blocked).
 - **Outrage-class fatigue** confuses for 2-5 turns (sampled) / 3 (EV); the
@@ -192,8 +201,8 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
   refill to `concurrent_battles` matters more than a game the timer is
   already forfeiting. Fixed round 2 (2026-08-29): before, the un-answered
   rooms stayed "live" forever and the ladder search never resumed.
-- **Watchdog resend on a `cantUndo` turn** draws a `default` the server
-  ignores — by design.
+- **Inactivity timer**: nothing in the bot reads the battle clock; keep
+  `search_time_ms` well under 10 s — open.
 - **Pressure ledger** charges Sticky Web 2 PP (server: 1); a Sleep Talk
   callee under Pressure is under-charged by 1 — by design, LOW.
 - **Struggle ⇒ all-moves-unselectable inference** — by design, deferred:

@@ -55,7 +55,8 @@ std::optional<Request> Request::parse(const std::string& json) {
                 slot.condition = p.value("condition", "");
                 slot.active = p.value("active", false);
                 slot.item = p.value("item", "");
-                slot.ability = p.value("ability", p.value("baseAbility", ""));
+                slot.baseAbility = p.value("baseAbility", "");
+                slot.ability = p.value("ability", slot.baseAbility);
                 slot.teraType = p.value("teraType", "");
                 slot.terastallized = !p.value("terastallized", std::string()).empty();
                 slot.reviving = p.value("reviving", false);

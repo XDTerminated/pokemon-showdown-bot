@@ -340,7 +340,20 @@ private:
     // evidence; the SECOND permanently drops the row for this battle. Keyed
     // by move id — except Sucker Punch, keyed "suckerpunch|<species>": its
     // fails are conditional on the target, so a new target starts clean.
-    std::map<std::string, int> moveFailCounts_;
+    struct MoveFails {
+        int count = 0;
+        int lastTurn = 0;
+        bool immune = false;  // a property of the target: never expires
+    };
+    std::map<std::string, MoveFails> moveFailCounts_;
+    // Two fails veto the row; a plain |-fail| hung on the moment, so its
+    // veto lapses after a few turns.
+    bool failVetoed(const std::string& key, int turn) const {
+        const auto it = moveFailCounts_.find(key);
+        return it != moveFailCounts_.end() && it->second.count >= 2 &&
+               (it->second.immune || turn - it->second.lastTurn <= kFailVetoTurns);
+    }
+    static constexpr int kFailVetoTurns = 4;
     int lastFailCountedTurn_ = -1;  // one count per battle turn
     // Sack memory: bench feeds already made against each enemy mon (species
     // id). After ONE sack vs the same mon, the next candidate must earn the

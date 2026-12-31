@@ -134,7 +134,28 @@ SimMon toSimMon(const battle::ObservedPokemon& p, const battle::Boosts* boosts,
     if (boosts) m.c.boosts = *boosts;
     m.c.status = data::statusFromName(p.status);
     m.c.hpPercent = p.fainted ? 0 : p.hpPercent();
-    m.c.ability = !p.ability.empty() ? p.ability : oracleAbility;
+    m.c.ability = !p.ability.empty() ? p.liveAbility() : oracleAbility;
+    if (m.c.ability.empty()) {  // a species whose every set has the same one
+        std::vector<std::string> all;
+        if (const data::RandbatsSet* set = dex.randbats(p.species)) {
+            for (const auto& role : set->roles) {
+                for (const auto& a : role.abilities) all.push_back(util::toId(a));
+            }
+        }
+        if (!all.empty() && std::count(all.begin(), all.end(), all[0]) == std::ssize(all)) {
+            m.c.ability = all[0];
+        }
+    }
+    if (p.active) {
+        m.yawnTurns = p.timers.yawnTurns;
+        m.saltCure = p.timers.saltCure;
+        m.tauntTurns = p.timers.tauntTurns;
+        m.healBlockTurns = p.timers.healBlockTurns;
+        m.throatChopTurns = p.timers.throatChopTurns;
+        m.protectCount = p.timers.protectCount;
+        m.turnsOnField = 2;  // approximate: past its entry turn
+    }
+    if (!p.tracedAbility.empty()) m.baseAbility = "trace";
     m.c.item = !p.item.empty() ? p.item : (p.lastItem.empty() ? oracleItem : "");
     m.c.itemGone = p.item.empty() && !p.lastItem.empty();
     m.moves = p.moves;
@@ -322,7 +343,11 @@ private:
                 const auto& team = viewOf(pre_, side).opponentTeam();
                 size_t idx = team.size();
                 for (size_t k = 0; k < team.size(); ++k) {
-                    if (team[k].species == species) idx = k;
+                    // (Morpeko-Hangry, Cramorant-Gulping ... are the same mon.)
+                    if (team[k].species == species ||
+                        data::startsWith(team[k].species, (species + "-").c_str())) {
+                        idx = k;
+                    }
                 }
                 if (idx == team.size()) {
                     // First reveal: the mon exists in the post-turn view (it
@@ -491,6 +516,13 @@ private:
         pre.weather = data::weatherFromName(pre_.view[0].weather());
         pre.terrain = data::terrainFromName(pre_.view[0].terrain());
         pre.trickRoomTurns = pre_.view[0].trickRoom() ? 5 : 0;
+        pre.weatherTurns = pre_.view[0].weatherTurns();
+        pre.terrainTurns = pre_.view[0].terrainTurns();
+        for (int side = 0; side < 2; ++side) {
+            // `view[p].ourWishPending` is that player's own Wish.
+            SimSide& s = side == 0 ? pre.us : pre.them;
+            s.wishPending = pre_.view[playerOnSide(side)].ourWishPending();
+        }
         // Tera: the pending type is the one the log shows it terastallizing into.
         for (int side = 0; side < 2; ++side) {
             if (!clicks[side].action.tera) continue;

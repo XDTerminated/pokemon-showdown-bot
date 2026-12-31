@@ -689,9 +689,18 @@ int main() {
         // Trace: the [of] mon is the one traced FROM, not a holder; and the
         // tracer's own ability is Trace.
         st = feed("|-ability|p1a: Us|Drought|Trace|[from] ability: Trace|[of] p2a: Foe\n");
-        CHECK(st.opponentTeam()[0].ability.empty());
-        st = feed("|-ability|p2a: Foe|Static|Trace|[from] ability: Trace|[of] p1a: Us\n");
+        CHECK(st.opponentTeam()[0].ability == "drought");  // what our Trace copied is theirs
+        // Their Trace: the copy is live until they leave, and nothing it does
+        // in between is evidence about the generated set.
+        const std::string traced =
+            "|-ability|p2a: Foe|Volt Absorb|Trace|[from] ability: Trace|[of] p1a: Us\n"
+            "|-immune|p2a: Foe|[from] ability: Volt Absorb\n"
+            "|-heal|p2a: Foe|100/100|[from] ability: Volt Absorb|[of] p1a: Us\n";
+        st = feed(traced);
         CHECK(st.opponentTeam()[0].ability == "trace");
+        CHECK(st.opponentTeam()[0].liveAbility() == "voltabsorb");
+        st = feed(traced + "|switch|p2a: Other|Snorlax, L80|100/100\n");
+        CHECK(st.opponentTeam()[0].liveAbility() == "trace");
         // Bare |-activate| reveals.
         st = feed("|-activate|p2a: Foe|ability: Supreme Overlord\n");
         CHECK(st.opponentTeam()[0].ability == "supremeoverlord");
@@ -926,14 +935,14 @@ int main() {
         CHECK(!st.opponentTeam()[0].sleep.rest);
         st = feed("|-status|p2a: Foe|slp\n|-curestatus|p2a: Foe|slp\n");
         CHECK(!st.opponentTeam()[0].sleep.rest && st.opponentTeam()[0].sleep.failed == 0);
-        // Taunt: 4 when the target had not moved yet this turn, 3 when it had
-        // (or switched in this turn); |turn| takes one off; |-end| zeroes.
+        // Taunt: 4 when the target had already moved this turn, 3 when it had
+        // not (or switched in this turn); |turn| takes one off; |-end| zeroes.
         st = feed("|move|p1a: Us|Taunt|p2a: Foe\n|-start|p2a: Foe|move: Taunt\n");
-        CHECK(st.opponentTeam()[0].timers.tauntTurns == 4);
+        CHECK(st.opponentTeam()[0].timers.tauntTurns == 3);
         st = feed(
             "|move|p2a: Foe|Scald|p1a: Us\n"
             "|move|p1a: Us|Taunt|p2a: Foe\n|-start|p2a: Foe|move: Taunt\n|turn|2\n");
-        CHECK(st.opponentTeam()[0].timers.tauntTurns == 2);
+        CHECK(st.opponentTeam()[0].timers.tauntTurns == 3);
         st = feed(
             "|switch|p2a: Foe2|Garchomp, L80|100/100\n"
             "|move|p1a: Us|Taunt|p2a: Foe2\n|-start|p2a: Foe2|move: Taunt\n");
@@ -949,14 +958,14 @@ int main() {
             "|move|p1a: Us|Encore|p2a: Foe\n|-start|p2a: Foe|Encore\n"
             "|-start|p2a: Foe|move: Yawn|[of] p1a: Us\n"
             "|-start|p2a: Foe|Salt Cure\n");
-        CHECK(st.opponentTeam()[0].timers.encoreTurns == 3);
+        CHECK(st.opponentTeam()[0].timers.encoreTurns == 4);
         CHECK(st.opponentTeam()[0].timers.yawnTurns == 2);
         CHECK(st.opponentTeam()[0].timers.saltCure);
         CHECK(st.opponentTeam()[0].encored);
         st = feed(
             "|move|p1a: Us|Encore|p2a: Foe\n|-start|p2a: Foe|Encore\n"
             "|-start|p2a: Foe|move: Yawn|[of] p1a: Us\n|turn|2\n");
-        CHECK(st.opponentTeam()[0].timers.encoreTurns == 3);  // 4 - 1
+        CHECK(st.opponentTeam()[0].timers.encoreTurns == 2);  // 3 - 1
         CHECK(st.opponentTeam()[0].timers.yawnTurns == 1);
         st = feed(
             "|-start|p2a: Foe|Salt Cure\n|-start|p2a: Foe|move: Yawn|[of] p1a: Us\n"
@@ -985,6 +994,21 @@ int main() {
             "|move|p2a: Foe|Hyper Beam|p1a: Us\n|-mustrecharge|p2a: Foe\n|turn|2\n"
             "|cant|p2a: Foe|recharge\n|turn|3\n");
         CHECK(!st.opponentTeam()[0].timers.mustRecharge);
+        // Counters the server hides behind a line or two: the Protect chain,
+        // a rampage lock (only once it hits), and weather set between turns.
+        st = feed("|move|p2a: Foe|Protect|p2a: Foe\n|-singleturn|p2a: Foe|Protect\n|turn|2\n");
+        CHECK(st.opponentTeam()[0].timers.protectCount == 1);
+        st = feed("|move|p2a: Foe|Protect|p2a: Foe\n|-singleturn|p2a: Foe|Protect\n|turn|2\n"
+                  "|move|p2a: Foe|Protect||[still]\n|-fail|p2a: Foe\n|turn|3\n");
+        CHECK(st.opponentTeam()[0].timers.protectCount == 0);  // a failed one is fresh again
+        st = feed("|move|p2a: Foe|Outrage|p1a: Us\n|-damage|p1a: Us|50/100\n|turn|2\n");
+        CHECK(st.opponentTeam()[0].timers.lockedMove == "outrage");
+        st = feed("|move|p2a: Foe|Outrage|p1a: Us\n|-immune|p1a: Us\n|turn|2\n");
+        CHECK(st.opponentTeam()[0].timers.lockedMove.empty());
+        // Sleep Talk's callee is not our click.
+        st = feed("|move|p1a: Us|Sleep Talk|p1a: Us\n"
+                  "|move|p1a: Us|Rest||[from] move: Sleep Talk|[still]\n|-fail|p1a: Us\n");
+        CHECK(st.ourLastMove() != "rest");
         // OUR side: the same counters, sleep keyed by our request ident.
         st = feed(
             "|move|p1a: Us|Rest|p1a: Us\n|-status|p1a: Us|slp|[from] move: Rest\n|turn|2\n"
@@ -997,7 +1021,7 @@ int main() {
         st = feed(
             "|move|p2a: Foe|Taunt|p1a: Us\n|-start|p1a: Us|move: Taunt\n"
             "|-start|p1a: Us|Salt Cure\n|turn|2\n");
-        CHECK(st.ourTimers().tauntTurns == 3 && st.ourTimers().saltCure);
+        CHECK(st.ourTimers().tauntTurns == 2 && st.ourTimers().saltCure);
         st = feed("|-start|p1a: Us|Salt Cure\n|switch|p1a: Us|Garchomp, L80|100/100\n");
         CHECK(!st.ourTimers().saltCure);
     }

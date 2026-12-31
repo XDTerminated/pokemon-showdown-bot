@@ -197,6 +197,17 @@ void Dex::loadMoves(const std::string& dataDir) {
             m.targetBoostSpd = b.value("spd", 0);
             m.targetBoostSpe = b.value("spe", 0);
         }
+        // Stage changes the server applies in a move callback, not in the data.
+        if (id == "strengthsap") m.targetBoostAtk = -1;
+        if (id == "partingshot") m.targetBoostAtk = m.targetBoostSpa = -1;
+        if (id == "takeheart") {
+            m.selfBoostSpa = m.selfBoostSpd = 1;
+            m.selfBoostSum = 2;
+        }
+        if (id == "tidyup") {
+            m.selfBoostAtk = m.selfBoostSpe = 1;
+            m.selfBoostSum = 2;
+        }
         // Secondary effects: single object or "secondaries" array (Ice Fang etc).
         auto readSecondary = [&m](const nlohmann::json& sec) {
             const double chance = sec.value("chance", 0) / 100.0;
@@ -383,6 +394,7 @@ void Dex::loadAbilities(const std::string& dataDir) {
         ability.name = entry.value("name", id);
         if (entry.contains("flags") && entry["flags"].is_object()) {
             ability.breakable = entry["flags"].value("breakable", 0) != 0;
+            ability.noTrace = entry["flags"].value("notrace", 0) != 0;
         }
         dex.abilities_.emplace(id, std::move(ability));
     }

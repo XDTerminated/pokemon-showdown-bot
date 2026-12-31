@@ -235,6 +235,7 @@ struct Node {
     explicit Node(size_t worlds) : views(worlds) {}
     SideStats us, them;
     double visits = 0;
+    bool isRoot = false;
     // Step 7 forced-choice node: a side (or both) owes a replacement; the
     // transition is applyReplacement, not a turn, and costs no depth.
     bool replacement = false;
@@ -283,7 +284,8 @@ void buildView(Node& node, const SimState& s, const World& w, const data::Dex& d
     } else {
         ours = search::legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto,
                                        &s.them.mons[s.them.active]);
-        theirs = search::legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
+        theirs = search::legalActionsFor(s.them, !(ctx.themMustMove && node.isRoot), dex, nullptr,
+                                         &s.us.mons[s.us.active]);
         search::filterUselessMoves(ours, s, true, dex, ctx);
         search::filterUselessMoves(theirs, s, false, dex, ctx);
         if (ctx.treeReplacement) {
@@ -350,9 +352,8 @@ double leafOf(const SimState& s, const World& w, const data::Dex& dex) {
 
 double terminalOrLeaf(const SimState& s, const World& w, const data::Dex& dex) {
     // Their side is tested FIRST so a simultaneous last-mon double KO
-    // (Explosion / recoil / Life Orb trades) scores the 0.5 tie the server
-    // gives it, not a loss (audit S20).
-    if (themDefeated(s)) return sideAlive(s.us) ? 1.0 : 0.5;
+    // (Explosion / recoil / Life Orb trades) goes to whoever fainted last.
+    if (themDefeated(s)) return sideAlive(s.us) ? 1.0 : s.doubleKoValue();
     if (!sideAlive(s.us)) return 0.0;
     return leafOf(s, w, dex);
 }
@@ -371,7 +372,7 @@ struct Tree {
 // from OUR perspective in [0,1].
 double iterate(Node& node, const SimState& s, const World& w, Tree& t, int depthLeft,
                std::mt19937& rng) {
-    if (themDefeated(s)) return sideAlive(s.us) ? 1.0 : 0.5;
+    if (themDefeated(s)) return sideAlive(s.us) ? 1.0 : s.doubleKoValue();
     if (!sideAlive(s.us)) return 0.0;
     if (depthLeft <= 0) return leafOf(s, w, t.dex);
 
@@ -419,8 +420,13 @@ double iterate(Node& node, const SimState& s, const World& w, Tree& t, int depth
         if (!node.replacement) return search::simulateTurn(s, a, b, t.dex, &rng);
         // Forced choice: the chosen mons come in, no turn passes.
         SimState r = s;
-        if (a.kind == Action::Switch) search::applyReplacement(r, true, a.switchTo, t.dex);
-        if (b.kind == Action::Switch) search::applyReplacement(r, false, b.switchTo, t.dex);
+        if (a.kind == Action::Switch && b.kind == Action::Switch) {
+            search::applyReplacements(r, a.switchTo, b.switchTo, t.dex);
+        } else if (a.kind == Action::Switch) {
+            search::applyReplacement(r, true, a.switchTo, t.dex);
+        } else if (b.kind == Action::Switch) {
+            search::applyReplacement(r, false, b.switchTo, t.dex);
+        }
         return r;
     }();
     const ChildKey key{static_cast<uint32_t>(ui), static_cast<uint32_t>(ti),
@@ -643,6 +649,7 @@ RootTable runReplica(Tree& t, const std::vector<SimState>& roots, const SearchOp
     }
     std::vector<int> counts(K, 0);
     Node rootNode(K);
+    rootNode.isRoot = true;
 
     const auto start = std::chrono::steady_clock::now();
     int iterations = 0;
@@ -852,7 +859,7 @@ uint64_t legalityKey(const search::SimState& s) {
             (static_cast<uint64_t>(m.lockedMoveTurns > 0) << 4) |
             (static_cast<uint64_t>(!m.chargingMove.empty()) << 5) |
             (static_cast<uint64_t>(m.partialTrapTurns > 0) << 6) |
-            (static_cast<uint64_t>(m.turnsOnField > 0) << 7) |
+            (static_cast<uint64_t>(m.turnsOnField > 1) << 7) |
             // Step 7: a side owing a replacement has a different action set
             // (its bench) than the same actives after the greedy pick.
             (static_cast<uint64_t>(s.deferReplacement && search::replacementPending(*side)) << 8));

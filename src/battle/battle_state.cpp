@@ -23,6 +23,18 @@ std::string nicknameOf(const std::string& identArg) {
     return identArg.substr(nameStart);
 }
 
+// "moveprotect" (from "move: Protect") -> "protect".
+std::string stripMove(const std::string& id) {
+    return id.rfind("move", 0) == 0 ? id.substr(4) : id;
+}
+
+// The moves sharing the server's `stall` counter.
+bool isStallMove(const std::string& id) {
+    return id == "protect" || id == "detect" || id == "endure" || id == "spikyshield" ||
+           id == "banefulbunker" || id == "silktrap" || id == "burningbulwark" ||
+           id == "kingsshield" || id == "obstruct";
+}
+
 // The arg carrying "[of] p2a: X", or nullptr.
 const std::string* ofTag(const std::vector<std::string>& args) {
     for (const auto& a : args) {
@@ -97,6 +109,11 @@ bool BattleState::observeFieldLine(const protocol::Message& msg, const std::stri
         if (ourFutureSightPending_ > 0) --ourFutureSightPending_;
         if (ourWishPending_ > 0) --ourWishPending_;
         tickTimers();
+        betweenTurns_ = false;
+        return true;
+    }
+    if (msg.type == "upkeep") {
+        betweenTurns_ = true;
         return true;
     }
     if (msg.type == "-weather") {
@@ -117,7 +134,7 @@ bool BattleState::observeFieldLine(const protocol::Message& msg, const std::stri
             if (next.empty()) {
                 weatherTurns_ = 0;
             } else if (!upkeep && next != weather_) {
-                weatherTurns_ = 5;
+                weatherTurns_ = betweenTurns_ ? 6 : 5;
             }
             weather_ = next;
         }
@@ -132,7 +149,8 @@ bool BattleState::observeFieldLine(const protocol::Message& msg, const std::stri
             if (id.rfind("move", 0) == 0) id = id.substr(4);
             if (id.find("terrain") != std::string::npos) {
                 terrain_ = start ? id : "";
-                terrainTurns_ = start ? 5 : 0;  // 8 with Terrain Extender (tickTimers)
+                // 8 with Terrain Extender (tickTimers)
+                terrainTurns_ = !start ? 0 : betweenTurns_ ? 6 : 5;
             } else if (id == "trickroom") {
                 trickRoom_ = start;
                 trickRoomTurns_ = start ? 5 : 0;
@@ -255,6 +273,7 @@ void BattleState::observeActiveLine(const protocol::Message& msg) {
             ourEncored_ = false;
             ourTypesOverride_.clear();  // typechange reverts on switch-out
             ourTimers_.leaveField();
+            ourBoosterPopped_ = ourItemNewSinceMove_ = false;
             ourTransformedInto_.clear();  // Transform ends on switch-out
             ourTransformedLevel_ = 0;
             ourSwitchedThisTurn_ = true;
@@ -372,7 +391,19 @@ void BattleState::observeActiveLine(const protocol::Message& msg) {
 // Lines about OUR mon (the request carries the rest of our side).
 void BattleState::observeOurSideLine(const protocol::Message& msg) {
     const auto& args = msg.args;
-    if (msg.type == "move" && args.size() > 1) {
+    // A bounced or Dancer-copied move is nobody's click.
+    const std::string* moveFrom = msg.type == "move" ? protocol::fromTag(args, 2) : nullptr;
+    const bool copied = moveFrom && moveFrom->find("ability:") != std::string::npos;
+    if (msg.type == "-enditem" && args.size() > 1 && util::toId(args[1]) == "boosterenergy") {
+        ourBoosterPopped_ = true;
+    }
+    // A Sleep Talk callee is not a click either: its failure says nothing
+    // about choosing that move awake.
+    const bool called = moveFrom && moveFrom->find("Sleep Talk") != std::string::npos;
+    if (copied || called) {
+        lastMoveWasOurs_ = false;
+    } else if (msg.type == "move" && args.size() > 1) {
+        ourItemNewSinceMove_ = false;
         ourLastMove_ = util::toId(args[1]);
         ourLastMoveFailed_ = false;  // fresh click: no verdict yet
         ourLastMoveImmune_ = false;
@@ -387,6 +418,7 @@ void BattleState::observeOurSideLine(const protocol::Message& msg) {
             ourFutureSightPending_ = 3;
         } else if (ourLastMove_ == "wish" && ourWishPending_ == 0) {
             ourWishPending_ = 2;
+            ourWisher_ = nicknameOf(args[0]);
         }
     }
     // |-fail|p1a: Us[|...]: our own action fizzled (once-per-stay repeat,
@@ -439,6 +471,15 @@ void BattleState::observeOurSideLine(const protocol::Message& msg) {
     // reads it.
     if (msg.type == "-ability" && args.size() > 1) {
         ourActiveAbility_ = util::toId(args[1]);
+        // Our Trace copied it from their active: that names THEIR ability.
+        const std::string* from = protocol::fromTag(args, 2);
+        const std::string* of = ofTag(args);
+        if (from && from->find("Trace") != std::string::npos && of) {
+            if (ObservedPokemon* foe = findOpponent(of->substr(5));
+                foe && foe->transformedInto.empty()) {
+                foe->noteAbility(ourActiveAbility_);
+            }
+        }
         if (ourActiveAbility_ == "intrepidsword" || ourActiveAbility_ == "dauntlessshield") {
             ourSwordShieldFired_.push_back(nicknameOf(args[0]));
         }
@@ -450,6 +491,7 @@ void BattleState::observeOurSideLine(const protocol::Message& msg) {
         const bool trick = from && (from->find("Trick") != std::string::npos ||
                                     from->find("Switcheroo") != std::string::npos);
         if (trick) {
+            ourItemNewSinceMove_ = true;
             if (ObservedPokemon* them = opponentActiveMutable()) {
                 if (them->originalItem.empty()) them->originalItem = util::toId(args[1]);
             }
@@ -491,7 +533,13 @@ void BattleState::observeOpponentLine(const protocol::Message& msg) {
         // as a 1/3 repeat. A named move is a reveal (no PP spent); "nopp"
         // is the server's proof that its PP is gone. The sleep / recharge
         // counters are kept by observeTimers.
-        if (ObservedPokemon* mon = findOpponent(args[0])) {
+        // |cant|p2a: Tsareena|ability: Queenly Majesty|Fake Out|[of] p1a: Us
+        // names the HOLDER, and the move is the other side's.
+        if (args.size() > 1 && args[1].rfind("ability: ", 0) == 0 && ofTag(args)) {
+            if (ObservedPokemon* mon = findOpponent(args[0])) {
+                mon->noteAbility(util::toId(args[1].substr(9)));
+            }
+        } else if (ObservedPokemon* mon = findOpponent(args[0])) {
             std::string revealed;
             if (args.size() > 2 && !args[2].empty() && args[2][0] != '[') {
                 revealed = util::toId(args[2]);
@@ -551,6 +599,7 @@ void BattleState::observeOpponentLine(const protocol::Message& msg) {
                 // Sleep Talk line before it already set lastMove.
                 const bool sleepTalkCallee = from && from->find("Sleep Talk") != std::string::npos;
                 if (!sleepTalkCallee) mon->lastMove = moveId;
+                mon->itemNewSinceMove = false;
                 if (!isStruggle && mon->transformedInto.empty()) {
                     size_t idx = mon->moves.size();
                     for (size_t i = 0; i < mon->moves.size(); ++i) {
@@ -582,7 +631,7 @@ void BattleState::observeOpponentLine(const protocol::Message& msg) {
         if (immuneMon && args.size() > 1) {
             const std::string kPrefix = "[from] ability: ";
             if (args[1].rfind(kPrefix, 0) == 0) {
-                immuneMon->ability = util::toId(args[1].substr(kPrefix.size()));
+                immuneMon->noteAbility(util::toId(args[1].substr(kPrefix.size())));
             }
         }
         // Immunity on THEIR mon means OUR click was blanked — but only when our
@@ -620,9 +669,14 @@ void BattleState::observeOpponentLine(const protocol::Message& msg) {
         if (ObservedPokemon* mon = findOpponent(args[0]);
             mon && args.size() > 1 && mon->transformedInto.empty()) {
             const std::string* from = protocol::fromTag(args, 2);
-            mon->ability =
-                from && from->find("Trace") != std::string::npos ? "trace" : util::toId(args[1]);
-            if (mon->ability == "intrepidsword" || mon->ability == "dauntlessshield") {
+            const std::string named = util::toId(args[1]);
+            if (from && from->find("Trace") != std::string::npos) {
+                mon->ability = "trace";
+                mon->tracedAbility = named;
+            } else {
+                mon->noteAbility(named);
+            }
+            if (named == "intrepidsword" || named == "dauntlessshield") {
                 mon->swordShieldFired = true;  // once per battle
             }
         }
@@ -646,6 +700,7 @@ void BattleState::observeOpponentLine(const protocol::Message& msg) {
             if (trick || stolen) {
                 mon->item = id;
                 mon->itemSwapped = true;
+                mon->itemNewSinceMove = true;
             } else {
                 noteItem(*mon, id);
             }
@@ -757,7 +812,7 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
         if (fromItem) {
             outgoing->noteItemConsumed(named);  // Eject Button/Pack are consumed
         } else {
-            outgoing->ability = named;
+            outgoing->noteAbility(named);
         }
     }
     // Profile log: a |switch| is one of their decisions (|drag| is forced
@@ -796,6 +851,7 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
         mon.timers.leaveField();
         mon.transformedInto.clear();  // Transform ends on switch-out
         mon.transformedLevel = 0;
+        mon.tracedAbility.clear();  // it traces again on the next entry
         mon.boosterPoppedThisStay = false;  // the Booster boost ends with the stay (S6)
 
         mon.typesOverride.clear();  // typechange reverts on switch-out
@@ -897,6 +953,8 @@ void BattleState::handleReplace(const std::vector<std::string>& args) {
     if (!evidence.teraType.empty()) real.teraType = evidence.teraType;
     real.enteredWithHazards = real.enteredWithHazards || evidence.enteredWithHazards;
     real.tookEntryHazardDamage = real.tookEntryHazardDamage || evidence.tookEntryHazardDamage;
+    real.timers = evidence.timers;
+    real.timesAttacked += std::max(0, evidence.timesAttacked - disguise.timesAttacked);
     // Item/ability evidence that appeared while disguised (differs from what
     // the disguise entry had before) belongs to the real mon.
     if (evidence.item != disguise.item && !evidence.item.empty()) real.item = evidence.item;
@@ -954,7 +1012,7 @@ void BattleState::harvestSourceTags(const protocol::Message& msg) {
         if (isOpponent(args[0])) {
             if (ObservedPokemon* mon = findOpponent(args[0])) {
                 if (what.rfind("ability: ", 0) == 0) {
-                    mon->ability = util::toId(what.substr(9));
+                    mon->noteAbility(util::toId(what.substr(9)));
                 } else if (what.rfind("item: ", 0) == 0) {
                     const std::string id = util::toId(what.substr(6));
                     bool consumed = false;
@@ -964,8 +1022,17 @@ void BattleState::harvestSourceTags(const protocol::Message& msg) {
                     } else {
                         noteItem(*mon, id);
                     }
+                } else if (what == "move: Poltergeist" && args.size() > 2) {
+                    noteItem(*mon, util::toId(args[2]));  // it names the target's item
                 }
             }
+        }
+    }
+    // |-start|p2a: Foe|ability: Flash Fire: the first absorb.
+    if (msg.type == "-start" && args.size() > 1 && isOpponent(args[0]) &&
+        args[1].rfind("ability: ", 0) == 0) {
+        if (ObservedPokemon* mon = findOpponent(args[0])) {
+            mon->noteAbility(util::toId(args[1].substr(9)));
         }
     }
     const std::string* from = protocol::fromTag(args, 0);
@@ -975,6 +1042,20 @@ void BattleState::harvestSourceTags(const protocol::Message& msg) {
     if (!isItem && !isAbility) return;
     const std::string named = util::toId(from->substr(from->find(':') + 1));
     if (isAbility && named == "trace") return;  // [of] is the TRACED mon, not a holder
+    if (isAbility && msg.type == "-item" && (named == "magician" || named == "pickpocket")) {
+        // |-item|THIEF|Lum Berry|[from] ability: Magician|[of] VICTIM, and no
+        // |-enditem| for the victim.
+        if (ObservedPokemon* thief = isOpponent(args[0]) ? findOpponent(args[0]) : nullptr) {
+            thief->noteAbility(named);
+        }
+        const std::string* victim = ofTag(args);
+        if (victim && isOpponent(victim->substr(5))) {
+            if (ObservedPokemon* mon = findOpponent(victim->substr(5))) {
+                mon->noteItemConsumed(util::toId(args[1]));
+            }
+        }
+        return;
+    }
     // Who holds it: "[of] p2a: X" when present (Rocky Helmet / Rough Skin /
     // Static chip our mon and name the holder there; Drought's -weather has
     // no ident of its own), else the line's ident. On -heal and -immune the
@@ -996,8 +1077,9 @@ void BattleState::harvestSourceTags(const protocol::Message& msg) {
     if (isAbility) {
         // Transformed: the sourced ability is the copied one (S8). Imposter
         // itself is announced on the |-transform| line and IS Ditto's own.
-        if (mon->transformedInto.empty() || named == "imposter") mon->ability = named;
-    } else if (msg.type != "-enditem") {
+        if (mon->transformedInto.empty() || named == "imposter") mon->noteAbility(named);
+    } else if (msg.type != "-enditem" && !(mon->item.empty() && mon->lastItem == named)) {
+        // (An eaten Sitrus Berry still sources its |-heal|: it is not back.)
         noteItem(*mon, named);
     }
 }
@@ -1166,6 +1248,8 @@ void BattleState::tickTimers() {
         t.tauntTurns = std::max(0, t.tauntTurns - 1);
         t.encoreTurns = std::max(0, t.encoreTurns - 1);
         t.yawnTurns = std::max(0, t.yawnTurns - 1);
+        t.healBlockTurns = std::max(0, t.healBlockTurns - 1);
+        t.throatChopTurns = std::max(0, t.throatChopTurns - 1);
     };
     tickMon(ourTimers_);
     if (ObservedPokemon* them = opponentActiveMutable()) tickMon(them->timers);
@@ -1212,6 +1296,30 @@ void BattleState::observeTimers(const protocol::Message& msg) {
     if (args.empty()) return;
     const bool opponentSide = isOpponent(args[0]);
     const std::string* from = protocol::fromTag(args, 1);
+    // An Outrage-class click locks its user once it hits the target (or its
+    // Substitute). A miss, an immunity or a Protect leaves the user free.
+    if (args[0].size() > 2 && args[0][2] == 'a') {
+        const std::string what = args.size() > 1 ? util::toId(args[1]) : "";
+        const bool onSub = (msg.type == "-activate" || msg.type == "-end") &&
+                           what.find("substitute") != std::string::npos;
+        const bool hit = (msg.type == "-damage" && !from) || onSub;
+        const bool blocked = msg.type == "-immune" ||
+                             (msg.type == "-activate" && isStallMove(stripMove(what)));
+        ObservedPokemon* them = opponentActiveMutable();
+        MonTimers* attacker = opponentSide ? &ourTimers_ : them ? &them->timers : nullptr;
+        if (attacker && hit && !attacker->lockPending.empty()) {
+            attacker->lockedMove = attacker->lockPending;
+            attacker->lockPending.clear();
+        } else if (attacker && blocked) {
+            attacker->lockedMove.clear();
+            attacker->lockPending.clear();
+        } else if (msg.type == "-miss") {  // |-miss|USER|TARGET
+            if (MonTimers* t = timersFor(args[0])) {
+                t->lockedMove.clear();
+                t->lockPending.clear();
+            }
+        }
+    }
     if ((msg.type == "-start" || msg.type == "-end") && args.size() > 1) {
         MonTimers* t = timersFor(args[0]);
         if (!t) return;
@@ -1220,17 +1328,22 @@ void BattleState::observeTimers(const protocol::Message& msg) {
         const bool moved = opponentSide ? oppMovedThisTurn_ : ourMovedThisTurn_;
         const bool entered = opponentSide ? oppSwitchedThisTurn_ : ourSwitchedThisTurn_;
         if (what == "movetaunt") {
-            // Server: 3, +1 when the target is not switching in this turn
-            // and has not moved yet (its remaining turn counts as one).
-            t->tauntTurns = start ? (moved || entered ? 3 : 4) : 0;
+            // Server: 3, +1 when the target has already moved this turn (that
+            // turn costs it nothing), unless it only just switched in.
+            t->tauntTurns = start ? (moved && !entered ? 4 : 3) : 0;
         } else if (what == "encore") {
-            t->encoreTurns = start ? (moved ? 3 : 4) : 0;  // same +1 rule
+            t->encoreTurns = start ? (moved ? 4 : 3) : 0;  // same +1 rule
+        } else if (what == "movehealblock" || what == "healblock") {
+            t->healBlockTurns = start ? 2 : 0;
+        } else if (what == "throatchop" || what == "movethroatchop") {
+            t->throatChopTurns = start ? 2 : 0;
         } else if (what == "moveyawn") {
             t->yawnTurns = start ? 2 : 0;
         } else if (what == "saltcure") {
             t->saltCure = start;
         } else if (what == "confusion") {
             t->confusionAttempts = 0;
+            t->lockedMove.clear();  // fatigue ends an Outrage
         }
         return;
     }
@@ -1274,12 +1387,30 @@ void BattleState::observeTimers(const protocol::Message& msg) {
         if (MonTimers* t = timersFor(args[0])) {
             t->cantLastTurn = false;
             t->mustRecharge = false;
+            const std::string* moveFrom = protocol::fromTag(args, 2);
+            if (moveFrom && moveFrom->find("ability:") != std::string::npos) return;
+            const std::string id = args.size() > 1 ? util::toId(args[1]) : "";
+            const bool rampage = id == "outrage" || id == "petaldance" || id == "ragingfury" ||
+                                 id == "thrash";
+            t->lockPending = rampage ? id : "";
+            if (!rampage || t->lockedMove != id) t->lockedMove.clear();
+            t->stallBefore = isStallMove(id) ? t->protectCount : 0;
+            t->protectCount = 0;  // |-singleturn| restores it
+        }
+        return;
+    }
+    if (msg.type == "-singleturn" && args.size() > 1) {
+        const bool stall = isStallMove(stripMove(util::toId(args[1])));
+        if (MonTimers* t = stall ? timersFor(args[0]) : nullptr) {
+            t->protectCount = t->stallBefore + 1;
         }
         return;
     }
     if (msg.type == "cant" && args.size() > 1) {
         if (MonTimers* t = timersFor(args[0])) {
             t->cantLastTurn = true;
+            t->protectCount = 0;
+            t->lockedMove.clear();
             if (args[1] == "recharge") t->mustRecharge = false;
         }
         if (args[1] == "slp") {

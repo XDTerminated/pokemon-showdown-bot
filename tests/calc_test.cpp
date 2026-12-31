@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
         Combatant stripped = makeMon(dex, "Toxapex", 80);
         stripped.itemGone = true;  // consumed or already knocked off
         Combatant sticky = makeMon(dex, "Toxapex", 80);
-        sticky.ability = "stickyhold";                    // item cannot be removed -> no boost
+        sticky.ability = "stickyhold";                    // keeps the item, takes the boost
         Combatant unknown = makeMon(dex, "Toxapex", 80);  // item "" but NOT gone
 
         const auto boosted = battle::calc::estimateDamage(garchomp, holder, *knockoff, dex);
@@ -96,7 +96,7 @@ int main(int argc, char** argv) {
         // 65 -> 97 base power under integer 3/2, so ~1.49x.
         const double ratio = static_cast<double>(boosted.maxDamage) / plain.maxDamage;
         CHECK(ratio > 1.42 && ratio < 1.56);
-        CHECK(held.maxDamage == plain.maxDamage);
+        CHECK(held.maxDamage == boosted.maxDamage);
         // The whole point of itemGone: an UNKNOWN item is still an item, so an
         // unpinned opponent must be priced like the holder, never like the
         // stripped one. (Also fails if the damage memo key omits itemGone —
