@@ -68,6 +68,14 @@ struct MonTimers {
     // executed): its Protect chain is broken, so lastMove is stale for the
     // sim (a Choice lock is NOT — the lock keys on the last executed move).
     bool cantLastTurn = false;
+    bool destinyBond = false;  // up until it moves again
+    bool glaiveRush = false;   // used Glaive Rush: 2x damage until it moves again
+    bool flashFire = false;    // absorbed a Fire move
+    bool charged = false;      // Electromorphosis / Charge
+    int magnetRiseTurns = 0;   // 5
+    std::string disabledMove;  // Cursed Body / Disable
+    int disabledTurns = 0;
+    std::string forme;  // |-formechange|: Morpeko-Hangry, Cramorant-Gulping ...
     void leaveField() { *this = MonTimers{}; }
 };
 
@@ -306,6 +314,13 @@ public:
     // while one is pending -fails; observed: Future Sight twice in a row).
     // Set on our |move|, decremented on each |turn|.
     int ourFutureSightPending() const { return ourFutureSightPending_; }
+    // Who used the pending one, and theirs: turns left, index in
+    // opponentTeam() (-1 = none) and the move id.
+    const std::string& ourFutureSightUser() const { return ourFutureSightUser_; }
+    const std::string& ourFutureSightMove() const { return ourFutureSightMove_; }
+    int theirFutureSightPending() const { return theirFutureSightPending_; }
+    int theirFutureSightBy() const { return theirFutureSightBy_; }
+    const std::string& theirFutureSightMove() const { return theirFutureSightMove_; }
     int ourWishPending() const { return ourWishPending_; }
     // Nickname of the mon whose Wish is pending: it heals half ITS max HP.
     const std::string& ourWisher() const { return ourWisher_; }
@@ -431,6 +446,9 @@ private:
     bool ourBoosterPopped_ = false;
     bool ourItemNewSinceMove_ = false;
     int ourFutureSightPending_ = 0;
+    std::string ourFutureSightUser_, ourFutureSightMove_, theirFutureSightMove_;
+    int theirFutureSightPending_ = 0;
+    int theirFutureSightBy_ = -1;
     int ourWishPending_ = 0;
     std::string ourWisher_;
     // Our active's species/level (from our own |switch| details): the

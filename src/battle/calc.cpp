@@ -169,7 +169,9 @@ void hashCombatant(KeyMixer& k, const Combatant& c, int hpWord) {
     const uint64_t flags = field(c.itemGone, 1, 0) | field(c.boosterActivated, 1, 1) |
                            field(c.nfe, 1, 2) | field(c.disguiseBusted, 1, 3) |
                            field(c.proteanUsed, 1, 4) | field(c.lastMoveFailed, 1, 5) |
-                           field(c.statsLoweredThisTurn, 1, 6) | field(c.slowStartDone, 1, 7);
+                           field(c.statsLoweredThisTurn, 1, 6) | field(c.slowStartDone, 1, 7) |
+                           field(c.flashFire, 1, 8) | field(c.charged, 1, 9) |
+                           field(c.glaiveRush, 1, 10) | field(c.magnetRise, 1, 11);
     k.pair(field(c.species.h, 32, 0) | field(c.item.h, 32, 32),
            field(c.ability.h, 32, 0) | types << 32);
     k.pair(field(c.stats.hp, 32, 0) | field(c.stats.atk, 32, 32),
@@ -220,7 +222,8 @@ uint64_t damageKey(const Combatant& attacker, const Combatant& defender, const d
                field(move.priority, 8, 16) | field(move.damageIsLevel, 1, 24) |
                field(ctx.movesLast, 1, 25) | field(ctx.defenderSwitchedIn, 1, 26) |
                field(reflect, 1, 27) | field(lightScreen, 1, 28) | field(auroraVeil, 1, 29) |
-               field(move.id.empty(), 1, 30) | field(move.fixedDamage, 32, 32));
+               field(move.id.empty(), 1, 30) | field(ctx.crit, 1, 31) |
+               field(move.fixedDamage, 32, 32));
     k.pair(field(move.variableMultihit, 1, 0) | field(move.makesContact, 1, 1) |
                field(move.isBite, 1, 2) | field(move.isPunch, 1, 3) | field(move.isSlicing, 1, 4) |
                field(move.isPulse, 1, 5) | field(move.isBullet, 1, 6) | field(move.isSound, 1, 7) |
@@ -244,6 +247,7 @@ uint64_t damageKey(const Combatant& attacker, const Combatant& defender, const d
 int typeModSteps(data::Type moveType, const data::MoveData& move, const Combatant& attacker,
                  const Combatant& defender, const data::Dex& dex) {
     if (moveType == data::Type::None) return 0;  // typeless (Struggle)
+    if (moveType == data::Type::Stellar) return defender.teraType != data::Type::None ? 1 : 0;
     const bool useTera =
         defender.teraType != data::Type::None && defender.teraType != data::Type::Stellar;
     const data::TypeList defTypes = useTera ? data::TypeList{defender.teraType} : defender.types;
@@ -362,7 +366,7 @@ bool isGroundedMon(const Combatant& mon) {
             if (t == data::Type::Flying) return false;
         }
     }
-    return mon.ability != "levitate" && heldItem(mon) != "airballoon";
+    return mon.ability != "levitate" && !mon.magnetRise && heldItem(mon) != "airballoon";
 }
 
 namespace {
@@ -383,6 +387,9 @@ double stabMultiplier(const Combatant& attacker, const data::MoveData& move, dat
         return 1.5;
     }
     const bool originalType = hasType(attacker.types, moveType);
+    // Tera Stellar: 2x / 1.2x once per type - every time for Terapagos, the one
+    // Stellar user in the format.
+    if (attacker.teraType == data::Type::Stellar) return originalType ? 2.0 : 4915.0 / 4096.0;
     const bool teraMatch = attacker.teraType != data::Type::None && attacker.teraType == moveType;
     const bool teraElsewhere = attacker.teraType != data::Type::None &&
                                attacker.teraType != data::Type::Stellar && !teraMatch;
@@ -445,6 +452,8 @@ data::Type resolveMoveType(const data::MoveData& move, const Combatant& attacker
         return attacker.types.empty() ? move.type : attacker.types[0];
     }
     if (move.name == "Struggle") return Type::None;  // typeless
+    if (move.name == "Aura Wheel") return speciesHas("Hangry") ? Type::Dark : Type::Electric;
+    if (move.name == "Tera Starstorm" && speciesHas("Stellar")) return Type::Stellar;
     if (move.isSound && attacker.ability == "liquidvoice") return Type::Water;
     if (move.type == data::Type::Normal) {
         // -ate abilities retype Normal moves (and add 1.2x power, see the
@@ -473,7 +482,8 @@ bool defenderImmuneToMove(const Combatant& defender, const data::MoveData& move,
                           data::Type moveType) {
     const data::AbilityId a = defender.ability;
     if (moveType == data::Type::Ground &&
-        (a == "levitate" || a == "eartheater" || heldItem(defender) == "airballoon")) {
+        (a == "levitate" || a == "eartheater" || defender.magnetRise ||
+         heldItem(defender) == "airballoon")) {
         return true;
     }
     if (moveType == data::Type::Fire && (a == "flashfire" || a == "wellbakedbody")) return true;
@@ -511,6 +521,11 @@ double moveAccuracy(const data::MoveData& move, data::Weather weather) {
         if (weather == data::Weather::SunnyDay) return 0.5;
     }
     if (move.name == "Blizzard" && weather == data::Weather::Snow) return 1.0;
+    if (weather == data::Weather::RainDance &&
+        (move.name == "Bleakwind Storm" || move.name == "Wildbolt Storm" ||
+         move.name == "Sandsear Storm")) {
+        return 1.0;
+    }
     return move.accuracyFraction();
 }
 
@@ -526,6 +541,32 @@ double moveAccuracy(const data::MoveData& move, data::Weather weather, const Com
     }
     if (heldItem(attacker) == "widelens") acc *= 1.1;
     return std::min(1.0, acc);
+}
+
+double moveAccuracy(const data::MoveData& move, data::Weather weather, const Combatant& attacker,
+                    const Combatant& defender) {
+    return defender.glaiveRush ? 1.0 : moveAccuracy(move, weather, attacker);
+}
+
+double critChance(const Combatant& attacker, const Combatant& defender,
+                  const data::MoveData& move) {
+    if (move.willCrit || move.category == data::MoveCategory::Status || move.damageIsLevel ||
+        move.fixedDamage > 0) {
+        return 0;
+    }
+    const bool breaks = attacker.ability == "moldbreaker" || attacker.ability == "teravolt" ||
+                        attacker.ability == "turboblaze" || move.ignoreAbility;
+    if (!breaks && (defender.ability == "shellarmor" || defender.ability == "battlearmor")) {
+        return 0;
+    }
+    int stage = move.critRatio;
+    if (attacker.ability == "superluck") ++stage;
+    if (heldItem(attacker) == "scopelens" || heldItem(attacker) == "razorclaw") ++stage;
+    if (attacker.ability == "merciless" &&
+        (defender.status == data::Status::Psn || defender.status == data::Status::Tox)) {
+        stage = 4;
+    }
+    return stage >= 4 ? 1.0 : stage == 3 ? 0.5 : stage == 2 ? 0.125 : 1.0 / 24.0;
 }
 
 uint64_t estimateDamageCalls() {
@@ -735,6 +776,8 @@ int attackStat(const Combatant& attacker, const Combatant& defender, data::Type 
         if (physical && srcAbility == "slowstart" && !attacker.slowStartDone) {
             atkMod = chainMod(atkMod, kMod0p5);
         }
+        if (attacker.flashFire && srcAbility == "flashfire" && moveType == data::Type::Fire)
+            atkMod = chainMod(atkMod, kMod1p5);
         if (srcAbility == "waterbubble" && moveType == data::Type::Water)
             atkMod = chainMod(atkMod, kMod2);
         if (srcAbility == "transistor" && moveType == data::Type::Electric) {
@@ -850,6 +893,7 @@ int finalBasePower(const data::MoveData& move, const Combatant& attacker, const 
                            attacker.ability == "aerilate" || attacker.ability == "refrigerate");
     if (ateBoost) bpMod = chainMod(bpMod, kMod1p2);
     if (attacker.ability == "technician" && basePower <= 60) bpMod = chainMod(bpMod, kMod1p5);
+    if (attacker.charged && moveType == data::Type::Electric) bpMod = chainMod(bpMod, kMod2);
     // Knock Off is 1.5x into a target actually holding something it can lose.
     // Keyed on itemGone, NOT item.empty(): the opponent's item is usually just
     // unknown, and in randbats every set carries one. Unremovable items
@@ -954,7 +998,8 @@ int finalBasePower(const data::MoveData& move, const Combatant& attacker, const 
     // Server: Technician tera-Psychic Confusion 100-118 vs 80-96 plain —
     // 75/60, i.e. the floor saw the Technician-boosted 75, not the raw 50.
     const bool exemptCallback = variablePower > 0 && (move.basePower == 0 || move.basePower == 150);
-    if (attacker.teraType != data::Type::None && attacker.teraType == moveType && basePower < 60 &&
+    const bool teraBoosted = attacker.teraType == moveType || attacker.teraType == data::Type::Stellar;
+    if (attacker.teraType != data::Type::None && teraBoosted && basePower < 60 &&
         move.priority <= 0 && move.expectedHits <= 1 && !move.variableMultihit && !exemptCallback) {
         basePower = 60;
     }
@@ -977,6 +1022,7 @@ int damageModifier(const Combatant& attacker, const Combatant& defender, const d
     if (heldItem(attacker) == "expertbelt" && steps > 0) dmgMod = chainMod(dmgMod, kMod1p2);
     if (attacker.ability == "tintedlens" && steps < 0) dmgMod = chainMod(dmgMod, kMod2);
     if (attacker.ability == "sniper" && crit) dmgMod = chainMod(dmgMod, kMod1p5);
+    if (defender.glaiveRush) dmgMod = chainMod(dmgMod, kMod2);
     if (defender.ability == "icescales" && !physical) dmgMod = chainMod(dmgMod, kMod0p5);
     if (defender.ability == "fluffy") {
         if (move.makesContact) dmgMod = chainMod(dmgMod, kMod0p5);
@@ -1044,7 +1090,8 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     // from here on.
     Combatant adjusted;
     const Combatant* defPtr = &defenderIn;
-    if (defenderIn.ability == "terashift") {
+    if (defenderIn.ability == "terashift" &&
+        !data::containsStr(defenderIn.species.str(), "Stellar")) {
         adjusted = defenderIn;
         adjusted.ability = "terashell";
         defPtr = &adjusted;
@@ -1120,6 +1167,11 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
             boostedStat(attacker.stats.spa, attacker.boosts.spa)) {
         physical = true;
     }
+    if (moveType == data::Type::Stellar &&
+        boostedStat(attacker.stats.atk, attacker.boosts.atk) >
+            boostedStat(attacker.stats.spa, attacker.boosts.spa)) {
+        physical = true;  // Tera Starstorm
+    }
     // Photon Geyser reads the same comparison without needing a Tera.
     if (move.name == "Photon Geyser" && boostedStat(attacker.stats.atk, attacker.boosts.atk) >
                                             boostedStat(attacker.stats.spa, attacker.boosts.spa)) {
@@ -1137,8 +1189,10 @@ DamageEstimate computeDamage(const Combatant& attacker, const Combatant& defende
     }
     // Always-crit moves: 1.5x, the attacker's negative offensive stages and
     // the defender's positive defensive stages are ignored, screens are
-    // bypassed. (Random crits — 1/24 — are not modeled.)
-    const bool crit = move.willCrit;
+    // bypassed. A random crit (critChance) is priced the same way when the
+    // caller asks for it (ctx.crit).
+    const bool crit = (move.willCrit || ctx.crit) && defender.ability != "shellarmor" &&
+                      defender.ability != "battlearmor";
 
     // Stat-override moves (battle-actions.ts getDamage): the STAT and its
     // STAGES come from the override — Body Press: the user's Def + Def
@@ -1339,7 +1393,10 @@ double bestExpectedDamage(const Combatant& attacker, const Combatant& defender,
     double best = 0;
     for (const data::MoveId id : moves) {
         if (const data::MoveData* m = dex.move(id)) {
-            best = std::max(best, estimateDamage(attacker, defender, *m, dex, ctx).expected());
+            // Future Sight hits once every three turns at most.
+            const double share = m->delayed ? 1.0 / 3.0 : 1.0;
+            best = std::max(best,
+                            share * estimateDamage(attacker, defender, *m, dex, ctx).expected());
         }
     }
     slot = {k.h, best};

@@ -243,6 +243,12 @@ struct SimMon {
     // Metal Burst read it; cleared at end of turn.
     int lastHitPercent = 0;
     bool lastHitPhysical = false;
+    bool destinyBond = false;   // up until its next move: whoever KOs it faints too
+    data::MoveId disabledMove;  // Cursed Body: unselectable for disabledTurns
+    int disabledTurns = 0;
+    int magnetRiseTurns = 0;  // counts c.magnetRise down
+    int gulp = 0;             // Cramorant after Surf: 1 Arrokuda, 2 Pikachu
+    int cudTurns = 0;         // Cud Chew: eats its Sitrus again at 0
     bool fainted() const { return c.hpPercent <= 0; }
 };
 
@@ -268,9 +274,12 @@ struct SimSide {
     // Delayed-move locks: re-clicking Future Sight / Doom Desire / Wish while
     // one is pending FAILS in the real game. Counters are turns until the
     // click becomes legal again (FS: 3, Wish: 2), decremented in endOfTurn;
+    // Future Sight hits the other side's active when its counter reaches 0.
     // uselessMove vetoes the re-click while > 0. Side-scoped: Future Sight
     // stays pending across the user switching out.
     int futureSightPending = 0;
+    int futureSightBy = -1;  // index of the mon that used it (-1 = unknown: no hit)
+    data::MoveId futureSightMove;
     int wishPending = 0;
     int wishHeal = 0;  // raw HP the pending Wish restores (0 = unknown: half the receiver's)
     // Remaining turns of the side conditions (decremented at end of turn,
@@ -499,6 +508,14 @@ void applyReplacements(SimState& s, size_t ourTo, size_t theirTo, const data::De
 // Resolve every pending replacement greedily (what the shipped physics do
 // at the end of every turn).
 void resolvePendingReplacements(SimState& s, const data::Dex& dex);
+// Price a pending Future Sight for a leaf: the hit lands on the active it is
+// aimed at (half of it while there is still time to switch) and is cleared.
+void settleFutureSight(SimState& s, const data::Dex& dex);
+
+// `c` takes the species `species` (Palafin-Hero, Terapagos-Stellar ...): types,
+// weight and the stat difference between the two formes.
+void changeForme(battle::calc::Combatant& c, const char* species, const data::Dex& dex);
+
 // Expand each pivot-move row (U-turn class, tera or not) into one row per
 // living bench mon with Action::pivotTo set; a pivot with no bench stays a
 // single greedy row. Non-pivot rows pass through unchanged, in order.

@@ -105,6 +105,9 @@ void Dex::loadMoves(const std::string& dataDir) {
             m.isBullet = f.contains("bullet");
             m.isSound = f.contains("sound");
             m.isWind = f.contains("wind");
+            m.isDance = f.contains("dance");
+            m.failEncore = f.contains("failencore");
+            m.delayed = f.contains("futuremove");
             m.needsRecharge = f.contains("recharge");
             m.protectable = f.contains("protect");
             m.cantUseTwice = f.contains("cantusetwice");
@@ -126,6 +129,7 @@ void Dex::loadMoves(const std::string& dataDir) {
         m.locksUser = entry.contains("self") && entry["self"].is_object() &&
                       entry["self"].value("volatileStatus", "") == "lockedmove";
         m.willCrit = entry.value("willCrit", false);
+        m.critRatio = entry.value("critRatio", 1);
         m.multiaccuracy = entry.value("multiaccuracy", false);
         // "selfdestruct": "always" (Explosion) or "ifHit" (Memento, Healing
         // Wish, Final Gambit) — either way the user faints when the move runs.

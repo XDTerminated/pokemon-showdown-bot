@@ -107,6 +107,7 @@ bool BattleState::observeFieldLine(const protocol::Message& msg, const std::stri
         ourSwitchedThisTurn_ = oppSwitchedThisTurn_ = false;
         turn_ = args.empty() ? turn_ + 1 : util::parseInt(args[0]);
         if (ourFutureSightPending_ > 0) --ourFutureSightPending_;
+        if (theirFutureSightPending_ > 0) --theirFutureSightPending_;
         if (ourWishPending_ > 0) --ourWishPending_;
         tickTimers();
         betweenTurns_ = false;
@@ -369,6 +370,16 @@ void BattleState::observeActiveLine(const protocol::Message& msg) {
     // |turn| clear comes after residuals — so their Dark-type eating our
     // 3-turn-old Future Sight emitted an |-immune| that got charged to
     // whatever we clicked THIS turn, vetoing an innocent row.
+    // |-start|p2a: Slowking|move: Future Sight
+    if (msg.type == "-start" && args.size() > 1 && isOpponent(args[0])) {
+        const std::string started = stripMove(util::toId(args[1]));
+        if (started == "futuresight" || started == "doomdesire") {
+            const auto it = byNickname_.find(nicknameOf(args[0]));
+            theirFutureSightPending_ = 3;
+            theirFutureSightBy_ = it == byNickname_.end() ? -1 : static_cast<int>(it->second);
+            theirFutureSightMove_ = started;
+        }
+    }
     if (msg.type == "-end" && args.size() > 1) {
         const std::string ended = util::toId(args[1]);
         if (ended == "movefuturesight" || ended == "movedoomdesire") {
@@ -416,6 +427,8 @@ void BattleState::observeOurSideLine(const protocol::Message& msg) {
         if ((ourLastMove_ == "futuresight" || ourLastMove_ == "doomdesire") &&
             ourFutureSightPending_ == 0) {
             ourFutureSightPending_ = 3;
+            ourFutureSightUser_ = nicknameOf(args[0]);
+            ourFutureSightMove_ = ourLastMove_;
         } else if (ourLastMove_ == "wish" && ourWishPending_ == 0) {
             ourWishPending_ = 2;
             ourWisher_ = nicknameOf(args[0]);
@@ -1250,6 +1263,8 @@ void BattleState::tickTimers() {
         t.yawnTurns = std::max(0, t.yawnTurns - 1);
         t.healBlockTurns = std::max(0, t.healBlockTurns - 1);
         t.throatChopTurns = std::max(0, t.throatChopTurns - 1);
+        t.magnetRiseTurns = std::max(0, t.magnetRiseTurns - 1);
+        if (t.disabledTurns > 0 && --t.disabledTurns == 0) t.disabledMove.clear();
     };
     tickMon(ourTimers_);
     if (ObservedPokemon* them = opponentActiveMutable()) tickMon(them->timers);
@@ -1341,6 +1356,16 @@ void BattleState::observeTimers(const protocol::Message& msg) {
             t->yawnTurns = start ? 2 : 0;
         } else if (what == "saltcure") {
             t->saltCure = start;
+        } else if (what == "abilityflashfire") {
+            t->flashFire = start;
+        } else if (what == "charge") {
+            t->charged = start;
+        } else if (what == "magnetrise") {
+            t->magnetRiseTurns = start ? 5 : 0;
+        } else if (what == "disable") {
+            // Server: 5, one less when this turn already counts against it.
+            t->disabledMove = start && args.size() > 2 ? util::toId(args[2]) : "";
+            t->disabledTurns = !start ? 0 : (from || !moved) ? 4 : 5;
         } else if (what == "confusion") {
             t->confusionAttempts = 0;
             t->lockedMove.clear();  // fatigue ends an Outrage
@@ -1387,6 +1412,7 @@ void BattleState::observeTimers(const protocol::Message& msg) {
         if (MonTimers* t = timersFor(args[0])) {
             t->cantLastTurn = false;
             t->mustRecharge = false;
+            t->destinyBond = t->glaiveRush = false;
             const std::string* moveFrom = protocol::fromTag(args, 2);
             if (moveFrom && moveFrom->find("ability:") != std::string::npos) return;
             const std::string id = args.size() > 1 ? util::toId(args[1]) : "";
@@ -1399,6 +1425,18 @@ void BattleState::observeTimers(const protocol::Message& msg) {
         }
         return;
     }
+    if (msg.type == "-singlemove" && args.size() > 1) {
+        const std::string what = util::toId(args[1]);
+        if (MonTimers* t = timersFor(args[0])) {
+            if (what == "destinybond") t->destinyBond = true;
+            if (what == "glaiverush") t->glaiveRush = true;
+        }
+        return;
+    }
+    if (msg.type == "-formechange" && args.size() > 1) {
+        if (MonTimers* t = timersFor(args[0])) t->forme = args[1];
+        return;
+    }
     if (msg.type == "-singleturn" && args.size() > 1) {
         const bool stall = isStallMove(stripMove(util::toId(args[1])));
         if (MonTimers* t = stall ? timersFor(args[0]) : nullptr) {
@@ -1409,6 +1447,7 @@ void BattleState::observeTimers(const protocol::Message& msg) {
     if (msg.type == "cant" && args.size() > 1) {
         if (MonTimers* t = timersFor(args[0])) {
             t->cantLastTurn = true;
+            t->destinyBond = t->glaiveRush = false;
             t->protectCount = 0;
             t->lockedMove.clear();
             if (args[1] == "recharge") t->mustRecharge = false;

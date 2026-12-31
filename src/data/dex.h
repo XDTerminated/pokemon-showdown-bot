@@ -81,6 +81,10 @@ struct MoveData {
     bool userFaints = false;     // Explosion class ("selfdestruct": always / ifHit)
     bool needsRecharge = false;  // Hyper Beam class (flags.recharge)
     bool isWind = false;         // flags.wind: Wind Rider immunity
+    bool isDance = false;        // flags.dance: Dancer copies it
+    int critRatio = 1;           // 2 = Stone Edge class (1/8 instead of 1/24)
+    bool failEncore = false;     // flags.failencore: Encore cannot repeat it
+    bool delayed = false;        // Future Sight / Doom Desire: hits two turns later
     // Aimed at a whole side / the field ("foeSide" hazards, "allySide"
     // screens, "all" weather/terrain): resolves even when the foe's active
     // has fainted (audit S22 — a free hazard turn after their self-KO).

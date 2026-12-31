@@ -163,6 +163,7 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
                 // Throat Chop disables sound moves.
                 if (m && active.healBlockTurns > 0 && m->heals) continue;
                 if (m && active.throatChopTurns > 0 && m->isSound) continue;
+                if (active.disabledTurns > 0 && active.disabledMove == mId) continue;
                 if ((mId == "fakeout" || mId == "firstimpression") && active.turnsOnField > 1) {
                     continue;
                 }
@@ -262,7 +263,9 @@ bool uselessMove(const SimState& s, bool ours, data::MoveId moveId, const data::
     // Damaging move that provably does ZERO into the current target (type or
     // revealed-ability immunity): hard-veto. Observed: EQ into a Levitate
     // Weezing ten turns straight because all-lines-lost noise let it win UCB.
+    if (m->delayed) return false;  // it hits whoever stands there in two turns
     if (m->category != data::MoveCategory::Status) {
+        if (terrainBlocks(s, user, target, *m, moveId)) return true;
         return battle::calc::estimateDamage(user.c, target.c, *m, dex, fieldContext(s)).maxDamage ==
                0;
     }
@@ -458,8 +461,9 @@ double bestMoveDamagePct(const SimState& s, const SimMon& attacker, const SimMon
         if (!md || md->category == data::MoveCategory::Status) continue;
         DamageContext ctx = fieldContext(s);
         ctx.defenderSide = defSide;
+        const double share = md->delayed ? 1.0 / 3.0 : 1.0;  // one hit in three turns
         best = std::max(
-            best, battle::calc::estimateDamage(attacker.c, defender.c, *md, dex, ctx).expected() *
+            best, share * battle::calc::estimateDamage(attacker.c, defender.c, *md, dex, ctx).expected() *
                       battle::calc::moveAccuracy(*md, effWeather, attacker.c));
     }
     return best;
@@ -645,6 +649,12 @@ double searchValue(const SimState& s, const data::Dex& dex, int depth, const Roo
 }  // namespace
 
 double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx) {
+    // A Future Sight on its way is damage the position already holds.
+    if (s.us.futureSightPending > 0 || s.them.futureSightPending > 0) {
+        SimState landed = s;
+        settleFutureSight(landed, dex);
+        return evaluate(landed, dex, ctx);
+    }
     if (ctx.learnedEval && s.us.hiddenCount == 0 && s.them.hiddenCount == 0) {
         return ctx.planEval ? planEval(s, dex) : learnedEval(s, dex);
     }

@@ -66,6 +66,8 @@ void hashSide(Hasher& k, const SimSide& side) {
     k.num(static_cast<int64_t>(side.active));
     k.num((side.teraAvailable << 4) | (side.teraUsed << 3) | (side.healingWishPending << 2));
     k.num(side.futureSightPending);
+    k.num(side.futureSightPending > 0 ? side.futureSightBy : -1);
+    k.str(side.futureSightPending > 0 ? side.futureSightMove.str() : "");
     k.num(side.wishPending);
     k.num(side.wishHeal);
     k.num(side.tailwindTurns);
@@ -107,6 +109,14 @@ void hashSide(Hasher& k, const SimSide& side) {
         k.str(m.consumedBerry.str());
         k.num(m.lastHitPercent);
         k.num(m.lastHitPhysical);
+        k.num((m.destinyBond << 4) | (m.c.flashFire << 3) | (m.c.charged << 2) |
+              (m.c.glaiveRush << 1) | m.c.magnetRise);
+        k.num(m.disabledTurns);
+        k.str(m.disabledTurns > 0 ? m.disabledMove.str() : "");
+        k.num(m.magnetRiseTurns);
+        k.num(m.gulp);
+        k.num(m.cudTurns);
+        k.str(m.c.species.str());  // Aura Wheel's type, Relic Song's forme
         k.num(m.c.timesAttacked);
         k.num((m.c.lastMoveFailed << 1) | m.c.statsLoweredThisTurn);
         k.num(m.sleepTurns);
@@ -219,11 +229,11 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     const SimMon& target = def.mons[def.active];
     const data::Weather effWeather =
         battle::calc::weatherNegated(user.c, target.c) ? data::Weather::None : s.weather;
-    if (battle::calc::moveAccuracy(*m, effWeather, user.c) < 1.0) {
+    if (battle::calc::moveAccuracy(*m, effWeather, user.c, target.c) < 1.0) {
         out.chanceFree = false;
         return out;
     }
-    if (m->category == data::MoveCategory::Status) return out;
+    if (m->category == data::MoveCategory::Status || m->delayed) return out;
     // A contact / on-hit status ability on either side (Flame Body, Static,
     // Effect Spore, Poison Point, Poison Touch, Toxic Chain) is a 30% roll
     // the sim makes in sampled mode: never exact.
@@ -271,6 +281,14 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     const double slack = target.hpUncertainty;
     out.guaranteedKO = est.minPercent >= hp + slack;
     out.chanceFree = out.guaranteedKO || est.maxPercent < hp - slack;
+    // A crit from a Stone Edge class move may KO. The 1/24 every other hit
+    // carries is left out: counting it would leave no exact position at all.
+    if (out.chanceFree && !out.guaranteedKO &&
+        battle::calc::critChance(user.c, target.c, *m) >= 0.125) {
+        ctx.crit = true;
+        out.chanceFree = battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx).maxPercent <
+                         hp - slack;
+    }
     return out;
 }
 
@@ -285,6 +303,8 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
 // coin flip the sim breaks deterministically, so it never earns the exemption.
 bool turnChanceFree(const SimState& s, const Action& ours, const Action& theirs,
                     const data::Dex& dex) {
+    // A Future Sight landing this turn is one more damage roll.
+    if (s.us.futureSightPending == 1 || s.them.futureSightPending == 1) return false;
     // Judge both clicks against the state they RESOLVE into: switches (with
     // their entry hazards) and teras land before any move does, and the speeds
     // simulateTurn orders the turn by are read there too. Move-vs-move — the
@@ -523,12 +543,12 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk, 
     const SimMon& target = def.mons[def.active];
     const data::Weather effWeather =
         battle::calc::weatherNegated(user.c, target.c) ? data::Weather::None : mid.weather;
-    const double acc = battle::calc::moveAccuracy(*m, effWeather, user.c);
+    const double acc = battle::calc::moveAccuracy(*m, effWeather, user.c, target.c);
     const double pLand = actP * acc;
 
     if (pLand < 1.0) out.push_back({1.0 - pLand, {false, -1}});
 
-    if (m->category == data::MoveCategory::Status || pLand <= 0.0) {
+    if (m->category == data::MoveCategory::Status || m->delayed || pLand <= 0.0) {
         // Status click: no damage to force; the acts branch runs the move's
         // real effects (forceAct bypasses the act-chance gate inside).
         if (pLand > 0.0) out.push_back({pLand, {true, -1}});
@@ -548,27 +568,44 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk, 
     const bool subTakesIt =
         target.substitute && !(m->isSound || m->bypassSub || user.c.ability == "infiltrator");
     const int hp = subTakesIt ? target.subHp() : target.c.hpPercent;
-    if (est.guaranteedKO(hp) || !est.possibleKO(hp) || est.maxPercent - est.minPercent < 1e-9) {
-        // No straddle: one hit branch at the unconditional expected roll.
+    // Share of the rolls that reach the threshold. Floor at 1/16: the real roll
+    // is 16 discrete values, so whenever the max roll reaches it (possibleKO,
+    // including maxPercent == hp exactly, where the continuous fraction is 0)
+    // the share is at least the max roll's own probability.
+    const auto koShare = [hp](double lo, double hi) {
+        if (lo >= hp) return 1.0;
+        if (hi < hp) return 0.0;
+        return std::clamp((hi - hp) / (hi - lo), 1.0 / 16.0, 1.0);
+    };
+    double pKo = koShare(est.minPercent, est.maxPercent);
+    double maxDmg = est.maxPercent;
+    if (pKo < 1.0) {
+        // ... and of the crits. One hit of a multi-hit move crits at a time.
+        const double hits = std::max(1.0, std::round(m->expectedHits));
+        const double perHit = battle::calc::critChance(user.c, target.c, *m);
+        const double critP = 1.0 - std::pow(1.0 - perHit, hits);
+        if (critP > 0.0) {
+            ctx.crit = true;
+            const battle::calc::DamageEstimate crit =
+                battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx);
+            const double lo = est.minPercent + (crit.minPercent - est.minPercent) / hits;
+            const double hi = est.maxPercent + (crit.maxPercent - est.maxPercent) / hits;
+            const double critKo = koShare(lo, hi);
+            if (critKo > 0.0) maxDmg = std::max(maxDmg, hi);
+            pKo += critP * (critKo - pKo);
+        }
+    }
+    if (pKo >= 1.0 || pKo <= 0.0) {
+        // One hit branch at the unconditional expected roll.
         out.push_back({pLand, {true, static_cast<int>(est.expected())}});
         return out;
     }
-    // Straddled roll, uniform over [min, max]: P(KO) is the fraction at or
-    // above the threshold. Each arm gets its conditional mean so drain/recoil
-    // scale sensibly. Floor at 1/16: the real roll is 16 discrete values, so
-    // whenever the max roll reaches the threshold (possibleKO — including
-    // maxPercent == hp exactly, where the continuous fraction is 0) the KO
-    // arm is at least the max roll's own probability.
-    const double span = est.maxPercent - est.minPercent;
-    const double pKo = std::clamp(std::max((est.maxPercent - hp) / span, 1.0 / 16.0), 0.0, 1.0);
-    if (pKo > 0.0) {
-        const int dmg = static_cast<int>((est.maxPercent + hp) / 2.0);
-        out.push_back({pLand * pKo, {true, std::max(dmg, hp)}});
-    }
-    if (pKo < 1.0) {
-        const int dmg = static_cast<int>((est.minPercent + hp - 1) / 2.0);
-        out.push_back({pLand * (1.0 - pKo), {true, std::max(0, std::min(dmg, hp - 1))}});
-    }
+    // Each arm gets its conditional mean so drain/recoil scale sensibly.
+    const int koDmg = static_cast<int>((maxDmg + hp) / 2.0);
+    out.push_back({pLand * pKo, {true, std::max(koDmg, hp)}});
+    const double top = std::min(est.maxPercent, hp - 1.0);
+    const int liveDmg = static_cast<int>((est.minPercent + top) / 2.0);
+    out.push_back({pLand * (1.0 - pKo), {true, std::max(0, std::min(liveDmg, hp - 1))}});
     return out;
 }
 

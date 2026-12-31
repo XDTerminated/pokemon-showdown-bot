@@ -82,6 +82,11 @@ struct Combatant {
     bool lastMoveFailed = false;
     // One of its stats was lowered this turn (Lash Out doubles).
     bool statsLoweredThisTurn = false;
+    // --- Volatiles the calc prices; they end with the stay. ---
+    bool flashFire = false;   // absorbed a Fire move: its own Fire moves 1.5x
+    bool charged = false;     // Electromorphosis / Charge: next Electric move 2x
+    bool glaiveRush = false;  // used Glaive Rush: takes 2x until it moves again
+    bool magnetRise = false;  // off the ground
 };
 
 struct DamageContext {
@@ -96,7 +101,14 @@ struct DamageContext {
     // Fainted mons on the attacker's own side (Supreme Overlord: 1 + 0.1 per
     // fallen, capped at 5).
     int attackerFallen = 0;
+    bool crit = false;  // this hit is a critical one
 };
+
+// Chance that a hit of `move` is critical: 1/24, 1/8, 1/2 or 1 by stage. 0 for
+// always-crit moves (estimateDamage already prices those) and for targets that
+// cannot be crit.
+double critChance(const Combatant& attacker, const Combatant& defender,
+                  const data::MoveData& move);
 
 // Not Flying-type / Levitate / Air Balloon (terrain and grounded-hazard checks).
 bool isGroundedMon(const Combatant& mon);
@@ -165,6 +177,9 @@ double moveAccuracy(const data::MoveData& move, data::Weather weather);
 // ... plus the attacker's own modifiers: No Guard, Compound Eyes 1.3x,
 // Victory Star 1.1x, Hustle 0.8x on physical moves, Wide Lens 1.1x.
 double moveAccuracy(const data::MoveData& move, data::Weather weather, const Combatant& attacker);
+// ... against this target: nothing misses a mon that just used Glaive Rush.
+double moveAccuracy(const data::MoveData& move, data::Weather weather, const Combatant& attacker,
+                    const Combatant& defender);
 
 // Effective speed after boosts, item (Choice Scarf), weather abilities
 // (Swift Swim etc.), Protosynthesis / Quark Drive when Speed is their pick

@@ -65,7 +65,7 @@ SmartAgent::Threat SmartAgent::opponentThreat(const battle::ObservedPokemon& opp
     Threat threat;
     for (const auto& moveId : predicted.possibleMoves) {
         const data::MoveData* move = dex_.move(moveId);
-        if (!move) continue;
+        if (!move || move->delayed) continue;  // Future Sight threatens nobody now
         for (const auto& item : itemCandidates) {
             for (const auto& ability : abilityCandidates) {
                 Combatant attacker = baseAttacker;

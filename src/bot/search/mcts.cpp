@@ -864,6 +864,7 @@ uint64_t legalityKey(const search::SimState& s) {
             // (its bench) than the same actives after the greedy pick.
             (static_cast<uint64_t>(s.deferReplacement && search::replacementPending(*side)) << 8));
         mix(m.lastMove.h);  // cantusetwice
+        mix(m.disabledTurns > 0 ? m.disabledMove.h : 0);
     }
     return h;
 }

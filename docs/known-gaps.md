@@ -14,22 +14,20 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
 ## Turn simulator (`src/bot/search/search_sim.cpp`) — volatiles
 
 - **Aqua Ring, Ingrain, Curse (Ghost), Perish Song count, Focus Energy,
-  Magnet Rise, Lock-On, Embargo, Telekinesis, Power Trick, Nightmare,
-  Torment, Disable, Imprison, Attract, Minimize, Smack Down** — by design.
+  Lock-On, Embargo, Telekinesis, Power Trick, Nightmare,
+  Torment, Imprison, Attract, Minimize, Smack Down** — by design.
   None is in more than a handful of randbats sets; Baton Pass would carry
   most of them (server `copyVolatileFrom`, everything without `noCopy`). A
   fix is one `int`/`bool` on `SimMon` each, on the `encoreTurns` template,
   plus the `hashSide` line.
 - **Semi-invulnerable turns** (Fly / Dig / Dive / Bounce / Phantom Force /
-  Shadow Force) — open. The two-turn charge is modeled (the user spends the
-  turn, the move fires next click, no switching), the invulnerability is
-  not: the opponent's hit still lands on the charge turn.
-- **Destiny Bond, Grudge, Spite** — open. Destiny Bond in particular makes
-  a KO click a trade the sim prices as a clean win.
-- **Future Sight / Doom Desire delay** — open (Phase 3c territory: missing
-  state, not missing dispatch). The hit is still immediate; the re-click
-  lock is modeled; the legality window IS tracked. **Wish** lands a turn
-  late (modeled).
+  Shadow Force) — by design: no randbats set carries one.
+- **Grudge, Spite** — by design. **Destiny Bond** is modeled (the KO is a
+  trade; a repeat fails).
+- **Future Sight / Doom Desire** land at the end of the second turn after
+  the click, on whoever stands there (modeled, both sides, seeded at the
+  root). A leaf prices one still in the air: the full hit if it lands this
+  turn, half before that, never as a KO. **Wish** lands a turn late (modeled).
 - **Sleep Clause**, **Perish Song**, **Grip Claw's 8-turn partial trap** —
   by design.
 - **EV-mode speed ties are us-first** everywhere except the stochastic
@@ -45,29 +43,20 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
   (`bestReplacement`, `replaceFainted`): the search cannot discover them
   bringing in a counter — open (architecture Phase 3a, Step 7).
 
-- **Glaive Rush's drawback** (Baxcalibur: double damage taken until its next
-  move) — open.
-
 ## Turn simulator — abilities
 
-- **Flash Fire's boosted state** — open (immunity modeled; the 1.5x Fire
-  boost after absorbing is not — the calc has no flag for it).
 - **Mold Breaker / Teravolt / Turboblaze vs the on-hit reaction abilities**
   (Justified, Stamina, Weak Armor, Flame Body …) — by design (rare): the
   calc suppresses breakable abilities for damage; the sim's reactions still
   fire.
-- **Dancer, Synchronize, Bad Dreams, Poison Puppeteer's confusion, Terapagos's
-  Stellar forme** — open, a handful of sets each (found by the 2026-12-30
-  comparison against the server).
-- **Cute Charm, Aftermath, Innards Out, Gooey / Tangling Hair, Cursed
-  Body, Mummy / Lingering Aroma / Wandering Spirit, Perish Body, Pickpocket
-  / Magician, Sticky Hold vs Trick, Illusion inside the sim,
-  Receiver, Power of Alchemy, Neutralizing Gas, Unnerve, Commander, Zero to
-  Hero, Cud Chew, Ripen, Gluttony, Toxic Debris, Emergency Exit / Wimp Out,
-  Disguise's 1/8 bust chip, Ice Face's snow reform, Schooling / Zen Mode /
-  Power Construct forme changes, Supersweet Syrup, Hospitality,
-  Opportunist, Mirror Armor vs Sticky Web** — by design: unmodeled or
-  approximated (see the code comments where an approximation stands).
+- **Cute Charm, Innards Out, Mummy / Lingering Aroma / Wandering Spirit,
+  Perish Body, Sticky Hold vs Trick, Illusion inside the sim, Receiver,
+  Power of Alchemy, Neutralizing Gas, Commander, Ripen, Gluttony, Emergency
+  Exit / Wimp Out, Ice Face's snow reform, Schooling / Zen Mode / Power
+  Construct forme changes, Supersweet Syrup, Hospitality, Opportunist,
+  Mirror Armor vs Sticky Web** — by design: unmodeled or approximated (see
+  the code comments where an approximation stands).
+- **Cud Chew** repeats a Sitrus Berry only — by design.
 - **Anger Shell / Berserk with multi-hit and Sheer Force edge cases** — by
   design: the sim keys on the hit crossing 50% at the end of the click; the
   server's `checkedAngerShell` bookkeeping is not reproduced.
@@ -121,7 +110,6 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
 - **Magic Bounce** reflects reflectable moves (executed BY the bouncer
   against its user with the bouncer's click state preserved); **Magic
   Coat** (the move) is not modeled — by design.
-- **Relic Song's and Double Shock's type change** — open (one set each).
 - **Multi-hit moves** trigger Rocky Helmet, Rough Skin, Stamina and Weak Armor
   once per EXPECTED hit, not per rolled hit — by design.
 - **Psychic Noise's Heal Block blocks EVERY heal** for two turns (server
@@ -133,21 +121,21 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
   (Binding Band 1/6); ends when the trapper leaves; Ghosts and Shed Shell
   are free to switch. Grip Claw's 8 — by design.
 - **Throat Chop** 2 turns and **Taunt**'s +1 when the target already moved
-  are modeled; **Torment / Disable / Imprison** are not — by design.
+  are modeled; so is Cursed Body's disable. **Torment / Imprison** are not —
+  by design.
 - **Screen-breakers** remove the target side's screens before damage
   whenever the move can hit (a Ghost blanks Brick Break); **Ice Spinner**
   clears the terrain; **Ceaseless Edge / Stone Axe** lay their hazard on a
   connected hit (through a Substitute too).
 - **Steel Roller / Splintered Stormshards** — by design (not in randbats);
   Defog clears the terrain (modeled).
-- **Random crits** (1/24) and high-crit-ratio moves (Stone Edge ×72 sets,
-  ~6% expected damage) — by design everywhere; always-crit moves are
-  modeled.
-- **Roost on a pure Flying-type** → typeless instead of Normal; **Aura
-  Wheel / Tera Starstorm / Double Shock** typing; **Stellar STAB**
-  (Terapagos only); **evasion / accuracy stages** (no users in the pool);
-  **Gravity**; **Curse's target field** letting Good as Gold blank it (no
-  Ghost Curse user in the pool) — by design (mechanics audit LOW).
+- **Random crits** are rolled per hit in sampled mode (modeled, by stage).
+  EV mode adds them for high-crit moves only; the exact solvers branch on
+  1/8 and better and ignore the plain 1/24 — by design.
+- **Roost on a pure Flying-type** → typeless instead of Normal; **evasion /
+  accuracy stages** (no users in the pool); **Gravity**; **Curse's target
+  field** letting Good as Gold blank it (no Ghost Curse user in the pool);
+  **Revival Blessing with a Leppa Berry** — by design (LOW).
 - The **`-fail` verdict** on their slot after our damaging move with a
   secondary drop (Icy Wind into Clear Body) counts as a failed click — by
   design (known imprecision).
@@ -188,8 +176,8 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
 
 ## Battle state and protocol (`src/battle/battle_state.*`, request, manager)
 
-- **Their pending Wish / Future Sight** are invisible to the root (no
-  protocol line carries the timer) — by design.
+- **Their pending Wish** is invisible to the root (no protocol line carries
+  the timer) — by design. Their Future Sight is tracked.
 - **`-prepare` / `-mustrecharge` volatiles** are tracked only as far as
   the recharge timer (Step 3A); the semi-invulnerable state is not — by
   design.

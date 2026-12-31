@@ -1392,7 +1392,8 @@ int main(int argc, char** argv) {
 
     // --- Future Sight pending lock: the click sets a 3-turn lock (2 after
     // the click turn's own end-of-turn tick), re-clicks are vetoed and do
-    // nothing, and the lock expiring re-legalizes the move. ---
+    // nothing, and the hit lands as the lock expires, which re-legalizes the
+    // move. ---
     {
         SimState s;
         s.us.mons.push_back(makeMon(dex, "Slowking", 85, {"futuresight", "scald"}));
@@ -1402,8 +1403,7 @@ int main(int argc, char** argv) {
 
         const SimState t1 = simulateTurn(s, fs, none, dex);
         CHECK(t1.us.futureSightPending == 2);
-        const int hpAfterFirst = t1.them.mons[0].c.hpPercent;
-        CHECK(hpAfterFirst < 100);  // sim's immediate-damage approximation
+        CHECK(t1.them.mons[0].c.hpPercent == 100);  // nothing yet
 
         // While pending: the useless-move filter drops the re-click...
         std::vector<Action> acts{fs, {Action::Move, "scald", 0, false}};
@@ -1413,12 +1413,13 @@ int main(int argc, char** argv) {
         CHECK(!hasFs);
         // ...and the applyMove backstop makes a forced re-click a no-op.
         const SimState t2 = simulateTurn(t1, fs, none, dex);
-        CHECK(t2.them.mons[0].c.hpPercent == hpAfterFirst);
+        CHECK(t2.them.mons[0].c.hpPercent == 100);
         CHECK(t2.us.futureSightPending == 1);
 
         // Lock expired: legal again.
         const SimState t3 = simulateTurn(t2, none, none, dex);
         CHECK(t3.us.futureSightPending == 0);
+        CHECK(t3.them.mons[0].c.hpPercent < 100);  // it lands as the lock ends
         std::vector<Action> acts3{fs, {Action::Move, "scald", 0, false}};
         filterUselessMoves(acts3, t3, true, dex);
         bool hasFs3 = false;
@@ -3942,9 +3943,9 @@ int main(int argc, char** argv) {
         forced ^= hashOf(simulateTurnForced(s, eq, lava, act, act, dex, true)) * 11u;
         std::printf("three-mode pin: ev=%016llx sampled=%016llx forced=%016llx\n", ev, sampled,
                     forced);
-        CHECK(ev == 0xbed0e76eca9868aaULL);
-        CHECK(sampled == 0x2113ebb91c68d57dULL);
-        CHECK(forced == 0x2b6cb0613058d4c0ULL);
+        CHECK(ev == 0xd74fcf8d5a5e5a25ULL);
+        CHECK(sampled == 0xbb5d93d3a66e1fdbULL);
+        CHECK(forced == 0xb51679ca313b3a32ULL);
     }
 
     // --- Step 7 (gate_tree_replacement): the solvers enumerate a faint's

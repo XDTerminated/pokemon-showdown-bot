@@ -144,6 +144,7 @@ inline double actionPriority(const SimSide& side, const Action& a, const data::D
 // the sim rolls in sampled mode and the chance-free gate must refuse to
 // call exact. Target-side (contact): Flame Body / Static / Poison Point
 // 30%, Effect Spore 30% (Grass / Overcoat / Safety Goggles immune).
+// Cursed Body disables 30% of the moves that hit it.
 // User-side: Poison Touch 30% on contact, Toxic Chain 30% on ANY damaging
 // hit (Shield Dust / Covert Cloak block both).
 inline bool hitReactionChance(const SimMon& user, const SimMon& target,
@@ -151,6 +152,8 @@ inline bool hitReactionChance(const SimMon& user, const SimMon& target,
     if (move.category == data::MoveCategory::Status) return false;
     const data::AbilityId ta = target.c.ability;
     const data::AbilityId ua = user.c.ability;
+    if (ta == "cursedbody") return true;
+    if (ta == "dancer" && move.isDance) return true;  // it attacks back with a full roll
     if (move.makesContact) {
         if (ta == "flamebody" || ta == "static" || ta == "poisonpoint") return true;
         if (ta == "effectspore" && !hasType(effectiveTypes(user.c), data::Type::Grass) &&
@@ -252,6 +255,10 @@ inline bool moveFailsBeforeAct(const SimSide& atkSide, const SimMon& attacker,
     if ((moveId == "futuresight" || moveId == "doomdesire") && atkSide.futureSightPending > 0) {
         return true;
     }
+    if (attacker.disabledTurns > 0 && attacker.disabledMove == moveId) return true;
+    if (moveId == "doubleshock" && !hasType(effectiveTypes(attacker.c), data::Type::Electric)) {
+        return true;
+    }
     if (moveId == "wish" && atkSide.wishPending > 0) return true;
     if (moveId == "sleeptalk" && attacker.c.status != data::Status::Slp) return true;
     return false;
@@ -266,6 +273,21 @@ inline bool moveClassDisabled(const SimMon& attacker, const data::MoveData& move
     if (attacker.healBlockTurns > 0 && move.heals) return true;
     if (attacker.throatChopTurns > 0 && move.isSound) return true;
     return false;
+}
+
+// Mold Breaker class: the target's breakable abilities are ignored.
+inline bool ignoresAbilities(const SimMon& user) {
+    return user.c.ability == "moldbreaker" || user.c.ability == "teravolt" ||
+           user.c.ability == "turboblaze";
+}
+
+// Psychic Terrain shields a grounded target from every move with raised
+// priority - Prankster's status moves and Gale Wings / Triage included (the
+// damage calc only knows a move's own priority).
+inline bool terrainBlocks(const SimState& s, const SimMon& user, const SimMon& target,
+                          const data::MoveData& move, data::MoveId moveId) {
+    return s.terrain == data::Terrain::Psychic && move.targetsFoe && isGrounded(target) &&
+           movePriorityOf(user, move, moveId, s.terrain) > 0;
 }
 
 // A STATUS move that provably fails against the current target / in the
@@ -284,12 +306,18 @@ inline bool statusMoveFails(const SimState& s, bool ours, data::MoveId moveId,
     const SimMon& user = atkSide.mons[atkSide.active];
     const SimMon& target = defSide.mons[defSide.active];
     if (move.targetsFoe) {
-        if (battle::calc::defenderImmuneToMove(target.c, move, move.type)) return true;
+        if (!ignoresAbilities(user) &&
+            battle::calc::defenderImmuneToMove(target.c, move, move.type)) {
+            return true;
+        }
+        if (terrainBlocks(s, user, target, move, moveId)) return true;
         if (user.c.ability == "prankster" && hasType(effectiveTypes(target.c), data::Type::Dark)) {
             return true;
         }
     }
     if (isOncePerStayMove(moveId) && contains(user.usedOnceMoves, moveId)) return true;
+    if (moveId == "destinybond" && user.destinyBond) return true;  // never twice in a row
+    if (moveId == "magnetrise" && user.c.magnetRise) return true;
     if (moveId == "bellydrum" && (user.c.hpPercent <= 50 || user.c.boosts.atk >= 6)) return true;
     if (moveId == "filletaway" && user.c.hpPercent <= 50) return true;
     if (moveId == "clangoroussoul" && user.c.hpPercent <= 33) return true;
@@ -301,6 +329,17 @@ inline bool statusMoveFails(const SimState& s, bool ours, data::MoveId moveId,
         }
     }
     return false;
+}
+
+// Protect does not stop the contact moves of an Unseen Fist user.
+inline bool stoppedByProtect(const SimMon& user, const data::MoveData& move) {
+    return move.protectable && !(user.c.ability == "unseenfist" && move.makesContact);
+}
+
+// `foe` keeps the mon in front of it from eating berries.
+inline bool unnerves(const SimMon& foe) {
+    return !foe.fainted() && (foe.c.ability == "unnerve" || foe.c.ability == "asoneglastrier" ||
+                              foe.c.ability == "asonespectrier");
 }
 
 inline bool sideAlive(const SimSide& side) {

@@ -69,6 +69,22 @@ const battle::PredictedSet& SmartAgent::predictFor(const battle::ObservedPokemon
     return predictCache_.back().set;
 }
 
+namespace {
+
+// The stay's volatiles the damage calc prices, and the live battle forme.
+void importCalcVolatiles(Combatant& c, const battle::MonTimers& t, const data::Dex& dex) {
+    c.flashFire = t.flashFire;
+    c.charged = t.charged;
+    c.glaiveRush = t.glaiveRush;
+    c.magnetRise = t.magnetRiseTurns > 0;
+    if (t.forme == "Morpeko-Hangry" || t.forme == "Morpeko") c.species = t.forme;
+    if (t.forme == "Meloetta-Pirouette" && c.species == "Meloetta") {
+        search::changeForme(c, "Meloetta-Pirouette", dex);
+    }
+}
+
+}  // namespace
+
 Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::BattleState& state,
                                    bool active) const {
     Combatant c;
@@ -113,6 +129,7 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::B
             c.nfe = ts->nfe;
         }
     }
+    if (active) importCalcVolatiles(c, state.ourTimers(), dex_);
     // Our active's live typechange (Protean / Libero, Soak): the request
     // never states types, so battle_state tracks the server's |-start|
     // typechange line for our side too. A standing change means the
@@ -211,10 +228,18 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
             c.item = s.items.size() == 1 ? s.items[0] : s.pScarf >= 0.5 ? "choicescarf" : "";
         }
     }
+    // Terastallizing replaced these two's ability for good.
+    if (c.teraType != data::Type::None) {
+        if (data::startsWith(mon.species, "Ogerpon")) c.ability = "embodyaspectteal";
+        if (mon.species == "Terapagos-Stellar") c.ability = "teraformzero";
+    }
     // A Booster Energy popped THIS stay keeps its Protosynthesis / Quark
     // Drive boost until the mon leaves the field; a re-entry has no booster
     // to pop (S6 — lastItem alone re-armed it on every stay).
     if (mon.active && mon.boosterPoppedThisStay) c.boosterActivated = true;
+    if (mon.active) importCalcVolatiles(c, mon.timers, dex_);
+    // Seen in its first form and gone back: it returns as the Hero.
+    if (!mon.active && c.species == "Palafin") search::changeForme(c, "Palafin-Hero", dex_);
     // Disguise approximation: any HP loss means the disguise is gone.
     if (c.hpPercent < 100) c.disguiseBusted = true;
     // Transformed Ditto IS our mon: stats (not HP), types, weight copied at
@@ -337,6 +362,11 @@ void importTimers(search::SimMon& m, const battle::MonTimers& t) {
     m.protectCount = t.protectCount;
     m.saltCure = t.saltCure;
     m.mustRecharge = t.mustRecharge;
+    m.destinyBond = t.destinyBond;
+    m.disabledMove = t.disabledMove;
+    m.disabledTurns = t.disabledTurns;
+    m.magnetRiseTurns = t.magnetRiseTurns;
+    m.gulp = t.forme == "Cramorant-Gulping" ? 1 : t.forme == "Cramorant-Gorging" ? 2 : 0;
     if (m.c.status == data::Status::Tox) m.toxCounter = t.toxTicks;
     if (m.confused) m.confusedTurns = confusedTurnsLeft(t.confusionAttempts);
     // No move executed last turn: the Protect chain is broken, so lastMove is
@@ -459,6 +489,22 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
     // Delayed-move locks observed from the protocol: the sim's uselessMove
     // veto drops the illegal re-click at the root, not just in lookahead.
     sim.us.futureSightPending = state.ourFutureSightPending();
+    if (sim.us.futureSightPending > 0) {
+        sim.us.futureSightMove = state.ourFutureSightMove();
+        for (size_t i = 0; i < req.team.size(); ++i) {
+            const std::string& ident = req.team[i].ident;
+            const size_t colon = ident.find(": ");
+            if (colon != std::string::npos &&
+                ident.substr(colon + 2) == state.ourFutureSightUser()) {
+                sim.us.futureSightBy = static_cast<int>(i);
+            }
+        }
+    }
+    if (state.theirFutureSightPending() > 0) {
+        sim.them.futureSightPending = state.theirFutureSightPending();
+        sim.them.futureSightBy = state.theirFutureSightBy();
+        sim.them.futureSightMove = state.theirFutureSightMove();
+    }
     sim.us.wishPending = state.ourWishPending();
     if (sim.us.wishPending > 0) {
         for (const auto& slot : req.team) {
@@ -970,7 +1016,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         e.index = i;
         e.option = &option;
         e.data = m;
-        e.damage = ourDamage(us, *opp, state, *m);
+        // Future Sight does nothing this turn: no KO to count on.
+        if (!m->delayed) e.damage = ourDamage(us, *opp, state, *m);
         // Recoil/crash hard-veto: never pick a move whose expected self-damage
         // is lethal from our current HP — unless the move guarantees the KO
         // (trading the last sliver for a kill is fine; suiciding into a
@@ -1004,7 +1051,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             e.index = i;
             e.option = &option;
             e.data = m;
-            e.damage = ourDamage(us, *opp, state, *m);
+            if (!m->delayed) e.damage = ourDamage(us, *opp, state, *m);
             evals.push_back(e);
         }
     }
@@ -1030,7 +1077,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // already covers its HP — veto every zero-damage click outright, even if
     // they threaten a KO back (audit: Toxic Spikes into a 12.9% Drifblim that
     // then swept 6-0; "opp <= 20% + zero-damage move" stuck at 16.9%).
-    if (gates_.finishRule && oppHp < 15) {
+    // Neither with a Destiny Bond up: the KO would cost us our own mon.
+    const bool theirBond = opp->timers.destinyBond;
+    if (gates_.finishRule && oppHp < 15 && !theirBond) {
         bool haveFinisher = false;
         for (const auto& e : evals) {
             if (e.damage.expected() * e.data->accuracyFraction() >= oppHp) {
@@ -1207,7 +1256,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     const bool oppBehindSub = opp->substitute;
 
     // (a) Guaranteed KO while safe -> take it (highest accuracy among them).
-    if (gates_.gko && !mayNotAct && !dittoTarget && !oppBehindSub) {
+    if (gates_.gko && !mayNotAct && !dittoTarget && !oppBehindSub && !theirBond) {
         // Possible Triage gives their drain moves priority: they can heal back
         // above our KO range before we act, so only a KO with a wide margin
         // still counts as guaranteed (audit: healed through a "guaranteed" KO).
@@ -1269,7 +1318,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         };
         KOPick bestKO;
         for (const auto& e : evals) {
-            if (e.option->id == "suckerpunch") continue;  // conditional: never "guaranteed"
+            // Conditional: never "guaranteed".
+            if (e.option->id == "suckerpunch" || e.option->id == "focuspunch") continue;
             // Confused + lock-in: confusion self-hits use the (boosted) Atk and
             // the lock keeps offering them (audit: +4 Outrage killed our own mon).
             if (state.ourConfused() && isLockMove(e.option->id)) continue;
@@ -1398,7 +1448,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // beat their best LETHAL priority (their +2 Extreme Speed / Fake Out
     // resolves before our +1 Aqua Jet).
     if (gates_.priorityFinisher && !mayNotAct && !outspeedMaybe && theyCanKOUs && !dittoTarget &&
-        !oppBehindSub) {
+        !oppBehindSub && !theirBond) {
         for (const auto& e : evals) {
             // Sucker Punch is NEVER a guaranteed finisher: it fails outright
             // if the target picks a status move — which is exactly what a
