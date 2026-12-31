@@ -727,6 +727,11 @@ bool applyMove(SimState& st, bool ours, data::MoveId moveId, const data::Dex& de
             attacker.usedOnceMoves.size() < attacker.usedOnceMoves.capacity()) {
             attacker.usedOnceMoves.push_back(moveId);
         }
+        if (moveId == "noretreat") {  // it cannot leave any more
+            attacker.partialTrapTurns = 99;
+            attacker.partialTrapDivisor = 0;
+            attacker.partialTrapBy = kTrappedSelf;
+        }
         // HP-priced setup: Belly Drum / Fillet Away cost half, Clangorous
         // Soul a third.
         if (moveId == "bellydrum" || moveId == "filletaway") {
@@ -1332,6 +1337,14 @@ bool applyMove(SimState& st, bool ours, data::MoveId moveId, const data::Dex& de
             defender.partialTrapDivisor = attacker.c.heldItem() == "bindingband" ? 6 : 8;
             defender.partialTrapBy = static_cast<int>(atkSide.active);
         }
+        // Spirit Shackle holds without the chip, until its user leaves.
+        if (moveId == "spiritshackle" && !defender.fainted() && defender.partialTrapTurns == 0 &&
+            attacker.c.ability != "sheerforce" && defender.c.ability != "shielddust" &&
+            defender.c.heldItem() != "covertcloak") {
+            defender.partialTrapTurns = 99;
+            defender.partialTrapDivisor = 0;
+            defender.partialTrapBy = static_cast<int>(atkSide.active);
+        }
     }
     if (faceBroke && moveId == "knockoff" && !defender.c.itemGone &&
         !battle::calc::itemUnremovable(defender.c)) {
@@ -1688,7 +1701,12 @@ void entryEffects(SimState& st, bool ours, const data::Dex& dex) {
     if (m.c.species == "Terapagos" && m.c.ability == "terashift") {
         changeForme(m.c, "Terapagos-Terastal", dex);
     }
-    if (side.healingWishPending) {
+    if (side.shedTailPending) {
+        m.substitute = true;
+        m.subHpLeft = 25;
+        side.shedTailPending = false;
+    }
+    if (side.healingWishPending && (m.c.hpPercent < 100 || m.c.status != data::Status::None)) {
         m.c.hpPercent = 100;
         m.hpUncertainty = 0;
         m.c.status = data::Status::None;
@@ -1859,6 +1877,7 @@ void leaveField(SimMon& out) {
         out.preTransformAbility.clear();
     }
     out.c.boosterActivated = false;
+    out.c.paradoxStat = 0;
     out.c.flashFire = out.c.charged = out.c.glaiveRush = out.c.magnetRise = false;
     out.destinyBond = false;
     out.disabledMove.clear();
@@ -2034,14 +2053,6 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     SimSide& other = st.other(ours);
     // Delayed moves count down whether or not the active survived.
     const bool sightLands = other.futureSightPending > 0 && --other.futureSightPending == 0;
-    // Side conditions expire (0 = unknown remaining: never expires here).
-    const auto tick = [](bool& flag, int& turns) {
-        if (flag && turns > 0 && --turns == 0) flag = false;
-    };
-    tick(side.cond.tailwind, side.tailwindTurns);
-    tick(side.cond.reflect, side.reflectTurns);
-    tick(side.cond.lightScreen, side.lightScreenTurns);
-    tick(side.cond.auroraVeil, side.auroraVeilTurns);
 
     SimMon& m = side.mons[side.active];
     // Wish lands at the end of the turn AFTER its click (pending 1 -> 0) —
@@ -2160,11 +2171,13 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
     }
     // Partial trapping: 1/8 (Binding Band 1/6) per turn while the trapper is
     // still the other side's active; it ends the moment the trapper leaves.
-    if (m.partialTrapTurns > 0) {
+    if (m.partialTrapTurns > 0 && m.partialTrapBy != kTrappedSelf) {
         if (m.partialTrapBy < 0 || static_cast<size_t>(m.partialTrapBy) != other.active ||
             other.mons[other.active].fainted()) {
             m.partialTrapTurns = 0;
             m.partialTrapBy = -1;
+        } else if (m.partialTrapDivisor == 0) {
+            // held, not hurt
         } else if (--m.partialTrapTurns == 0) {
             m.partialTrapBy = -1;  // the last turn only ends it
         } else if (!magicGuard) {
@@ -2255,9 +2268,25 @@ void endOfTurn(SimState& st, bool ours, std::mt19937* rng, const data::Dex& dex)
 }
 
 // Field timers: weather / terrain / Trick Room (0 = unknown: no expiry).
-void tickField(SimState& st) {
+void tickWeather(SimState& st) {
     if (st.weather != data::Weather::None && st.weatherTurns > 0 && --st.weatherTurns == 0)
         st.weather = data::Weather::None;
+}
+
+// Terrain, Trick Room and side conditions end after the residual heals and
+// damage: Grassy Terrain still heals, and a screen still cuts a Future Sight,
+// on the last turn (server residual orders 26 and 27).
+void tickField(SimState& st) {
+    // (0 = unknown remaining: never expires here.)
+    const auto tick = [](bool& flag, int& turns) {
+        if (flag && turns > 0 && --turns == 0) flag = false;
+    };
+    for (SimSide* side : {&st.us, &st.them}) {
+        tick(side->cond.tailwind, side->tailwindTurns);
+        tick(side->cond.reflect, side->reflectTurns);
+        tick(side->cond.lightScreen, side->lightScreenTurns);
+        tick(side->cond.auroraVeil, side->auroraVeilTurns);
+    }
     if (st.terrain != data::Terrain::None && st.terrainTurns > 0 && --st.terrainTurns == 0)
         st.terrain = data::Terrain::None;
     if (st.trickRoomTurns > 0) --st.trickRoomTurns;
@@ -2301,11 +2330,25 @@ double protectChanceOf(const SimMon& mon, const Action& a) {
     return std::pow(1.0 / 3.0, mon.protectCount);
 }
 
+// Protosynthesis / Quark Drive fix their stat when they activate and drop it
+// when what activated them is gone.
+void refreshParadox(SimState& st) {
+    for (SimSide* side : {&st.us, &st.them}) {
+        battle::calc::Combatant& c = side->mons[side->active].c;
+        if (c.paradoxStat == 0 && !c.boosterActivated && c.ability != "protosynthesis" &&
+            c.ability != "quarkdrive") {
+            continue;
+        }
+        const int pick = battle::calc::paradoxPick(c, st.weather, st.terrain);
+        if (pick == 0 || c.paradoxStat == 0) c.paradoxStat = pick;
+    }
+}
+
 // The one turn resolver. `rng` non-null = sampled dice; `oursF`/`theirsF`
 // non-null = the solver's pre-decided dice (forced mode); both null = EV.
 SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, const data::Dex& dex,
                  std::mt19937* rng, const ForcedClick* oursF, const ForcedClick* theirsF,
-                 bool themFirstOnTie) {
+                 bool themFirstOnTie, bool firstOnly = false) {
     // Step 7: a caller that deferred the replacements and then ran another
     // turn without deciding them gets the greedy physics (never a turn with
     // a fainted active). The tree handles pending states before it gets here.
@@ -2318,6 +2361,7 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
     }
     const SimState& start = resolvedStart ? *resolvedStart : s;
     SimState next = applyTurnPrelude(start, ours, theirs, dex);
+    refreshParadox(next);
     next.turn = s.turn + 1;  // policy prior's turn feature tracks sim depth
     const bool forced = oursF != nullptr;
     // Who fainted last, as the server's faint queue orders it.
@@ -2425,9 +2469,17 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
         if (!locked.empty() && clicks[i] != locked) clicks[i] = locked;
     }
     for (size_t idx = 0; idx < order.size(); ++idx) {
+        if (firstOnly && idx > 0) return next;
         const Turn& turn = order[idx];
-        if (turn.action->kind != Action::Move || turn.action->moveId.empty()) continue;
+        if (turn.action->kind != Action::Move) continue;
         SimSide& atk = turn.us ? next.us : next.them;
+        if (turn.action->moveId.empty()) {
+            // The recharge turn itself: the list offers nothing else to click.
+            SimMon& idle = atk.mons[atk.active];
+            if (idle.mustRecharge) idle.lastMove.clear();
+            idle.mustRecharge = false;
+            continue;
+        }
         SimMon& mon = atk.mons[atk.active];
         if (mon.fainted()) continue;  // died before moving: move cancelled
         // Its next move, or an attempt at one, ends these two.
@@ -2534,6 +2586,7 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
             checkBerries();
             noteFaints(!turn.us);
         }
+        refreshParadox(next);
         // Stomping Tantrum / Temper Flare: an attempted click that left no
         // lastMove behind failed (server moveLastTurnResult === false).
         mon.c.lastMoveFailed = mon.lastMove.empty();
@@ -2572,11 +2625,13 @@ SimState runTurn(const SimState& s, const Action& ours, const Action& theirs, co
             mon.protectCount = 0;
     }
 
-    tickField(next);  // weather on its last turn ends before it can chip
+    tickWeather(next);  // weather on its last turn ends before it can chip
     endOfTurn(next, true, rng, dex);
     noteFaints(true);
     endOfTurn(next, false, rng, dex);
     noteFaints(true);
+    tickField(next);
+    refreshParadox(next);
     // Step 7 (deferReplacement): the replacements are the tree's decisions
     // — a fainted active stays in place (replacementPending) and
     // applyReplacement brings the chosen mon in.
@@ -2738,6 +2793,13 @@ std::vector<Action> expandPivotTargets(const std::vector<Action>& actions, const
 SimState simulateTurn(const SimState& s, const Action& ours, const Action& theirs,
                       const data::Dex& dex, std::mt19937* rng) {
     return runTurn(s, ours, theirs, dex, rng, nullptr, nullptr, false);
+}
+
+// The turn up to the end of the faster side's click: what the slower one meets.
+SimState simulateFirstClick(const SimState& s, const Action& ours, const Action& theirs,
+                            const ForcedClick* oursF, const ForcedClick* theirsF,
+                            const data::Dex& dex, bool themFirstOnTie) {
+    return runTurn(s, ours, theirs, dex, nullptr, oursF, theirsF, themFirstOnTie, true);
 }
 
 SimState simulateTurnForced(const SimState& s, const Action& ours, const Action& theirs,

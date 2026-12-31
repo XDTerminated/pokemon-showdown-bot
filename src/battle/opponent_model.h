@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "battle/battle_state.h"
+#include "battle/set_generator.h"
 #include "data/dex.h"
 
 namespace battle {
@@ -31,14 +32,6 @@ struct PredictedSet {
 // "revealed info only" for species missing from the randbats data.
 PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex);
 
-// What the rest of the opponent's team already covers: the generator's
-// teamDetails, which cull a second Stealth Rock / Sticky Web / hazard
-// remover / screens / Heal Bell / Tera Blast user out of later sets.
-struct TeamDetails {
-    bool screens = false, stickyWeb = false, stealthRock = false, defog = false, rapidSpin = false,
-         toxicSpikes = false, statusCure = false, teraBlast = false;
-    int spikes = 0;
-};
 // teamDetails from what the revealed mons have shown (`except` = the mon
 // whose own set is being drawn).
 TeamDetails teamDetailsOf(const std::vector<ObservedPokemon>& revealed,
@@ -84,8 +77,11 @@ struct SampledRevealed {
     // P(the reveals | that role): the importance weight of this draw against
     // the uniform-over-compatible-roles proposal (the generator's role prior
     // is uniform), so a world's weight is the product over its revealed mons.
-    // Move term C(n-k, 4-k) / C(n, 4) x ability / item / tera reveal terms.
+    // Move term C(n-k, 4-k) / C(n, 4) x tera term x the share of the role's
+    // draws that agree with the ability and item evidence.
     double likelihood = 1.0;
+    bool itemless = false;  // the drawn set carries no item at all
+    calc::Stats stats;      // of the drawn set (hp 0 = species unknown)
 };
 SampledRevealed sampleRevealedSet(const ObservedPokemon& mon, const data::Dex& dex,
                                   std::mt19937& rng, const TeamDetails* team = nullptr);
@@ -109,20 +105,16 @@ struct SampledOpponent {
     std::string teraType;            // what it would tera into
     std::vector<std::string> moves;  // concrete 4-move set (ids)
     std::string ability;             // id
-    std::string item;                // id
+    std::string item;                // id, "" = none
+    calc::Stats stats;
 };
 
 // One concrete set from ONE role — the generator's randomSet for that role
-// (moveset builder ported from teams.ts, seeded with `seed`; the ability
-// from the per-role empirical table; the item uniform over the role's list).
+// (set_generator.h: moves seeded with `seed`, then the ability and item).
 // The world sampler's building block and tools/sampler_check's entry point.
 SampledOpponent sampleRoleSet(const std::string& species, const data::RandbatsRole& role,
                               const std::string& teraType, const std::vector<std::string>& seed,
                               const TeamDetails& team, const data::Dex& dex, std::mt19937& rng);
-
-// False for the damaging moves on the generator's NO_STAB list (Dragon Tail,
-// Sucker Punch, U-turn, ...): it never picks one to satisfy a STAB or tera rule.
-bool countsTowardStabRules(const std::string& moveId);
 
 // Samples concrete species+sets for the opponent's unrevealed team slots so
 // the search can treat their bench as real switch targets instead of a flat

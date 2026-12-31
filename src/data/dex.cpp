@@ -378,6 +378,16 @@ void Dex::loadRandbats(const std::string& dataDir) {
         }
         dex.randbats_.emplace(util::toId(speciesName), std::move(set));
     }
+    // Greninja-Bond shows itself as plain "Greninja" and is as common as it: its
+    // one role goes into Greninja's list, twice against the other two.
+    const auto bond = dex.randbats_.find("greninjabond");
+    const auto plain = dex.randbats_.find("greninja");
+    if (bond != dex.randbats_.end() && plain != dex.randbats_.end()) {
+        for (const auto& role : bond->second.roles) {
+            plain->second.roles.push_back(role);
+            plain->second.roles.push_back(role);
+        }
+    }
 }
 
 void Dex::loadItems(const std::string& dataDir) {

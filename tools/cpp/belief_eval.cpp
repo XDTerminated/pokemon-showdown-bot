@@ -99,7 +99,7 @@ battle::calc::Combatant toCombatant(const battle::ObservedPokemon& p, const batt
     if (!p.typesOverride.empty()) c.types = data::TypeList(p.typesOverride);
     c.itemGone = p.item.empty() && !p.lastItem.empty();
     if (p.active && p.lastItem == "boosterenergy") c.boosterActivated = true;
-    if (c.hpPercent < 100) c.disguiseBusted = true;
+    c.disguiseBusted = battle::calc::shieldBroken(c);
     c.proteanUsed = !p.typesOverride.empty();
     return c;
 }

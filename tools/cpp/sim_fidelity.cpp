@@ -101,7 +101,7 @@ battle::calc::Combatant toCombatant(const battle::ObservedPokemon& p, const batt
     // miss rate 95.7% -> 62.1% with the first line alone).
     c.itemGone = p.item.empty() && !p.lastItem.empty();
     if (p.active && p.lastItem == "boosterenergy") c.boosterActivated = true;
-    if (c.hpPercent < 100) c.disguiseBusted = true;
+    c.disguiseBusted = battle::calc::shieldBroken(c);
     c.proteanUsed = !p.typesOverride.empty();
     return c;
 }

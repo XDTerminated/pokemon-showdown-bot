@@ -64,7 +64,8 @@ static_assert(sizeof(battle::SideConditions) == 44, "SideConditions changed: upd
 
 void hashSide(Hasher& k, const SimSide& side) {
     k.num(static_cast<int64_t>(side.active));
-    k.num((side.teraAvailable << 4) | (side.teraUsed << 3) | (side.healingWishPending << 2));
+    k.num((side.teraAvailable << 4) | (side.teraUsed << 3) | (side.healingWishPending << 2) |
+          (side.shedTailPending << 1));
     k.num(side.futureSightPending);
     k.num(side.futureSightPending > 0 ? side.futureSightBy : -1);
     k.str(side.futureSightPending > 0 ? side.futureSightMove.str() : "");
@@ -94,7 +95,7 @@ void hashSide(Hasher& k, const SimSide& side) {
               m.c.proteanUsed);
         k.num((m.mustRecharge << 3) | (m.saltCure << 2) | (m.flinched << 1) | m.c.boosterActivated);
         k.num((m.swordShieldFired << 2) | (m.truantNext << 1) | m.c.slowStartDone);
-        k.num(m.slowStartTurns);
+        k.num(m.slowStartTurns * 8 + m.c.paradoxStat);
         k.num(m.subHpLeft);
         k.num(m.healBlockTurns);
         k.num(m.throatChopTurns);
@@ -233,6 +234,12 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
         out.chanceFree = false;
         return out;
     }
+    // Sleep lasts 1-3 turns: how many is a roll.
+    if ((m->inflictsStatus == data::Status::Slp || a.moveId == "yawn") &&
+        target.c.status == data::Status::None) {
+        out.chanceFree = false;
+        return out;
+    }
     if (m->category == data::MoveCategory::Status || m->delayed) return out;
     // A contact / on-hit status ability on either side (Flame Body, Static,
     // Effect Spore, Poison Point, Poison Touch, Toxic Chain) is a 30% roll
@@ -292,6 +299,22 @@ Click checkClick(const SimState& s, const SimSide& atk, const SimSide& def, cons
     return out;
 }
 
+// Who clicks first from the post-prelude state: 1 us, -1 them, 0 a speed tie.
+int firstMover(const SimState& mid, const Action& ours, const Action& theirs,
+               const data::Dex& dex) {
+    const double pa = actionPriority(mid.us, ours, dex, mid.terrain);
+    const double pb = actionPriority(mid.them, theirs, dex, mid.terrain);
+    if (pa != pb) return pa > pb ? 1 : -1;
+    const double sa = battle::calc::effectiveSpeed(mid.us.mons[mid.us.active].c,
+                                                   mid.us.cond.tailwind, mid.weather, mid.terrain);
+    const double sb = battle::calc::effectiveSpeed(
+        mid.them.mons[mid.them.active].c, mid.them.cond.tailwind, mid.weather, mid.terrain);
+    if (sa == sb) return 0;
+    return (sa > sb) != (mid.trickRoomTurns > 0) ? 1 : -1;
+}
+
+bool isClick(const Action& a) { return a.kind == Action::Move && !a.moveId.empty(); }
+
 // The simulator's own actionPriority (search_internal.h) orders the clicks:
 // the chance-free race exemption and the tie branching agree with the order
 // simulateTurn will actually use by construction.
@@ -318,18 +341,22 @@ bool turnChanceFree(const SimState& s, const Action& ours, const Action& theirs,
     const SimState& mid = hasPrelude ? prelude : s;
     const Click a = checkClick(mid, mid.us, mid.them, ours, theirs, dex);
     const Click b = checkClick(mid, mid.them, mid.us, theirs, ours, dex);
-    if (a.chanceFree && b.chanceFree) return true;
-    const double pa = actionPriority(mid.us, ours, dex, mid.terrain);
-    const double pb = actionPriority(mid.them, theirs, dex, mid.terrain);
-    const double sa = battle::calc::effectiveSpeed(mid.us.mons[mid.us.active].c,
-                                                   mid.us.cond.tailwind, mid.weather, mid.terrain);
-    const double sb = battle::calc::effectiveSpeed(
-        mid.them.mons[mid.them.active].c, mid.them.cond.tailwind, mid.weather, mid.terrain);
-    const bool trickRoom = mid.trickRoomTurns > 0;
-    const bool aFirst = pa > pb || (pa == pb && (trickRoom ? sa < sb : sa > sb));
-    const bool bFirst = pb > pa || (pb == pa && (trickRoom ? sb < sa : sb > sa));
-    if (aFirst) return a.chanceFree && a.guaranteedKO;
-    if (bFirst) return b.chanceFree && b.guaranteedKO;
+    const int first = firstMover(mid, ours, theirs, dex);
+    if (a.chanceFree && b.chanceFree) {
+        // The slower click meets what the faster one left: a Will-O-Wisp, a
+        // Calm Mind or recoil can turn a sure hit into a roll.
+        if (first == 0 || !isClick(ours) || !isClick(theirs)) return true;
+        const auto after = std::make_unique<SimState>(
+            simulateFirstClick(s, ours, theirs, nullptr, nullptr, dex, false));
+        const SimSide& slow = first > 0 ? after->them : after->us;
+        const SimSide& fast = first > 0 ? after->us : after->them;
+        if (slow.mons[slow.active].fainted() || fast.mons[fast.active].fainted()) return true;
+        return checkClick(*after, slow, fast, first > 0 ? theirs : ours, first > 0 ? ours : theirs,
+                          dex)
+            .chanceFree;
+    }
+    if (first > 0) return a.chanceFree && a.guaranteedKO;
+    if (first < 0) return b.chanceFree && b.guaranteedKO;
     return false;  // speed tie: the order itself is a roll
 }
 
@@ -435,8 +462,8 @@ double enumerateReplacements(const SimState& s, const data::Dex& dex, ValueFn&& 
 // Both sides' legal + useful actions at a solver node; with treeReplacement
 // each pivot row is one row per target (Step 7).
 void solverActions(const SimState& s, const data::Dex& dex, const RootContext& ctx,
-                   std::vector<Action>& ours, std::vector<Action>& theirs) {
-    ours = legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+                   std::vector<Action>& ours, std::vector<Action>& theirs, bool atRoot = false) {
+    ours = legalActionsFor(s.us, !(atRoot && ctx.trappedNow), dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
     theirs = legalActionsFor(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
     filterUselessMoves(ours, s, true, dex, ctx);
     filterUselessMoves(theirs, s, false, dex, ctx);
@@ -517,7 +544,8 @@ struct ClickBranch {
 // "misses/doesn't act" arms collapse into one no-act branch since their
 // resulting state is identical.
 std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk, const SimSide& def,
-                                       const Action& a, const Action& b, const data::Dex& dex) {
+                                       const Action& a, const Action& b, const data::Dex& dex,
+                                       bool movesLast) {
     std::vector<ClickBranch> out;
     if (a.kind != Action::Move || a.moveId.empty()) {
         out.push_back({1.0, {true, -1}});
@@ -557,9 +585,7 @@ std::vector<ClickBranch> clickBranches(const SimState& mid, const SimSide& atk, 
 
     battle::calc::DamageContext ctx = attackContext(mid, atk, def);
     ctx.defenderSwitchedIn = b.kind == Action::Switch;
-    // movesLast stays false: the branch's forced damage is priced before the
-    // order is known, so Analytic / Payback / Avalanche read their unboosted
-    // power here (conservative for the user).
+    ctx.movesLast = movesLast;
     const battle::calc::DamageEstimate est =
         battle::calc::estimateDamage(user.c, target.c, *m, dex, ctx);
     // The threshold the roll straddles: the Substitute's HP when one stands
@@ -673,71 +699,96 @@ struct Solver1v1 : SolverBase {
         if (hasPrelude) prelude = applyTurnPrelude(s, a, b, dex);
         const SimState& mid = hasPrelude ? prelude : s;
 
-        const std::vector<ClickBranch> ours = clickBranches(mid, mid.us, mid.them, a, b, dex);
-        const std::vector<ClickBranch> theirs = clickBranches(mid, mid.them, mid.us, b, a, dex);
+        // A speed tie between equal priorities is itself a 50/50: both orders.
+        const int first = firstMover(mid, a, b, dex);
+        if (first != 0 || !isClick(a) || !isClick(b)) {
+            return orderedValue(s, mid, a, b, depthLeft, first >= 0);
+        }
+        return 0.5 * (orderedValue(s, mid, a, b, depthLeft, true) +
+                      orderedValue(s, mid, a, b, depthLeft, false));
+    }
 
-        // Protect interception: the protected side's branches transform ONLY
-        // in the joint arms where the Protect click itself resolves — a fully
-        // statused protector blocks nothing, a correlation an independent
-        // product would miss. At most one side transforms (Protect never
-        // targets the foe, so two Protects never intercept each other).
-        const ProtectSpec ourProt = protectSpec(mid.us, a);
-        const ProtectSpec theirProt = protectSpec(mid.them, b);
-        const bool theyBlockUs = theirProt.active && blockableByProtect(a, dex);
-        const bool weBlockThem = ourProt.active && blockableByProtect(b, dex);
-        const std::vector<ClickBranch> oursBlocked =
-            theyBlockUs ? withProtect(ours, theirProt.pSucceed) : ours;
-        const std::vector<ClickBranch> theirsBlocked =
-            weBlockThem ? withProtect(theirs, ourProt.pSucceed) : theirs;
-
-        // A speed tie between equal priorities is itself a 50/50: branch both
-        // orders. Anything else is deterministic and one order suffices.
-        const double pa = actionPriority(mid.us, a, dex, mid.terrain);
-        const double pb = actionPriority(mid.them, b, dex, mid.terrain);
-        const double sa = battle::calc::effectiveSpeed(
-            mid.us.mons[mid.us.active].c, mid.us.cond.tailwind, mid.weather, mid.terrain);
-        const double sb = battle::calc::effectiveSpeed(
-            mid.them.mons[mid.them.active].c, mid.them.cond.tailwind, mid.weather, mid.terrain);
-        const bool tie = pa == pb && sa == sb && a.kind == Action::Move && b.kind == Action::Move;
+    // One order of the turn. The slower click's branches are read off the state
+    // the faster one leaves (burned, boosted, chipped by recoil, behind a
+    // screen), not off the start of the turn.
+    double orderedValue(const SimState& s, const SimState& mid, const Action& a, const Action& b,
+                        int depthLeft, bool usFirst) {
+        const Action& fastAct = usFirst ? a : b;
+        const Action& slowAct = usFirst ? b : a;
+        const auto side = [usFirst](const SimState& st, bool fast) -> const SimSide& {
+            return fast == usFirst ? st.us : st.them;
+        };
+        const std::vector<ClickBranch> fastBranches =
+            clickBranches(mid, side(mid, true), side(mid, false), fastAct, slowAct, dex, false);
+        const ProtectSpec fastProt = protectSpec(side(mid, true), fastAct);
+        const ProtectSpec slowProt = protectSpec(side(mid, false), slowAct);
 
         double v = 0.0;
-        const auto pair = [&](const ClickBranch& ob, const ClickBranch& tb) {
-            const double pw = ob.p * tb.p;
-            if (pw <= 1e-9) return true;
-            spend();
-            if (budgetBlown) return false;
-            if (!tie) {
-                const SimState next = simulateTurnForced(s, a, b, ob.f, tb.f, dex, false);
-                v += pw * value(next, depthLeft - 1);
+        for (const ClickBranch& fb : fastBranches) {
+            if (fb.p <= 1e-9) continue;
+            Action slowNow = slowAct;
+            std::vector<ClickBranch> slowBranches;
+            if (isClick(fastAct) && isClick(slowAct) && !slowProt.active) {
+                spend();
+                const auto after = std::make_unique<SimState>(
+                    simulateFirstClick(s, a, b, &fb.f, &fb.f, dex, !usFirst));
+                const SimSide& slow = side(*after, false);
+                const SimMon& mon = slow.mons[slow.active];
+                if (mon.fainted()) {
+                    slowBranches.push_back({1.0, {true, -1}});  // never gets to click
+                } else {
+                    // An Encore that just landed replaces the click.
+                    if (mon.encored && !mon.lastMove.empty() &&
+                        !side(mid, false).mons[side(mid, false).active].encored) {
+                        slowNow.moveId = mon.lastMove;
+                    }
+                    slowBranches = clickBranches(*after, slow, side(*after, true), slowNow, fastAct,
+                                                 dex, true);
+                }
             } else {
-                const SimState n1 = simulateTurnForced(s, a, b, ob.f, tb.f, dex, false);
-                const SimState n2 = simulateTurnForced(s, a, b, ob.f, tb.f, dex, true);
-                v += pw * 0.5 * (value(n1, depthLeft - 1) + value(n2, depthLeft - 1));
+                slowBranches = clickBranches(mid, side(mid, false), side(mid, true), slowAct,
+                                             fastAct, dex, isClick(fastAct));
             }
-            return true;
-        };
-        if (theyBlockUs) {
-            for (const auto& tb : theirs) {
-                const auto& ourList = tb.f.acts ? oursBlocked : ours;
-                for (const auto& ob : ourList) {
-                    if (!pair(ob, tb)) return leaf(s);
-                }
+            // Protect intercepts only when its own click resolves: a fully
+            // statused protector blocks nothing.
+            if (fastProt.active && fb.f.acts && blockableByProtect(slowNow, dex)) {
+                slowBranches = withProtect(slowBranches, fastProt.pSucceed);
             }
-        } else if (weBlockThem) {
-            for (const auto& ob : ours) {
-                const auto& theirList = ob.f.acts ? theirsBlocked : theirs;
-                for (const auto& tb : theirList) {
-                    if (!pair(ob, tb)) return leaf(s);
-                }
-            }
-        } else {
-            for (const auto& ob : ours) {
-                for (const auto& tb : theirs) {
-                    if (!pair(ob, tb)) return leaf(s);
-                }
+            for (const ClickBranch& sb : slowBranches) {
+                const double pw = fb.p * sb.p;
+                if (pw <= 1e-9) continue;
+                spend();
+                if (budgetBlown) return leaf(s);
+                const SimState next = simulateTurnForced(s, a, b, usFirst ? fb.f : sb.f,
+                                                         usFirst ? sb.f : fb.f, dex, !usFirst);
+                v += pw * afterSleepRoll(s, next, depthLeft - 1);
             }
         }
         return v;
+    }
+
+    // A sleep that landed this turn lasts one turn less or more than the mean
+    // the simulator gave it, each as likely.
+    double afterSleepRoll(const SimState& before, const SimState& next, int depthLeft) {
+        for (const bool us : {true, false}) {
+            const SimSide& now = us ? next.us : next.them;
+            const SimSide& was = us ? before.us : before.them;
+            const SimMon& m = now.mons[now.active];
+            if (m.fainted() || m.c.status != data::Status::Slp || m.sleepTurns < 2 ||
+                m.lastMove == "rest" ||
+                was.mons[now.active].c.status == data::Status::Slp) {
+                continue;
+            }
+            double sum = 0.0;
+            for (const int d : {-1, 0, 1}) {
+                const auto rolled = std::make_unique<SimState>(next);
+                SimSide& side = us ? rolled->us : rolled->them;
+                side.mons[side.active].sleepTurns += d;
+                sum += value(*rolled, depthLeft);
+            }
+            return sum / 3.0;
+        }
+        return value(next, depthLeft);
     }
 
     double value(const SimState& s, int depthLeft) {
@@ -807,7 +858,7 @@ EndgameResult rootRows(const SimState& s, const data::Dex& dex, int budgetMs,
     solver.setDeadline(budgetMs);
 
     std::vector<Action> ours, theirs;
-    solverActions(s, dex, ctx, ours, theirs);
+    solverActions(s, dex, ctx, ours, theirs, true);
     if (ours.empty()) return out;
     if (theirs.empty()) theirs.push_back(Action::noop());
 

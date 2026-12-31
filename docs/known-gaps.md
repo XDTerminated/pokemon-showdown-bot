@@ -206,10 +206,11 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
 
 ## Opponent model (`src/battle/opponent_model.*`, `smart_agent_worlds.cpp`)
 
-- **Item draw is uniform over the role's list** (the generator's `getItem`
-  chain is deterministic given moves/ability; `role.items` IS complete, the
-  within-list weighting is open); the **tera draw is uniform** (as the
-  generator's) — open (small; the sampler validation names it).
+- **Opponent sets** come from a port of the generator's own rules
+  (`src/battle/set_generator.cpp`: moves, then the ability, item and stats that
+  follow from them); `sampler-check` compares its draws with the real one. The
+  port goes stale when Showdown edits `teams.ts`: re-run the check after
+  updating the data. The **tera draw is uniform** (as the generator's).
 - **Damage observations never reweight worlds** (observed delta vs the
   calc's roll band would separate Band / Specs / LO / Eviolite / AV from
   one hit); **turn order is thrown away** unless the narrow Scarf pattern
@@ -217,8 +218,9 @@ the pre-fix lists. Every other doc points here instead of keeping its own.
   (architecture Phase 2a `OpponentBelief`, Step 7).
 - **Opponent tera exists only in world 0, Zoroark only in world 1** — by
   design until the shared information-set tree (Phase 3b).
-- **Zoroark**: the displayed level is copied, so detection is only via
-  damage / effectiveness discrepancies; the Illusion world keeps the
+- **Zoroark**: a move the shown species cannot have unmasks it at once. The
+  displayed level is copied, so otherwise detection is only via damage /
+  effectiveness discrepancies; the Illusion world keeps the
   disguise species on the bench — by design.
 - **Reverse damage-calc set filtering** and **min/max speed bounds from
   every turn-order observation** — open (same Phase 2a item).

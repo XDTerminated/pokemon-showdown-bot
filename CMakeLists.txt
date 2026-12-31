@@ -70,6 +70,7 @@ add_library(bot_core STATIC
     src/battle/opponent_belief.cpp
     src/battle/belief_tracker.cpp
     src/battle/opponent_model.cpp
+    src/battle/set_generator.cpp
     src/battle/request.cpp
     src/bot/agent/effective_agent.cpp
     src/bot/agent/random_agent.cpp

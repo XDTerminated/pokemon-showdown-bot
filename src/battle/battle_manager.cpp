@@ -343,6 +343,7 @@ void BattleManager::handleBattleMessage(const protocol::Message& msg) {
     auto& state = battles_[msg.room];
     // gate_belief: the room's state keeps a live belief per opponent mon
     // (needs the dex; idempotent). Off = the state never builds one.
+    state.state.setSetData(&dex_);
     if (agentOptions_.gates.belief) state.state.setDex(&dex_);
     if (state.over) {
         // The |deinit| that answers our /leave is the last message a finished

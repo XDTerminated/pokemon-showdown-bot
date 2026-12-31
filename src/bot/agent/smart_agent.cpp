@@ -75,6 +75,7 @@ namespace {
 void importCalcVolatiles(Combatant& c, const battle::MonTimers& t, const data::Dex& dex) {
     c.flashFire = t.flashFire;
     c.charged = t.charged;
+    c.paradoxStat = t.paradoxStat;
     c.glaiveRush = t.glaiveRush;
     c.magnetRise = t.magnetRiseTurns > 0;
     if (t.forme == "Morpeko-Hangry" || t.forme == "Morpeko") c.species = t.forme;
@@ -111,8 +112,7 @@ Combatant SmartAgent::ourCombatant(const battle::TeamSlot& slot, const battle::B
     // Our own side is exact: the request lists the item, so empty really is
     // "holding nothing" rather than "not yet known".
     c.itemGone = slot.item.empty();
-    // Disguise approximation: any HP loss means the disguise is gone.
-    if (slot.maxHp() > 0 && slot.currentHp() < slot.maxHp()) c.disguiseBusted = true;
+    c.disguiseBusted = battle::calc::shieldBroken(c);
     // Our transformed Ditto (S7): the request keeps reporting Ditto's own
     // baseStoredStats, but Transform copied the TARGET's stats (at the
     // target's level), types and weight — HP stays Ditto's. The moves,
@@ -189,6 +189,12 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
         const data::RandbatsSet* set = dex_.randbats(mon.species);
         c.stats = set ? battle::calc::estimateRandbatsStats(s->baseStats, c.level, *set)
                       : battle::calc::estimateRandbatsStats(s->baseStats, c.level);
+        for (const auto& id : mon.moves) {
+            if (id == "trickroom" || id == "gyroball") {  // no Speed investment
+                c.stats.spe =
+                    battle::generatedStats(mon.species, c.level, mon.moves, "", "", dex_).spe;
+            }
+        }
         c.nfe = s->nfe;
         c.weightKg = s->weightkg;
     }
@@ -240,8 +246,7 @@ Combatant SmartAgent::opponentCombatant(const battle::ObservedPokemon& mon,
     if (mon.active) importCalcVolatiles(c, mon.timers, dex_);
     // Seen in its first form and gone back: it returns as the Hero.
     if (!mon.active && c.species == "Palafin") search::changeForme(c, "Palafin-Hero", dex_);
-    // Disguise approximation: any HP loss means the disguise is gone.
-    if (c.hpPercent < 100) c.disguiseBusted = true;
+    c.disguiseBusted = battle::calc::shieldBroken(c);
     // Transformed Ditto IS our mon: stats (not HP), types, weight copied at
     // our mon's level; its item stays its own (Scarf) and its boosts are
     // already mirrored by battle_state on |-transform|. Audit: the unmodeled
@@ -395,7 +400,6 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
                                           search::RootContext* ctx) const {
     const battle::ObservedPokemon* opp = state.opponentActive();
     std::vector<search::ThreatFlags> themFlags;
-    const bool teraAvailable = !req.teraType.empty();
     search::SimState sim;
     sim.turn = state.turn();
     sim.weather = data::weatherFromName(state.weather());
@@ -423,6 +427,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         m.pendingTeraType = data::typeFromName(slot.teraType);
         m.swordShieldFired = state.ourSwordShieldFired(slot.ident);
         if (slot.baseAbility == "trace" && slot.ability != "trace") m.baseAbility = "trace";
+        m.c.timesAttacked = state.ourTimesAttacked(slot.ident);  // Rage Fist
         if (slot.active) {
             activeIdx = i;
             // A standing typechange on our active (Protean burned this stay)
@@ -458,7 +463,6 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
             m.confused = state.ourConfused();
             m.encored = state.ourEncored();
             m.lastMove = state.ourLastMove();
-            m.c.timesAttacked = state.ourTimesAttacked(slot.ident);  // Rage Fist
             m.turnsOnField = std::max(1, state.ourActiveTurnsOnField());
             search::seedFieldCounters(m);
             if (search::isChoiceItem(m.c.item) && !state.ourLastMove().empty() &&
@@ -466,6 +470,18 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
                 m.choiceLock = state.ourLastMove();
             }
             importTimers(m, state.ourTimers());
+            if (!state.ourTransformedInto().empty()) {
+                // The Ditto it turns back into when it leaves.
+                m.transformed = true;
+                m.preTransformStats = {slot.maxHp(),   slot.stats.atk, slot.stats.def,
+                                       slot.stats.spa, slot.stats.spd, slot.stats.spe};
+                if (const data::Species* own = dex_.species(slot.speciesName())) {
+                    m.preTransformTypes = own->types;
+                }
+                m.preTransformMoves = {data::MoveId("transform")};
+                m.preTransformAbility = "imposter";
+                m.fullMoves = m.preTransformMoves;
+            }
             // The request states a rampage lock itself: nothing else is enabled.
             if (const std::string& locked = state.ourTimers().lockedMove;
                 !locked.empty() && activeMoves.size() == 1 && activeMoves[0] == locked) {
@@ -485,7 +501,15 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         sim.us.mons.push_back(std::move(m));
     }
     sim.us.active = activeIdx;
-    sim.us.teraAvailable = teraAvailable && !sim.us.teraUsed;
+    // The request offers the tera only with a free move choice; after a faint
+    // or mid-rampage it is still there for later.
+    if (state.ourTeraUsed()) sim.us.teraUsed = true;
+    const bool notAsked =
+        req.forceSwitch || (activeIdx < sim.us.mons.size() &&
+                            sim.us.mons[activeIdx].lockedMoveTurns > 0);
+    sim.us.teraAvailable = (!req.teraType.empty() || notAsked) && !sim.us.teraUsed;
+    sim.us.healingWishPending = state.ourHealingWish();
+    sim.them.healingWishPending = state.theirHealingWish();
     // Delayed-move locks observed from the protocol: the sim's uselessMove
     // veto drops the illegal re-click at the root, not just in lookahead.
     sim.us.futureSightPending = state.ourFutureSightPending();
@@ -527,6 +551,7 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         // already burned this stay (opponentCombatant set c.proteanUsed) —
         // the sim must not fire it again...
         if (!mon.tracedAbility.empty()) m.baseAbility = "trace";
+        m.bondTriggered = mon.ability == "battlebond";  // it is announced as it fires
         m.swordShieldFired = mon.swordShieldFired;  // the once-per-battle +1 is spent
         // ...and the retype ENDS when its user leaves the field, so the search
         // needs the pre-retype typing to put back. applyMove only fills
@@ -601,6 +626,16 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
                 m.lockedMoveTurns = 1;  // one or two clicks left: the sim's own EV pick
             }
         }
+        if (!mon.transformedInto.empty()) {
+            m.transformed = true;
+            if (const data::Species* own = dex_.species(mon.species)) {
+                m.preTransformStats =
+                    battle::calc::estimateRandbatsStats(own->baseStats, mon.level());
+                m.preTransformTypes = own->types;
+            }
+            m.preTransformMoves = {data::MoveId("transform")};
+            m.preTransformAbility = "imposter";
+        }
         importSleep(m, mon.sleep, gates_.sleepOdds);
         if (!mon.teraType.empty()) sim.them.teraUsed = true;
         if (&mon == opp) oppIdx = i;
@@ -608,6 +643,15 @@ search::SimState SmartAgent::buildRootSim(const battle::Request& req,
         themFlags.push_back(tf);
     }
     sim.them.active = oppIdx;
+    const auto importTrap = [](search::SimSide& held, const battle::MonTimers& t, size_t by) {
+        if (t.trapTurns <= 0 || held.active >= held.mons.size()) return;
+        search::SimMon& m = held.mons[held.active];
+        m.partialTrapTurns = t.trapTurns;
+        m.partialTrapDivisor = t.trapDivisor;
+        m.partialTrapBy = t.trapSelf ? search::kTrappedSelf : static_cast<int>(by);
+    };
+    importTrap(sim.us, state.ourTimers(), oppIdx);
+    if (opp) importTrap(sim.them, opp->timers, sim.us.active);
     // max(0, ...) like contextPWin: a 7th observed entry (forme/
     // Illusion bookkeeping) must not go negative and silently disable the
     // hiddenCount == 0 solver gates.
@@ -1626,11 +1670,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // Trapped: switch rows are illegal, so they must not exist in the tree —
     // the emission block used to catch the switch only after the whole
     // budget had been spent evaluating an escape we cannot make.
-    if (req.trapped) {
-        for (size_t i = 0; i < sim.us.mons.size(); ++i) {
-            if (i != activeIdx) ctx.usSwitchVeto[i] = true;
-        }
-    }
+    ctx.trappedNow = req.trapped;
 
     // Root eval BEFORE acting: log values as deltas so they're calibrated
     // (maximin's worst-casing gives absolute values a pessimistic offset).
@@ -1657,7 +1697,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
     // blows its budget. The audited blown leads live here (1v1/2v2
     // heal-races misjudged, speed-order errors). ---
     for (size_t i = 0; i < ctx.usSwitchVeto.size(); ++i) {
-        if (ctx.usSwitchVeto[i]) readout_.vetoedSwitches.push_back(i);
+        if (ctx.usSwitchVeto[i] || (ctx.trappedNow && i != activeIdx)) {
+            readout_.vetoedSwitches.push_back(i);
+        }
     }
     bool endgameDecided = false;
     Stage searchStage = Stage::Maximin;  // which search stage answered

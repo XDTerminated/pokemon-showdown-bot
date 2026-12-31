@@ -314,6 +314,7 @@ std::string SmartAgent::searchSwitch(const battle::Request& req, const battle::B
     // Any fainted slot stands in for the empty one: only "pending" matters.
     if (theyReplace) sim.them.active = theirFainted;
     if (activeAlive) {
+        sim.us.shedTailPending = state.ourLastMove() == "shedtail";
         // Our pivot move asks mid-turn. If they have not acted yet, whoever
         // comes in takes their move: that is a turn in which we switch. If
         // they have, the turn is over and the pick is free.

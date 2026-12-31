@@ -6,6 +6,7 @@
 
 #include "battle/belief_tracker.h"
 #include "battle/request.h"
+#include "data/dex.h"
 #include "util/ids.h"
 #include "util/parse.h"
 
@@ -51,7 +52,8 @@ int ObservedPokemon::hpPercent() const {
     if (slash == std::string::npos) return isFaintedCondition(condition) ? 0 : 100;
     int num = util::parseInt(condition);
     int den = util::parseInt(std::string_view(condition).substr(slash + 1));
-    return den > 0 ? (num * 100) / den : 100;
+    if (den <= 0) return 100;
+    return num > 0 ? std::max(1, num * 100 / den) : 0;  // alive is never 0%
 }
 
 void BattleState::noteItem(ObservedPokemon& mon, const std::string& itemId) {
@@ -80,7 +82,9 @@ void BattleState::observeLine(const protocol::Message& msg, const std::string& o
 
 void BattleState::reset() {
     const data::Dex* dex = beliefs_.get().dex();
+    const data::Dex* setData = setData_;
     *this = BattleState{};
+    setData_ = setData;
     beliefs_.get().setDex(dex);
 }
 
@@ -362,6 +366,25 @@ void BattleState::observeActiveLine(const protocol::Message& msg) {
     // whichever side the line names.
     observeTimers(msg);
 
+    if (!args.empty() && !ourSide_.empty() && args[0].size() > 2) {
+        const bool theirs = isOpponent(args[0]);
+        bool& wish = theirs ? theirHealingWish_ : ourHealingWish_;
+        const std::string id = args.size() > 1 ? util::toId(args[1]) : "";
+        if (msg.type == "-terastallize" && !theirs) ourTeraUsed_ = true;
+        if (msg.type == "move") {
+            healingWishClick_ = id == "healingwish" || id == "lunardance";
+            if (healingWishClick_) wish = true;
+        } else if (msg.type == "-fail" && healingWishClick_) {
+            wish = false;
+        } else if (msg.type == "-heal") {
+            const std::string* from = protocol::fromTag(args, 2);
+            if (from && (from->find("Healing Wish") != std::string::npos ||
+                         from->find("Lunar Dance") != std::string::npos)) {
+                wish = false;
+            }
+        }
+    }
+
     // A delayed move landing is its own action, not ours. Future Sight / Doom
     // Desire resolve in the RESIDUAL phase and announce themselves with
     // |-end|<slot>|move: Future Sight immediately before dealing their damage,
@@ -474,6 +497,9 @@ void BattleState::observeOurSideLine(const protocol::Message& msg) {
     // a second time; with per-target keys that alone reaches the 2-fail
     // veto. An immobilized turn is a fresh non-click: clear the verdict.
     if (msg.type == "cant") {
+        // Its action is spent, like a |move| (not on "ability: X|...|[of]",
+        // which names the holder that stopped the other side).
+        if (args.size() < 2 || args[1].rfind("ability: ", 0) != 0) ourMovedThisTurn_ = true;
         ourLastMoveFailed_ = false;
         ourLastMoveImmune_ = false;
         ourLastMoveFailTarget_.clear();
@@ -553,6 +579,7 @@ void BattleState::observeOpponentLine(const protocol::Message& msg) {
                 mon->noteAbility(util::toId(args[1].substr(9)));
             }
         } else if (ObservedPokemon* mon = findOpponent(args[0])) {
+            oppMovedThisTurn_ = true;  // a spent action, for Taunt's and Encore's +1
             std::string revealed;
             if (args.size() > 2 && !args[2].empty() && args[2][0] != '[') {
                 revealed = util::toId(args[2]);
@@ -611,6 +638,11 @@ void BattleState::observeOpponentLine(const protocol::Message& msg) {
                 // A Sleep Talk callee is not what they are locked into: the
                 // Sleep Talk line before it already set lastMove.
                 const bool sleepTalkCallee = from && from->find("Sleep Talk") != std::string::npos;
+                if (!from && !isStruggle && !mon->lastMove.empty() && mon->lastMove != moveId &&
+                    mon->lastMove != "struggle" && !mon->itemNewSinceMove && !mon->itemSwapped &&
+                    mon->lastItem.empty()) {
+                    mon->noChoiceItem = true;
+                }
                 if (!sleepTalkCallee) mon->lastMove = moveId;
                 mon->itemNewSinceMove = false;
                 if (!isStruggle && mon->transformedInto.empty()) {
@@ -634,6 +666,7 @@ void BattleState::observeOpponentLine(const protocol::Message& msg) {
                         if (ourActiveAbility_ == "pressure" && moveId != "stickyweb") {
                             ++mon->moveUsesPressured[idx];
                         }
+                        unmaskIllusion(moveId);
                     }
                 }
             }
@@ -876,6 +909,7 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
     // Remember the arrival's entry as it stands BEFORE this switch touches
     // it: if the arrival is a disguised Zoroark, |replace| restores exactly
     // this (see handleReplace).
+    activeIsDisguised_ = false;
     if (ObservedPokemon* existing = findOpponent(args[0])) {
         preSwitchSnapshot_ = *existing;
     } else {
@@ -902,7 +936,61 @@ void BattleState::handleOpponentSwitch(const protocol::Message& msg) {
     if (oppConditions_.stealthRock) mon->enteredWithStealthRock = true;
 }
 
+void BattleState::unmaskIllusion(const std::string& moveId) {
+    ObservedPokemon* mon = opponentActiveMutable();
+    if (!setData_ || !mon || mon->itemSwapped) return;
+    const auto knows = [&](const std::string& species, const std::string& move) {
+        const data::RandbatsSet* set = setData_->randbats(species);
+        if (!set) return false;
+        for (const auto& role : set->roles) {
+            if (std::find(role.moves.begin(), role.moves.end(), move) != role.moves.end()) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!setData_->randbats(mon->species) || knows(mon->species, moveId)) return;
+    const bool isZoroark = mon->species.rfind("Zoroark", 0) == 0;
+    // Everything it clicked this stay has to fit.
+    std::vector<std::string> clicked;
+    for (size_t i = 0; i < mon->moves.size(); ++i) {
+        int before = 0;
+        if (preSwitchSnapshot_ && !isZoroark) {
+            for (size_t j = 0; j < preSwitchSnapshot_->moves.size(); ++j) {
+                if (preSwitchSnapshot_->moves[j] == mon->moves[i]) {
+                    before = preSwitchSnapshot_->moveUses[j];
+                }
+            }
+        }
+        if (mon->moveUses[i] > before) clicked.push_back(mon->moves[i]);
+    }
+    for (const auto& other : opponents_) {
+        if (&other != mon && other.species.rfind("Zoroark", 0) == 0) return;  // one per team
+    }
+    for (const char* species : {"Zoroark", "Zoroark-Hisui"}) {
+        const data::RandbatsSet* set = setData_->randbats(species);
+        if (!set || mon->species == species ||
+            !std::all_of(clicked.begin(), clicked.end(),
+                         [&](const std::string& m) { return knows(species, m); })) {
+            continue;
+        }
+        const std::string details = std::string(species) + ", L" + std::to_string(set->level);
+        if (isZoroark) {  // the other of the two
+            if (!activeIsDisguised_) return;
+            mon->species = species;
+            mon->details = details;
+            return;
+        }
+        if (opponents_.size() >= 6) return;
+        const std::string condition = mon->condition;
+        handleReplace({ourSide_ == "p1" ? "p2a: Zoroark" : "p1a: Zoroark", details, condition});
+        activeIsDisguised_ = true;
+        return;
+    }
+}
+
 void BattleState::handleReplace(const std::vector<std::string>& args) {
+    activeIsDisguised_ = false;
     // |replace|p2a: Zoroark|Zoroark-Hisui, L80, F[|<condition>]: the active
     // slot was a Zoroark wearing another party member's species and
     // nickname. Everything recorded on the disguise entry since it "switched
@@ -967,6 +1055,7 @@ void BattleState::handleReplace(const std::vector<std::string>& args) {
     real.enteredWithHazards = real.enteredWithHazards || evidence.enteredWithHazards;
     real.tookEntryHazardDamage = real.tookEntryHazardDamage || evidence.tookEntryHazardDamage;
     real.timers = evidence.timers;
+    real.noChoiceItem = real.noChoiceItem || (evidence.noChoiceItem && !disguise.noChoiceItem);
     real.timesAttacked += std::max(0, evidence.timesAttacked - disguise.timesAttacked);
     // Item/ability evidence that appeared while disguised (differs from what
     // the disguise entry had before) belongs to the real mon.
@@ -1054,6 +1143,8 @@ void BattleState::harvestSourceTags(const protocol::Message& msg) {
     const bool isAbility = from->find("[from] ability: ") != std::string::npos;
     if (!isItem && !isAbility) return;
     const std::string named = util::toId(from->substr(from->find(':') + 1));
+    // |-enditem|VICTIM|Leftovers|[silent]|[from] ability: Pickpocket|[of] VICTIM
+    if (isAbility && named == "pickpocket" && msg.type == "-enditem") return;
     if (isAbility && named == "trace") return;  // [of] is the TRACED mon, not a holder
     if (isAbility && msg.type == "-item" && (named == "magician" || named == "pickpocket")) {
         // |-item|THIEF|Lum Berry|[from] ability: Magician|[of] VICTIM, and no
@@ -1148,6 +1239,9 @@ bool BattleState::ourSwordShieldFired(const std::string& ident) const {
 }
 
 ObservedPokemon* BattleState::findOpponent(const std::string& identArg) {
+    if (activeIsDisguised_ && identArg.size() > 2 && identArg[2] == 'a') {
+        return opponentActiveMutable();
+    }
     auto it = byNickname_.find(nicknameOf(identArg));
     return it == byNickname_.end() ? nullptr : &opponents_[it->second];
 }
@@ -1264,6 +1358,7 @@ void BattleState::tickTimers() {
         t.healBlockTurns = std::max(0, t.healBlockTurns - 1);
         t.throatChopTurns = std::max(0, t.throatChopTurns - 1);
         t.magnetRiseTurns = std::max(0, t.magnetRiseTurns - 1);
+        if (t.trapDivisor > 0 && t.trapTurns > 1) --t.trapTurns;  // 5 or 6: |-end| says when
         if (t.disabledTurns > 0 && --t.disabledTurns == 0) t.disabledMove.clear();
     };
     tickMon(ourTimers_);
@@ -1335,9 +1430,43 @@ void BattleState::observeTimers(const protocol::Message& msg) {
             }
         }
     }
+    // Whoever leaves lets go of the mon it was holding.
+    if (msg.type == "switch" || msg.type == "drag" || msg.type == "faint") {
+        ObservedPokemon* them = opponentActiveMutable();
+        MonTimers* held = opponentSide ? &ourTimers_ : them ? &them->timers : nullptr;
+        if (held && !held->trapSelf) held->trapTurns = held->trapDivisor = 0;
+        return;
+    }
+    if (msg.type == "-activate" && args.size() > 1) {
+        const std::string what = util::toId(args[1]);
+        static const char* const kBinds[] = {"magmastorm", "whirlpool", "firespin",
+                                             "sandtomb",   "infestation", "bind",
+                                             "wrap",       "clamp",     "snaptrap",
+                                             "thundercage"};
+        const bool binds = std::any_of(std::begin(kBinds), std::end(kBinds), [&](const char* id) {
+            return stripMove(what) == id;
+        });
+        MonTimers* t = binds || what == "trapped" ? timersFor(args[0]) : nullptr;
+        if (t) {
+            t->trapTurns = binds ? 5 : 99;
+            t->trapDivisor = binds ? 8 : 0;
+            return;
+        }
+    }
     if ((msg.type == "-start" || msg.type == "-end") && args.size() > 1) {
         MonTimers* t = timersFor(args[0]);
         if (!t) return;
+        if (msg.type == "-end" && t->trapDivisor > 0 &&
+            std::find(args.begin(), args.end(), "[partiallytrapped]") != args.end()) {
+            t->trapTurns = t->trapDivisor = 0;
+            return;
+        }
+        if (msg.type == "-start" && util::toId(args[1]) == "movenoretreat") {
+            t->trapTurns = 99;
+            t->trapDivisor = 0;
+            t->trapSelf = true;
+            return;
+        }
         const bool start = msg.type == "-start";
         const std::string what = util::toId(args[1]);  // "movetaunt", "encore", ...
         const bool moved = opponentSide ? oppMovedThisTurn_ : ourMovedThisTurn_;
@@ -1358,6 +1487,14 @@ void BattleState::observeTimers(const protocol::Message& msg) {
             t->saltCure = start;
         } else if (what == "abilityflashfire") {
             t->flashFire = start;
+        } else if (what.rfind("protosynthesis", 0) == 0 || what.rfind("quarkdrive", 0) == 0) {
+            // |-start|X|protosynthesisspe, |-end|X|Protosynthesis
+            static const char* const kStats[] = {"atk", "def", "spa", "spd", "spe"};
+            const std::string stat = what.substr(what[0] == 'p' ? 14 : 10);
+            t->paradoxStat = 0;
+            for (int i = 0; start && i < 5; ++i) {
+                if (stat == kStats[i]) t->paradoxStat = i + 1;
+            }
         } else if (what == "charge") {
             t->charged = start;
         } else if (what == "magnetrise") {

@@ -104,14 +104,19 @@ int main(int argc, char** argv) {
     }
 
     // --- Legality key: a Choice lock, an Encore, a charge, a Taunt each
-    // change the fingerprint; an unrelated HP change does not. ---
+    // change the fingerprint, and so does whatever the useless-move filter
+    // reads (full HP); an HP change short of that does not. ---
     {
         search::SimState s;
         search::SimMon tusk = makeMon(dex, "Great Tusk", 80, {"earthquake", "closecombat"});
         tusk.c.item = "choiceband";
         s.us.mons.push_back(tusk);
         s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm"}));
+        s.them.mons[0].c.hpPercent = 70;
         const uint64_t base = mcts::legalityKey(s);
+        search::SimState full = s;
+        full.them.mons[0].c.hpPercent = 100;
+        CHECK(mcts::legalityKey(full) != base);
         search::SimState hp = s;
         hp.them.mons[0].c.hpPercent = 40;
         CHECK(mcts::legalityKey(hp) == base);

@@ -621,7 +621,10 @@ int main(int argc, char** argv) {
                 CHECK(set != nullptr);
                 const data::RandbatsRole* role = nullptr;
                 for (const auto& r : set->roles) {
-                    if (r.name == hm.role) role = &r;
+                    // (Two of a species' roles can share a name.)
+                    const bool fits = std::all_of(hm.moves.begin(), hm.moves.end(),
+                                                  [&](const auto& m) { return contains(r.moves, m); });
+                    if (r.name == hm.role && fits) role = &r;
                 }
                 CHECK(role != nullptr);
                 CHECK(hm.moves.size() == std::min<size_t>(4, role->moves.size()));
@@ -2157,6 +2160,34 @@ int main(int argc, char** argv) {
         bot::SmartAgent agent(dex, 2);
         const std::string choice = agent.choose(req, state);
         CHECK(choice.rfind("move", 0) == 0);
+        // What the root position carries over from the log and the request.
+        {
+            battle::Request r = req;
+            r.trapped = false;
+            r.forceSwitch = true;
+            r.team[1] = makeSlot(dex, "Annihilape", 80, {"ragefist"}, 91, false);
+            const std::string head = ">battle-gen9randombattle-roots\n|player|p1|OurBot|169|\n";
+            const battle::BattleState st = makeState(
+                head + "|switch|p1a: Annihilape|Annihilape, L80|100/100\n"
+                       "|switch|p2a: Foe|Mimikyu, L80|100/100\n|turn|1\n"
+                       "|-damage|p1a: Annihilape|91/100\n|-damage|p2a: Foe|91/100|[from] item: "
+                       "Life Orb\n|switch|p1a: Us|Blissey, L80|100/100\n|turn|2\n");
+            bot::search::SimState sim = agent.buildRootSim(r, st);
+            // A forced switch does not mean the tera is gone.
+            CHECK(sim.us.teraAvailable && !sim.us.teraUsed);
+            CHECK(sim.us.mons[1].c.timesAttacked == 1);
+            CHECK(!sim.them.mons[0].c.disguiseBusted);  // chipped, not hit
+            const battle::BattleState busted = makeState(
+                head + "|switch|p1a: Us|Blissey, L80|100/100\n"
+                       "|switch|p2a: Foe|Mimikyu, L80|100/100\n|turn|1\n"
+                       "|-terastallize|p1a: Us|Fairy\n"
+                       "|detailschange|p2a: Foe|Mimikyu-Busted, L80\n"
+                       "|-activate|p2a: Foe|move: Magma Storm|[of] p1a: Us\n|turn|2\n");
+            sim = agent.buildRootSim(r, busted);
+            CHECK(!sim.us.teraAvailable && sim.us.teraUsed);
+            CHECK(sim.them.mons[0].c.disguiseBusted);
+            CHECK(sim.them.mons[0].partialTrapTurns == 4 && sim.them.mons[0].partialTrapBy == 0);
+        }
         // Trapped: the bench row is vetoed at the root (readout, not SimMon).
         CHECK(agent.readout().vetoedSwitches == std::vector<size_t>{1});
         battle::Request one = req;

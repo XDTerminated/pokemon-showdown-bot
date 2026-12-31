@@ -136,7 +136,9 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
             // Terastallizing is a search action for EVERY move: defensive tera
             // alongside a status/utility click is a real line (the old
             // basePower>0 gate hid it from the search entirely).
-            if (side.teraAvailable && !side.teraUsed &&
+            // (Not in the middle of a rampage or a charge: the server refuses.)
+            if (side.teraAvailable && !side.teraUsed && active.lockedMoveTurns == 0 &&
+                active.chargingMove.empty() &&
                 active.pendingTeraType != data::Type::None) {
                 actions.push_back({Action::Move, mId, 0, true});
             }
@@ -182,7 +184,7 @@ std::vector<Action> legalActions(const SimSide& side, bool allowSwitch, const da
     // holds a Shed Shell (server: tryTrap / Ghost immunity to trapping).
     const bool cannotSwitch =
         !active.fainted() &&
-        (active.lockedMoveTurns > 0 || !active.chargingMove.empty() ||
+        (active.lockedMoveTurns > 0 || !active.chargingMove.empty() || active.mustRecharge ||
          (active.partialTrapTurns > 0 && !hasType(effectiveTypes(active.c), data::Type::Ghost) &&
           active.c.heldItem() != "shedshell") ||
          isTrappedBy(active, trapper));
@@ -240,6 +242,29 @@ void pruneActions(std::vector<Action>& actions, const SimState& s, bool ours, si
 
 double searchValue(const SimState& s, const data::Dex& dex, int depth, const RootContext& ctx);
 
+// The foe acts first this turn and can damage the user before `move` resolves.
+bool hitBeforeActing(const SimState& s, bool ours, const data::MoveData& move, data::MoveId moveId,
+                     const data::Dex& dex) {
+    const SimSide& mine = s.side(ours);
+    const SimSide& theirs = s.other(ours);
+    const SimMon& user = mine.mons[mine.active];
+    const SimMon& foe = theirs.mons[theirs.active];
+    if (foe.fainted()) return false;
+    const double mySpeed = battle::calc::effectiveSpeed(user.c, mine.cond.tailwind, s.weather,
+                                                        s.terrain);
+    const double foeSpeed = battle::calc::effectiveSpeed(foe.c, theirs.cond.tailwind, s.weather,
+                                                         s.terrain);
+    const bool slower = s.trickRoomTurns > 0 ? mySpeed >= foeSpeed : mySpeed <= foeSpeed;
+    const double myPriority = movePriorityOf(user, move, moveId, s.terrain);
+    for (const data::MoveId id : foe.moves) {
+        const data::MoveData* m = dex.move(id);
+        if (!m || m->category == data::MoveCategory::Status || m->delayed) continue;
+        const double p = movePriorityOf(foe, *m, id, s.terrain);
+        if (p > myPriority || (p == myPriority && slower)) return true;
+    }
+    return false;
+}
+
 // A move that provably does nothing from this position (Glare on a paralyzed
 // target, hazards already up, healing at full...). These pollute the search:
 // under maximin their worst case often equals a real move's, so they must be
@@ -266,6 +291,22 @@ bool uselessMove(const SimState& s, bool ours, data::MoveId moveId, const data::
     if (m->delayed) return false;  // it hits whoever stands there in two turns
     if (m->category != data::MoveCategory::Status) {
         if (terrainBlocks(s, user, target, *m, moveId)) return true;
+        // Moves the calc prices at 0 and the sim resolves: a hit thrown back,
+        // Endeavor, Beat Up, and a physical hit that breaks an Ice Face.
+        const bool typeHits =
+            dex.effectiveness(battle::calc::effectiveMoveType(*m, user.c, s.weather),
+                              effectiveTypes(target.c)) > 0.0;
+        if (typeHits && (moveId == "counter" || moveId == "mirrorcoat" ||
+                         moveId == "metalburst" || moveId == "beatup")) {
+            return false;
+        }
+        if (typeHits && moveId == "endeavor") {
+            return user.c.hpPercent * user.c.stats.hp >= target.c.hpPercent * target.c.stats.hp;
+        }
+        if (typeHits && m->category == data::MoveCategory::Physical &&
+            !target.c.disguiseBusted && target.c.ability == "iceface") {
+            return false;
+        }
         return battle::calc::estimateDamage(user.c, target.c, *m, dex, fieldContext(s)).maxDamage ==
                0;
     }
@@ -308,7 +349,8 @@ bool uselessMove(const SimState& s, bool ours, data::MoveId moveId, const data::
             moveId == "lunardance") {
             return false;
         }
-        if (m->heals) return user.c.hpPercent >= 100;
+        // Healing at full HP fails, unless the foe's hit lands first.
+        if (m->heals) return user.c.hpPercent >= 100 && !hitBeforeActing(s, ours, *m, moveId, dex);
         const auto& b = user.c.boosts;
         return (m->selfBoostAtk <= 0 || b.atk >= 6) && (m->selfBoostSpa <= 0 || b.spa >= 6) &&
                (m->selfBoostDef <= 0 || b.def >= 6) && (m->selfBoostSpd <= 0 || b.spd >= 6) &&
@@ -441,7 +483,15 @@ void dropUselessMoves(std::vector<Action>& actions, const SimState& s, bool ours
                       const data::Dex& dex, const RootContext& ctx) {
     std::vector<Action> kept;
     for (const auto& a : actions) {
-        if (a.kind == Action::Move && uselessMove(s, ours, a.moveId, dex, ctx)) continue;
+        if (a.kind == Action::Move && uselessMove(s, ours, a.moveId, dex, ctx)) {
+            // A Tera Blast is judged as the type it will have.
+            if (!a.tera) continue;
+            const data::MoveData* m = dex.move(a.moveId);
+            if (!m || m->category == data::MoveCategory::Status) continue;
+            const Action none = Action::noop();
+            const SimState after = applyTurnPrelude(s, ours ? a : none, ours ? none : a, dex);
+            if (uselessMove(after, ours, a.moveId, dex, ctx)) continue;
+        }
         kept.push_back(a);
     }
     if (!kept.empty()) actions = std::move(kept);
@@ -526,7 +576,7 @@ double sweepCensusOf(const SimState& s, const SimMon& threat, const ThreatFlags&
 SearchResult maximin(const SimState& s, const data::Dex& dex, int depth, bool root,
                      std::mt19937* bandRng, const RootContext& ctx) {
     std::vector<Action> ours =
-        legalActions(s.us, true, dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
+        legalActions(s.us, !(root && ctx.trappedNow), dex, &ctx.usSwitchVeto, &s.them.mons[s.them.active]);
     std::vector<Action> theirs = legalActions(s.them, true, dex, nullptr, &s.us.mons[s.us.active]);
     SearchResult result;
     if (ours.empty()) return result;

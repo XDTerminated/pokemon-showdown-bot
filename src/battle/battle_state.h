@@ -71,10 +71,16 @@ struct MonTimers {
     bool destinyBond = false;  // up until it moves again
     bool glaiveRush = false;   // used Glaive Rush: 2x damage until it moves again
     bool flashFire = false;    // absorbed a Fire move
+    int paradoxStat = 0;       // Protosynthesis / Quark Drive: 1-5 = atk..spe
     bool charged = false;      // Electromorphosis / Charge
     int magnetRiseTurns = 0;   // 5
     std::string disabledMove;  // Cursed Body / Disable
     int disabledTurns = 0;
+    // Held in place: turns left (99 = until the trapper leaves), the share of
+    // its HP lost per turn (0 = none) and whether it did it itself (No Retreat).
+    int trapTurns = 0;
+    int trapDivisor = 0;
+    bool trapSelf = false;
     std::string forme;  // |-formechange|: Morpeko-Hangry, Cramorant-Gulping ...
     void leaveField() { *this = MonTimers{}; }
 };
@@ -116,6 +122,8 @@ struct ObservedPokemon {
     // evidence is about the copy, never about the generated set.
     void noteAbility(const std::string& id) {
         if (!tracedAbility.empty()) return;
+        // A transformed Ditto shows its copy's abilities, never its own.
+        if (!transformedInto.empty() && id != "imposter") return;
         // Calyrex announces "As One", then Unnerve and its Neigh by name; the
         // generated ability is the rider form's As One.
         if (ability.rfind("asone", 0) == 0) return;
@@ -159,6 +167,8 @@ struct ObservedPokemon {
     std::string lastMove;  // last move id used (choice-lock tracking)
     // Its item arrived (Trick) after lastMove: a Choice item locks nothing yet.
     bool itemNewSinceMove = false;
+    // Clicked two different moves in one stay: its own item is no Choice item.
+    bool noChoiceItem = false;
     // Transform (Impostor Ditto): the species OF OURS it copied and the level
     // that species' stats should be computed at (our mon's level — Transform
     // copies the target's actual stats). Empty = not transformed; cleared on
@@ -264,6 +274,9 @@ public:
     // never attach one see exactly the pre-Step-7 state. The pointer
     // survives reset() (a reconnect replays the log into a fresh state).
     void setDex(const data::Dex* dex);
+    // The set data, for telling an Illusion from the teammate it copies: a move
+    // outside a species' whole pool gives the Zoroark away. Survives reset().
+    void setSetData(const data::Dex* dex) { setData_ = dex; }
     const BeliefTracker& beliefs() const { return beliefs_.get(); }
 
     const std::string& ourSide() const { return ourSide_; }  // "p1"/"p2", "" if unknown
@@ -324,6 +337,12 @@ public:
     int ourWishPending() const { return ourWishPending_; }
     // Nickname of the mon whose Wish is pending: it heals half ITS max HP.
     const std::string& ourWisher() const { return ourWisher_; }
+    // Our tera is spent. Requests only say so on a normal move choice, and a
+    // terastallized mon loses the flag when it faints.
+    bool ourTeraUsed() const { return ourTeraUsed_; }
+    // A Healing Wish waits for the first mon in that needs it.
+    bool ourHealingWish() const { return ourHealingWish_; }
+    bool theirHealingWish() const { return theirHealingWish_; }
     // Our active popped Booster Energy during this stay: the boost is still up.
     bool ourBoosterPopped() const { return ourBoosterPopped_; }
     // A Trick handed our active its item after its last move.
@@ -403,6 +422,8 @@ private:
     // |replace|: Illusion broke -- the mon on the field was never the species
     // we had been recording under; move the evidence to the real one.
     void handleReplace(const std::vector<std::string>& args);
+    // Their active just clicked `moveId`: unmask it if only a Zoroark could.
+    void unmaskIllusion(const std::string& moveId);
     // The timer-bearing lines of either side (|-start|/|-end|/|-activate|
     // volatiles, |-status| sleep, tox residuals, |-mustrecharge|, |cant|).
     void observeTimers(const protocol::Message& msg);
@@ -451,6 +472,10 @@ private:
     int theirFutureSightBy_ = -1;
     int ourWishPending_ = 0;
     std::string ourWisher_;
+    bool ourTeraUsed_ = false;
+    bool ourHealingWish_ = false;
+    bool theirHealingWish_ = false;
+    bool healingWishClick_ = false;  // the last |move| line was one
     // Our active's species/level (from our own |switch| details): the
     // -transform handler snapshots these into the transformed opponent.
     std::string ourActiveSpecies_;
@@ -479,6 +504,10 @@ private:
     // to be a disguised Zoroark (|replace|), the entry is put back to exactly
     // this and everything recorded since moves to the real mon.
     std::optional<ObservedPokemon> preSwitchSnapshot_;
+    const data::Dex* setData_ = nullptr;
+    // Unmasked before the server said so: its lines still carry the disguise's
+    // name, and mean the mon on the field.
+    bool activeIsDisguised_ = false;
     // Their next |switch| is rule-forced, not a read: an Eject Button / Eject
     // Pack popped (|-enditem| precedes the switch) or Emergency Exit / Wimp
     // Out fired. Cleared by |turn| and by any |move| of theirs.

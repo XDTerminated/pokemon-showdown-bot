@@ -282,8 +282,11 @@ void buildView(Node& node, const SimState& s, const World& w, const data::Dex& d
         ours = bench(s.us, usPending);
         theirs = bench(s.them, themPending);
     } else {
-        ours = search::legalActionsFor(s.us, true, dex, &ctx.usSwitchVeto,
-                                       &s.them.mons[s.them.active]);
+        // Mid-pivot (themMustMove) our mon is already on its way out: nothing
+        // traps it.
+        ours = search::legalActionsFor(
+            s.us, !(ctx.trappedNow && node.isRoot), dex, &ctx.usSwitchVeto,
+            ctx.themMustMove && node.isRoot ? nullptr : &s.them.mons[s.them.active]);
         theirs = search::legalActionsFor(s.them, !(ctx.themMustMove && node.isRoot), dex, nullptr,
                                          &s.us.mons[s.us.active]);
         search::filterUselessMoves(ours, s, true, dex, ctx);
@@ -865,6 +868,22 @@ uint64_t legalityKey(const search::SimState& s) {
             (static_cast<uint64_t>(s.deferReplacement && search::replacementPending(*side)) << 8));
         mix(m.lastMove.h);  // cantusetwice
         mix(m.disabledTurns > 0 ? m.disabledMove.h : 0);
+        // What the useless-move filter reads: a child built from the sample
+        // where the foe missed must not lend its list to the ones it hit in.
+        const battle::SideConditions& c = side->cond;
+        mix(static_cast<uint64_t>(m.c.hpPercent >= 100) |
+            (static_cast<uint64_t>(m.c.hpPercent <= 25) << 1) |
+            (static_cast<uint64_t>(m.c.status != data::Status::None) << 2) |
+            (static_cast<uint64_t>(m.substitute) << 3) |
+            (static_cast<uint64_t>(m.leechSeed) << 4) |
+            (static_cast<uint64_t>(m.yawnTurns > 0) << 5) |
+            (static_cast<uint64_t>(m.encored) << 6) |
+            (static_cast<uint64_t>(c.stealthRock) << 7) |
+            (static_cast<uint64_t>(c.spikes) << 8) | (static_cast<uint64_t>(c.toxicSpikes) << 10) |
+            (static_cast<uint64_t>(c.stickyWeb) << 12) | (static_cast<uint64_t>(c.reflect) << 13) |
+            (static_cast<uint64_t>(c.lightScreen) << 14) |
+            (static_cast<uint64_t>(c.auroraVeil) << 15) |
+            (static_cast<uint64_t>(c.tailwind) << 16));
     }
     return h;
 }

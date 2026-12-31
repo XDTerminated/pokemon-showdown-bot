@@ -27,6 +27,11 @@ Stats estimateRandbatsStats(const data::BaseStats& base, int level, const data::
 // Stat stage multiplier: +1 -> 1.5, +2 -> 2.0, -1 -> 2/3, ...
 double boostMultiplier(int stage);
 
+struct Combatant;
+// The stat (1-5) Protosynthesis / Quark Drive raises if it activates now: the
+// highest one with its stages counted. 0 when nothing activates it.
+int paradoxPick(const Combatant& mon, data::Weather weather, data::Terrain terrain);
+
 // One side of a damage calculation.
 struct Combatant {
     int level = 100;
@@ -56,6 +61,9 @@ struct Combatant {
     // Booster Energy already consumed on entry: the Protosynthesis / Quark
     // Drive boost persists until the mon leaves even though the item is gone.
     bool boosterActivated = false;
+    // The stat Protosynthesis / Quark Drive raised, fixed when it activated:
+    // 1-5 = atk, def, spa, spd, spe; 0 = dormant, or not known.
+    int paradoxStat = 0;
     bool nfe = false;     // Eviolite eligibility
     double weightKg = 0;  // species weight (Grass Knot / Heavy Slam classes)
     // Mimikyu: Disguise already broken. While intact, the first hit only
@@ -199,6 +207,9 @@ double effectiveSpeed(const Combatant& mon, bool tailwind,
 // -ate abilities ...).
 data::Type effectiveMoveType(const data::MoveData& move, const Combatant& attacker,
                              data::Weather weather);
+// Mimikyu-Busted / Eiscue-Noice: only a hit breaks the shield, and the server
+// changes the forme when it does. Lost HP alone says nothing.
+bool shieldBroken(const Combatant& mon);
 bool defenderImmuneToMove(const Combatant& defender, const data::MoveData& move,
                           data::Type moveType);
 

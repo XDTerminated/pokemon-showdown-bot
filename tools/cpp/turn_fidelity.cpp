@@ -148,6 +148,8 @@ SimMon toSimMon(const battle::ObservedPokemon& p, const battle::Boosts* boosts,
     }
     if (p.active) {
         m.yawnTurns = p.timers.yawnTurns;
+        m.c.paradoxStat = p.timers.paradoxStat;
+        if (p.boosterPoppedThisStay) m.c.boosterActivated = true;
         m.saltCure = p.timers.saltCure;
         m.tauntTurns = p.timers.tauntTurns;
         m.healBlockTurns = p.timers.healBlockTurns;
@@ -164,7 +166,7 @@ SimMon toSimMon(const battle::ObservedPokemon& p, const battle::Boosts* boosts,
     m.confused = p.confused;
     m.encored = p.encored;
     m.lastMove = p.lastMove;
-    m.toxCounter = toxCounter;
+    m.toxCounter = std::max(toxCounter, p.timers.toxTicks);  // (nicknames drop the forme)
     m.swordShieldFired = p.swordShieldFired;
     return m;
 }
@@ -655,6 +657,13 @@ private:
                       std::to_string(sc.reflect) + std::to_string(sc.lightScreen) +
                       std::to_string(sc.auroraVeil) + std::to_string(sc.tailwind) + " | " +
                       causeMoves);
+        }
+        if (!exact && verbose_) {
+            for (const auto& m : msgs) {
+                std::printf("    |%s", m.type.c_str());
+                for (const auto& a : m.args) std::printf("|%s", a.c_str());
+                std::printf("\n");
+            }
         }
         if (exact) {
             ++tally_.exactTurns;

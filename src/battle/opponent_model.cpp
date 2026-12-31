@@ -83,567 +83,6 @@ std::vector<const data::RandbatsRole*> compatibleRoles(const data::RandbatsSet& 
     return out;
 }
 
-// ---------------------------------------------------------------------------
-// The generator's moveset builder, ported from the vendored server's
-// data/random-battles/gen9/teams.ts (randomMoveset / addMove / cullMovePool /
-// incompatibleMoves / queryMoves / getMoveType and the per-type enforcement
-// checkers) for gen 9 SINGLES randbats. Doubles-only rules and roles are
-// omitted. Every table below is the generator's, verbatim; tools/
-// sampler_check.cpp measures the port against a 30k-team sample of the real
-// generator (docs/internal/sampler-validation-2026-08-26.md).
-// ---------------------------------------------------------------------------
-namespace gen {
-
-using Ids = std::vector<std::string>;
-
-const Ids kRecovery = {"healorder", "milkdrink", "moonlight",  "morningsun",  "recover",  "roost",
-                       "shoreup",   "slackoff",  "softboiled", "strengthsap", "synthesis"};
-const Ids kPhysicalSetup = {"bellydrum",    "bulkup",      "coil",   "curse",
-                            "dragondance",  "honeclaws",   "howl",   "meditate",
-                            "poweruppunch", "swordsdance", "tidyup", "victorydance"};
-const Ids kSpeedSetup = {"agility",    "autotomize", "flamecharge",
-                         "rockpolish", "snowscape",  "trailblaze"};
-const Ids kSetup = {"acidarmor",   "agility",        "autotomize", "bellydrum",   "bulkup",
-                    "calmmind",    "clangoroussoul", "coil",       "cosmicpower", "curse",
-                    "dragondance", "flamecharge",    "growth",     "honeclaws",   "howl",
-                    "irondefense", "meditate",       "nastyplot",  "noretreat",   "poweruppunch",
-                    "quiverdance", "rockpolish",     "shellsmash", "shelter",     "shiftgear",
-                    "swordsdance", "tailglow",       "takeheart",  "tidyup",      "trailblaze",
-                    "workup",      "victorydance"};
-// The generator's NO_STAB list: never picked to satisfy a STAB / tera-STAB rule.
-const Ids kNoStab = {
-    "acidspray",   "accelerock",  "aquajet",       "bounce",      "breakingswipe", "bulletpunch",
-    "chatter",     "chloroblast", "clearsmog",     "covet",       "dragontail",    "doomdesire",
-    "electroweb",  "eruption",    "explosion",     "fakeout",     "feint",         "flamecharge",
-    "flipturn",    "futuresight", "grassyglide",   "iceshard",    "icywind",       "incinerate",
-    "infestation", "machpunch",   "meteorbeam",    "mortalspin",  "nuzzle",        "pluck",
-    "pursuit",     "quickattack", "rapidspin",     "reversal",    "selfdestruct",  "shadowsneak",
-    "skydrop",     "snarl",       "strugglebug",   "suckerpunch", "trailblaze",    "uturn",
-    "vacuumwave",  "voltswitch",  "watershuriken", "waterspout"};
-const Ids kHazards = {"spikes", "stealthrock", "stickyweb", "toxicspikes"};
-const Ids kPivot = {"chillyreception", "flipturn", "partingshot", "shedtail",
-                    "teleport",        "uturn",    "voltswitch"};
-const std::vector<std::pair<std::string, std::string>> kMovePairs = {{"lightscreen", "reflect"},
-                                                                     {"sleeptalk", "rest"},
-                                                                     {"protect", "wish"},
-                                                                     {"leechseed", "protect"},
-                                                                     {"leechseed", "substitute"}};
-const Ids kPriorityPokemon = {"breloom", "brutebonnet", "cacturne", "honchkrow",
-                              "mimikyu", "ragingbolt",  "scizor"};
-// Moves whose power comes from a basePowerCallback with basePower 0 in the
-// data (the generator's `move.basePower || move.basePowerCallback`).
-const Ids kCallbackPower = {"beatup",    "crushgrip", "electroball",  "flail",     "frustration",
-                            "grassknot", "gyroball",  "hardpress",    "heatcrash", "heavyslam",
-                            "lowkick",   "pikapapow", "punishment",   "return",    "reversal",
-                            "spitup",    "trumpcard", "veeveevolley", "wringout"};
-
-bool in(const Ids& list, const std::string& id) {
-    return std::find(list.begin(), list.end(), id) != list.end();
-}
-void erase(Ids& list, const std::string& id) {
-    list.erase(std::remove(list.begin(), list.end(), id), list.end());
-}
-
-// The species facts the builder reads.
-struct SpeciesInfo {
-    std::string id;    // "taurospaldeacombat"
-    std::string name;  // "Tauros-Paldea-Combat"
-    std::vector<std::string> types;
-    int baseAtk = 0;
-};
-
-bool hasPower(const data::MoveData* md, const std::string& id) {
-    return md && (md->basePower > 0 || in(kCallbackPower, id));
-}
-bool fixedDamage(const data::MoveData* md) {
-    return md && (md->damageIsLevel || md->fixedDamage > 0);
-}
-
-// getMoveType: the type a move counts as for STAB / coverage enforcement.
-std::string moveType(const std::string& id, const data::MoveData* md, const SpeciesInfo& sp,
-                     const std::vector<std::string>& abilities, const std::string& teraType) {
-    if (id == "terablast") return teraType;
-    if (id == "judgment" || id == "multiattack" || id == "revelationdance") {
-        return sp.types.empty() ? std::string() : sp.types[0];
-    }
-    if (id == "ragingbull" && sp.name.rfind("Tauros-Paldea", 0) == 0) {
-        if (sp.name.size() >= 6 && sp.name.compare(sp.name.size() - 6, 6, "Combat") == 0) {
-            return "Fighting";
-        }
-        if (sp.name.size() >= 5 && sp.name.compare(sp.name.size() - 5, 5, "Blaze") == 0) {
-            return "Fire";
-        }
-        if (sp.name.size() >= 4 && sp.name.compare(sp.name.size() - 4, 4, "Aqua") == 0) {
-            return "Water";
-        }
-    }
-    if (id == "ivycudgel" && sp.name.rfind("Ogerpon", 0) == 0) {
-        if (sp.name.find("Wellspring") != std::string::npos) return "Water";
-        if (sp.name.find("Hearthflame") != std::string::npos) return "Fire";
-        if (sp.name.find("Cornerstone") != std::string::npos) return "Rock";
-    }
-    const std::string type = md ? std::string(data::typeName(md->type)) : std::string();
-    if (type == "Normal") {
-        if (contains(abilities, "Aerilate")) return "Flying";
-        if (contains(abilities, "Galvanize")) return "Electric";
-        if (contains(abilities, "Pixilate")) return "Fairy";
-        if (contains(abilities, "Refrigerate")) return "Ice";
-    }
-    return type;
-}
-
-// queryMoves: the counter the culls and checkers read.
-struct Counter {
-    std::unordered_map<std::string, int> n;  // per type, "stab", "stabtera", "Physical", ...
-    int damagingMoves = 0;
-    std::string firstDamagingRawType;  // the coverage rule reads move.type, not getMoveType
-    int get(const std::string& k) const {
-        auto it = n.find(k);
-        return it == n.end() ? 0 : it->second;
-    }
-};
-
-Counter queryMoves(const Ids& moves, const SpeciesInfo& sp, const std::string& teraType,
-                   const std::vector<std::string>& abilities, const data::Dex& dex) {
-    Counter c;
-    for (const auto& id : moves) {
-        const data::MoveData* md = dex.move(id);
-        const std::string mt = moveType(id, md, sp, abilities, teraType);
-        const auto noteDamaging = [&]() {
-            if (c.damagingMoves++ == 0) {
-                c.firstDamagingRawType = md ? std::string(data::typeName(md->type)) : "";
-            }
-        };
-        if (fixedDamage(md)) {
-            c.n["damage"]++;
-            noteDamaging();
-        } else if (md) {
-            c.n[md->category == data::MoveCategory::Physical  ? "Physical"
-                : md->category == data::MoveCategory::Special ? "Special"
-                                                              : "Status"]++;
-        }
-        if (hasPower(md, id)) {
-            const bool priorityMon = in(kPriorityPokemon, sp.id) && md->priority > 0;
-            if (!in(kNoStab, id) || priorityMon) {
-                c.n[mt]++;
-                if (contains(sp.types, mt)) c.n["stab"]++;
-                if (teraType == mt) c.n["stabtera"]++;
-                noteDamaging();
-            }
-            if (md->priority > 0 || (id == "grassyglide" && contains(abilities, "Grassy Surge"))) {
-                c.n["priority"]++;
-            }
-        }
-        if (in(kRecovery, id)) c.n["recovery"]++;
-        if (in(kPhysicalSetup, id)) c.n["physicalsetup"]++;
-        if (in(kSpeedSetup, id)) c.n["speedsetup"]++;
-        if (in(kSetup, id)) c.n["setup"]++;
-        if (in(kHazards, id)) c.n["hazards"]++;
-    }
-    return c;
-}
-
-struct Builder {
-    const SpeciesInfo& sp;
-    const std::vector<std::string>& abilities;  // display names
-    const std::string& teraType;
-    const std::string& role;
-    const TeamDetails& team;
-    const data::Dex& dex;
-    std::mt19937& rng;
-    Ids moves;  // insertion order = the generator's Set iteration order
-    Ids pool;
-    Counter counter;
-
-    bool full() const { return moves.size() + pool.size() <= 4; }
-
-    template <class T>
-    const T& sample(const std::vector<T>& v) {
-        return v[std::uniform_int_distribution<size_t>(0, v.size() - 1)(rng)];
-    }
-    std::string sampleNoReplace(Ids& v) {
-        const size_t i = std::uniform_int_distribution<size_t>(0, v.size() - 1)(rng);
-        std::string out = v[i];
-        v.erase(v.begin() + static_cast<std::ptrdiff_t>(i));
-        return out;
-    }
-
-    // incompatibleMoves: a chosen move from one side removes the other side
-    // from the pool (stopping as soon as the pool no longer exceeds a set).
-    void incompatible(const Ids& a, const Ids& b) {
-        if (full()) return;
-        for (size_t i = 0; i < moves.size(); ++i) {
-            const std::string m1 = moves[i];
-            if (in(b, m1)) {
-                for (const auto& m2 : a) {
-                    if (m1 != m2 && in(pool, m2)) {
-                        erase(pool, m2);
-                        if (full()) return;
-                    }
-                }
-            }
-            if (in(a, m1)) {
-                for (const auto& m2 : b) {
-                    if (m1 != m2 && in(pool, m2)) {
-                        erase(pool, m2);
-                        if (full()) return;
-                    }
-                }
-            }
-        }
-    }
-    void incompatible(const std::string& a, const Ids& b) { incompatible(Ids{a}, b); }
-    void incompatible(const Ids& a, const std::string& b) { incompatible(a, Ids{b}); }
-    void incompatible(const std::string& a, const std::string& b) { incompatible(Ids{a}, Ids{b}); }
-
-    void cull() {
-        if (full()) return;
-        // Two unfilled slots and exactly one unpaired pool move: cull it.
-        if (moves.size() == 2) {
-            Ids unpaired = pool;
-            for (const auto& pr : kMovePairs) {
-                if (in(pool, pr.first) && in(pool, pr.second)) {
-                    erase(unpaired, pr.first);
-                    erase(unpaired, pr.second);
-                }
-            }
-            if (unpaired.size() == 1) erase(pool, unpaired[0]);
-        }
-        // One slot left: a pair needs two.
-        if (moves.size() == 3) {
-            for (const auto& pr : kMovePairs) {
-                if (in(pool, pr.first) && in(pool, pr.second)) {
-                    erase(pool, pr.first);
-                    erase(pool, pr.second);
-                }
-            }
-        }
-        // Team-based culls.
-        if (team.screens) {
-            erase(pool, "auroraveil");
-            if (pool.size() >= 6) {
-                erase(pool, "reflect");
-                erase(pool, "lightscreen");
-            }
-        }
-        if (team.stickyWeb) {
-            erase(pool, "stickyweb");
-            if (full()) return;
-        }
-        if (team.stealthRock) {
-            erase(pool, "stealthrock");
-            if (full()) return;
-        }
-        if (team.defog || team.rapidSpin) {
-            erase(pool, "defog");
-            erase(pool, "rapidspin");
-            if (full()) return;
-        }
-        if (team.toxicSpikes) {
-            erase(pool, "toxicspikes");
-            if (full()) return;
-        }
-        if (team.spikes >= 2) {
-            erase(pool, "spikes");
-            if (full()) return;
-        }
-        if (team.statusCure) {
-            erase(pool, "healbell");
-            if (full()) return;
-        }
-
-        // General incompatibilities (the generator's table, in its order).
-        Ids statusMoves;
-        for (const auto& m : moves) {
-            const data::MoveData* md = dex.move(m);
-            if (md && md->category == data::MoveCategory::Status) statusMoves.push_back(m);
-        }
-        // [statusMoves, [...]]: any status move already chosen removes the
-        // three; those three chosen remove every status move in the pool.
-        {
-            Ids poolStatus;
-            for (const auto& m : pool) {
-                const data::MoveData* md = dex.move(m);
-                if (md && md->category == data::MoveCategory::Status) poolStatus.push_back(m);
-            }
-            Ids allStatus = statusMoves;
-            for (const auto& m : poolStatus) allStatus.push_back(m);
-            incompatible(allStatus, Ids{"healingwish", "switcheroo", "trick"});
-        }
-        incompatible(kSetup, kPivot);
-        incompatible(kSetup, kHazards);
-        incompatible(kSetup, Ids{"defog", "nuzzle", "toxic", "yawn", "haze"});
-        incompatible(kPhysicalSetup, kPhysicalSetup);
-        incompatible("substitute", kPivot);
-        incompatible(kSpeedSetup, Ids{"aquajet", "rest", "trickroom"});
-        incompatible("curse", Ids{"irondefense", "rapidspin"});
-        incompatible("dragondance", "dracometeor");
-        incompatible("yawn", "roar");
-        incompatible("trick", "uturn");
-        incompatible(Ids{"psychic", "psychicnoise"}, Ids{"psyshock", "psychicnoise"});
-        incompatible("surf", "hydropump");
-        incompatible("liquidation", "wavecrash");
-        incompatible("aquajet", "flipturn");
-        incompatible("gigadrain", "leafstorm");
-        incompatible("powerwhip", "hornleech");
-        incompatible("airslash", "hurricane");
-        incompatible("knockoff", "foulplay");
-        incompatible("throatchop", Ids{"crunch", "lashout"});
-        incompatible("doubleedge", Ids{"bodyslam", "headbutt"});
-        incompatible(Ids{"fireblast", "magmastorm"},
-                     Ids{"fierydance", "flamethrower", "lavaplume"});
-        incompatible("thunderpunch", "wildcharge");
-        incompatible("thunderbolt", "discharge");
-        incompatible("gunkshot", Ids{"direclaw", "poisonjab", "sludgebomb"});
-        incompatible("aurasphere", "focusblast");
-        incompatible("closecombat", "drainpunch");
-        incompatible(Ids{"dragonpulse", "spacialrend"}, "dracometeor");
-        incompatible("dragonclaw", "outrage");
-        incompatible("heavyslam", "flashcannon");
-        incompatible("alluringvoice", "dazzlinggleam");
-        incompatible("taunt", "disable");
-        incompatible(Ids{"thunderwave", "toxic"}, Ids{"thunderwave", "willowisp"});
-        incompatible(Ids{"thunderwave", "toxic", "willowisp"}, "toxicspikes");
-        incompatible("nastyplot", Ids{"rockslide", "knockoff"});
-        incompatible("switcheroo", "fakeout");
-        incompatible("toxic", "clearsmog");
-        incompatible("healbell", "stealthrock");
-        incompatible("mirrorcoat", Ids{"hydropump", "bodypress"});
-
-        if (!contains(sp.types, "Ice")) incompatible("icebeam", "icywind");
-        incompatible("taunt", "encore");  // singles
-        if (!contains(sp.types, "Dark") && teraType != "Dark")
-            incompatible("knockoff", "suckerpunch");
-        if (!contains(abilities, "Prankster")) incompatible("thunderwave", "yawn");
-        if (sp.id == "barraskewda") {
-            incompatible(Ids{"psychicfangs", "throatchop"}, Ids{"poisonjab", "throatchop"});
-        }
-        if (sp.id == "quagsire") incompatible("spikes", "icebeam");
-        if (sp.id == "cyclizar") incompatible("taunt", "knockoff");
-        if (sp.id == "camerupt") incompatible("roar", "willowisp");
-        if (sp.id == "coalossal") incompatible("flamethrower", "overheat");
-    }
-
-    void add(const std::string& id) {
-        if (!contains(moves, id)) moves.push_back(id);
-        erase(pool, id);
-        counter = queryMoves(moves, sp, teraType, abilities, dex);
-        cull();
-    }
-
-    // The per-type enforcement checkers (moveEnforcementCheckers).
-    bool checker(const std::string& type) {
-        if (type == "Bug") {
-            return in(pool, "megahorn") || in(pool, "xscissor") ||
-                   (!counter.get("Bug") &&
-                    (contains(sp.types, "Electric") || contains(sp.types, "Psychic")));
-        }
-        if (type == "Dark") {
-            if (counter.get("Dark") < 2 && in(kPriorityPokemon, sp.id) && role == "Wallbreaker") {
-                return true;
-            }
-            return !counter.get("Dark");
-        }
-        if (type == "Grass") {
-            return !counter.get("Grass") &&
-                   (in(pool, "leafstorm") || sp.baseAtk >= 100 || contains(sp.types, "Electric") ||
-                    contains(abilities, "Seed Sower"));
-        }
-        if (type == "Ice") {
-            return in(pool, "freezedry") || in(pool, "blizzard") || !counter.get("Ice");
-        }
-        if (type == "Normal") return in(pool, "boomburst") || in(pool, "hypervoice");
-        if (type == "Poison") {
-            if (contains(sp.types, "Ground")) return false;
-            return !counter.get("Poison");
-        }
-        if (type == "Psychic") {
-            if (sp.id == "bruxish" && in(pool, "psychicfangs")) return true;
-            if (sp.id == "hoopaunbound" && in(pool, "psychic")) return true;
-            if (contains(sp.types, "Dark") || contains(sp.types, "Steel") ||
-                contains(sp.types, "Water")) {
-                return false;
-            }
-            return !counter.get("Psychic");
-        }
-        if (type == "Rock") return !counter.get("Rock") && sp.baseAtk >= 80;
-        if (type == "Steel") {
-            return !counter.get("Steel") &&
-                   (sp.baseAtk >= 90 || in(pool, "gigatonhammer") || in(pool, "makeitrain"));
-        }
-        if (type == "Water") return !counter.get("Water") && !contains(sp.types, "Ground");
-        // Dragon, Electric, Fairy, Fighting, Fire, Flying, Ghost, Ground
-        return !counter.get(type);
-    }
-
-    Ids stabMovesOf(const std::string& type) {
-        Ids out;
-        for (const auto& m : pool) {
-            const data::MoveData* md = dex.move(m);
-            if (!in(kNoStab, m) && hasPower(md, m) &&
-                moveType(m, md, sp, abilities, teraType) == type) {
-                out.push_back(m);
-            }
-        }
-        return out;
-    }
-
-    // randomMoveset: seeds (the revealed moves) go in first through the same
-    // add() so the culls see them, then the enforcement chain, then the
-    // random fill with MOVE_PAIRS.
-    Ids build(const Ids& seeds) {
-        counter = queryMoves(moves, sp, teraType, abilities, dex);
-        for (const auto& s : seeds) {
-            if (contains(moves, s)) continue;
-            if (in(pool, s)) {
-                add(s);
-            } else {
-                moves.push_back(s);  // outside the pool (relaxed role): kept, never culled
-                counter = queryMoves(moves, sp, teraType, abilities, dex);
-            }
-        }
-        cull();
-        if (full()) {
-            for (const auto& m : pool) {
-                if (!contains(moves, m)) moves.push_back(m);
-            }
-            pool.clear();
-            return moves;
-        }
-        if (role == "Tera Blast user" && in(pool, "terablast")) add("terablast");
-        if (in(pool, "facade") && contains(abilities, "Guts")) add("facade");
-        for (const char* m : {"nightshade", "revelationdance", "revivalblessing", "stickyweb"}) {
-            if (in(pool, m)) add(m);
-        }
-        if (role == "Bulky Support" && !team.defog && !team.rapidSpin) {
-            if (in(pool, "rapidspin")) add("rapidspin");
-            if (in(pool, "defog")) add("defog");
-        }
-        if (!team.screens && in(pool, "auroraveil")) add("auroraveil");
-        if (sp.types.size() == 1 && (sp.types[0] == "Normal" || sp.types[0] == "Fighting")) {
-            if (in(pool, "knockoff")) add("knockoff");
-        }
-        if (sp.id == "smeargle" && in(pool, "spore")) add("spore");
-        // STAB priority.
-        if (role == "Bulky Attacker" || role == "Bulky Setup" || role == "Wallbreaker" ||
-            in(kPriorityPokemon, sp.id)) {
-            Ids priorityMoves;
-            for (const auto& m : pool) {
-                const data::MoveData* md = dex.move(m);
-                if (!md) continue;
-                const std::string mt = moveType(m, md, sp, abilities, teraType);
-                if (contains(sp.types, mt) &&
-                    (md->priority > 0 ||
-                     (m == "grassyglide" && contains(abilities, "Grassy Surge"))) &&
-                    hasPower(md, m)) {
-                    priorityMoves.push_back(m);
-                }
-            }
-            if (!priorityMoves.empty()) add(sample(priorityMoves));
-        }
-        // STAB per type: the candidate list is built ONCE, the checker
-        // re-runs after every add (Normal's never looks at the counter, so
-        // every Normal STAB candidate goes in).
-        for (const auto& type : sp.types) {
-            Ids stab = stabMovesOf(type);
-            while (checker(type)) {
-                if (stab.empty()) break;
-                add(sampleNoReplace(stab));
-            }
-        }
-        // Tera STAB.
-        if (!counter.get("stabtera") && role != "Bulky Support") {
-            const Ids stab = stabMovesOf(teraType);
-            if (!stab.empty()) add(sample(stab));
-        }
-        // Any STAB at all.
-        if (!counter.get("stab")) {
-            Ids stab;
-            for (const auto& m : pool) {
-                const data::MoveData* md = dex.move(m);
-                if (!in(kNoStab, m) && hasPower(md, m) &&
-                    contains(sp.types, moveType(m, md, sp, abilities, teraType))) {
-                    stab.push_back(m);
-                }
-            }
-            if (!stab.empty()) add(sample(stab));
-        }
-        // Recovery.
-        if (role == "Bulky Support" || role == "Bulky Attacker" || role == "Bulky Setup") {
-            Ids rec;
-            for (const auto& m : pool) {
-                if (in(kRecovery, m)) rec.push_back(m);
-            }
-            if (!rec.empty()) add(sample(rec));
-        }
-        // AV Pivot.
-        if (role == "AV Pivot") {
-            Ids piv;
-            for (const auto& m : pool) {
-                if (m == "uturn" || m == "voltswitch") piv.push_back(m);
-            }
-            if (!piv.empty()) add(sample(piv));
-        }
-        // Setup: a non-Speed setup move first, else any.
-        if (role.find("Setup") != std::string::npos || role == "Tera Blast user") {
-            Ids nonSpeed, any;
-            for (const auto& m : pool) {
-                if (!in(kSetup, m)) continue;
-                any.push_back(m);
-                if (!in(kSpeedSetup, m)) nonSpeed.push_back(m);
-            }
-            if (!nonSpeed.empty()) {
-                add(sample(nonSpeed));
-            } else if (!any.empty()) {
-                add(sample(any));
-            }
-        }
-        // An attack outside the NO_STAB list when nothing damaging is in.
-        if (counter.damagingMoves == 0) {
-            Ids attacks;
-            for (const auto& m : pool) {
-                const data::MoveData* md = dex.move(m);
-                if (!in(kNoStab, m) && md && md->category != data::MoveCategory::Status) {
-                    attacks.push_back(m);
-                }
-            }
-            if (!attacks.empty()) add(sample(attacks));
-        }
-        // Coverage: a second attack of a different type.
-        if (role != "AV Pivot" && role != "Fast Support" && role != "Bulky Support" &&
-            counter.damagingMoves == 1) {
-            Ids cov;
-            for (const auto& m : pool) {
-                const data::MoveData* md = dex.move(m);
-                if (!in(kNoStab, m) && hasPower(md, m) &&
-                    moveType(m, md, sp, abilities, teraType) != counter.firstDamagingRawType) {
-                    cov.push_back(m);
-                }
-            }
-            if (!cov.empty()) add(sample(cov));
-        }
-        // Random fill, honoring MOVE_PAIRS.
-        while (moves.size() < 4 && !pool.empty()) {
-            if (full()) {
-                for (const auto& m : pool) {
-                    if (!contains(moves, m)) moves.push_back(m);
-                }
-                pool.clear();
-                break;
-            }
-            const std::string id = sample(pool);
-            add(id);
-            for (const auto& pr : kMovePairs) {
-                if (id == pr.first && in(pool, pr.second)) add(pr.second);
-                if (id == pr.second && in(pool, pr.first)) add(pr.first);
-            }
-        }
-        return moves;
-    }
-};
-
-}  // namespace gen
-
 // Species clause spans formes ("Zoroark-Hisui" vs "Zoroark") and sister
 // species (Chansey/Blissey): collapse a display name to its family key.
 std::string familyKey(const std::string& displayName) {
@@ -660,32 +99,6 @@ constexpr const char* kAllTypes[] = {
     "Normal", "Fire",    "Water", "Electric", "Grass", "Ice",    "Fighting", "Poison", "Ground",
     "Flying", "Psychic", "Bug",   "Rock",     "Ghost", "Dragon", "Dark",     "Steel",  "Fairy"};
 
-// The generator's per-role ability draw: getAbility's moves x team-details
-// rule chain, marginalized per role into data/gen9_role_abilities.json
-// (tools/js/gen_sample.js); uniform where the table has nothing.
-std::string drawAbility(const data::RandbatsRole& role, std::mt19937& rng) {
-    if (role.abilities.empty()) return "";
-    if (role.abilityWeights.size() == role.abilities.size()) {
-        std::discrete_distribution<size_t> dist(role.abilityWeights.begin(),
-                                                role.abilityWeights.end());
-        return util::toId(role.abilities[dist(rng)]);
-    }
-    return util::toId(
-        role.abilities[std::uniform_int_distribution<size_t>(0, role.abilities.size() - 1)(rng)]);
-}
-
-// P(this ability | role): the table's weight, else 1/|abilities|.
-double abilityProb(const data::RandbatsRole& role, const std::string& abilityId) {
-    double total = 0, hit = 0;
-    for (size_t i = 0; i < role.abilities.size(); ++i) {
-        const double w =
-            role.abilityWeights.size() == role.abilities.size() ? role.abilityWeights[i] : 1.0;
-        total += w;
-        if (util::toId(role.abilities[i]) == abilityId) hit += w;
-    }
-    return total > 0 ? hit / total : 1.0;
-}
-
 // The generated-item evidence roleCompatible reads.
 const std::string& generatedItemOf(const ObservedPokemon& mon) {
     static const std::string none;
@@ -693,6 +106,30 @@ const std::string& generatedItemOf(const ObservedPokemon& mon) {
            : mon.itemSwapped         ? none
            : !mon.item.empty()       ? mon.item
                                      : mon.lastItem;
+}
+
+// What the entry hazards say about an unknown item: 1 = it holds Heavy-Duty
+// Boots, -1 = it does not, 0 = nothing. Entering over our hazards without a
+// chip means Boots (barring Magic Guard); a chip rules them out. Spikes miss an
+// ungrounded arrival, Stealth Rock chips everything (S13).
+int bootsRead(const ObservedPokemon& mon, const std::vector<std::string>& items,
+              const std::vector<std::string>& abilities, const data::Dex& dex) {
+    // A consumed or knocked-off item is not re-pinned as held (S6).
+    if (!mon.item.empty() || !mon.lastItem.empty()) return 0;
+    if (mon.tookEntryHazardDamage) return -1;
+    if (!mon.enteredWithHazards || !contains(items, "heavydutyboots") ||
+        containsId(abilities, "magicguard")) {
+        return 0;
+    }
+    bool grounded = !containsId(abilities, "levitate") && !contains(items, "airballoon");
+    if (const data::Species* sp = dex.species(mon.species)) {
+        for (const data::Type t : sp->types) grounded = grounded && t != data::Type::Flying;
+    }
+    return mon.enteredWithStealthRock || grounded ? 1 : 0;
+}
+
+bool isChoice(const std::string& item) {
+    return item == "choiceband" || item == "choicespecs" || item == "choicescarf";
 }
 
 double binomial(int n, int k) {
@@ -704,7 +141,8 @@ double binomial(int n, int k) {
 
 // P(reveals | role): the chance the generator's 4-set from this role's
 // n-move pool contains the k revealed moves (C(n-k, 4-k) / C(n, 4), 1 for a
-// pool of 4), times the ability / item / tera reveal probabilities. Enforcement
+// pool of 4), times the tera reveal's. (What the ability and item say is
+// measured by the draw itself, sampleRevealedSet.) Enforcement
 // makes the true move term non-uniform; this is the documented approximation
 // the weighted-worlds average uses (docs/internal/architecture-review Phase 2b).
 double revealLikelihood(const data::RandbatsRole& role, const ObservedPokemon& mon) {
@@ -715,40 +153,11 @@ double revealLikelihood(const data::RandbatsRole& role, const ObservedPokemon& m
     }
     double p = 1.0;
     if (n > 4 && k > 0) p *= binomial(n - k, 4 - k) / binomial(n, 4);
-    if (!mon.ability.empty() && containsId(role.abilities, mon.ability)) {
-        p *= abilityProb(role, mon.ability);
-    }
-    const std::string& item = generatedItemOf(mon);
-    if (!item.empty() && containsId(role.items, item)) p /= static_cast<double>(role.items.size());
     if (!mon.teraType.empty() && contains(role.teraTypes, mon.teraType) &&
         !role.teraTypes.empty()) {
         p /= static_cast<double>(role.teraTypes.size());
     }
     return p;
-}
-
-gen::SpeciesInfo speciesInfo(const std::string& species, const data::Dex& dex) {
-    gen::SpeciesInfo sp;
-    sp.name = species;
-    sp.id = util::toId(species);
-    if (const data::Species* s = dex.species(species)) {
-        sp.name = s->name;
-        sp.id = util::toId(s->name);
-        sp.types = s->types.names();
-        sp.baseAtk = s->baseStats.atk;
-    }
-    return sp;
-}
-
-// The generator's moveset for one role (see gen::Builder): `seed` holds the
-// revealed moves, which go in first so every cull sees them.
-std::vector<std::string> drawRoleMoves(const std::string& species, const data::RandbatsRole& role,
-                                       const std::vector<std::string>& seed,
-                                       const std::string& teraType, const TeamDetails& team,
-                                       const data::Dex& dex, std::mt19937& rng) {
-    const gen::SpeciesInfo sp = speciesInfo(species, dex);
-    gen::Builder b{sp, role.abilities, teraType, role.name, team, dex, rng, {}, role.moves, {}};
-    return b.build(seed);
 }
 
 // A revealed move whose self-initiated clicks (BattleState's moveUses ledger)
@@ -853,31 +262,17 @@ PredictedSet predictSet(const ObservedPokemon& mon, const data::Dex& dex) {
     if (!mon.item.empty()) predicted.possibleItems = {mon.item};
     if (!mon.teraType.empty()) predicted.possibleTeraTypes = {mon.teraType};
 
-    // Heavy-Duty Boots inference from hazard chip (foul-play's trick): entering
-    // over our hazards without taking chip means Boots (barring Magic Guard);
-    // taking chip rules Boots out. Only while the item is UNKNOWN: a consumed
-    // or knocked-off item (lastItem) is not re-pinned as held (S6). And only
-    // when the hazards could have chipped it at all (S13): Spikes miss an
-    // ungrounded arrival -- Flying type, a possible Levitate or Air Balloon --
-    // while Stealth Rock chips everything.
-    if (mon.item.empty() && mon.lastItem.empty()) {
-        if (mon.tookEntryHazardDamage) {
-            predicted.possibleItems.erase(
-                std::remove(predicted.possibleItems.begin(), predicted.possibleItems.end(),
-                            std::string("heavydutyboots")),
-                predicted.possibleItems.end());
-        } else if (mon.enteredWithHazards && contains(predicted.possibleItems, "heavydutyboots") &&
-                   !containsId(predicted.possibleAbilities, "magicguard")) {
-            bool grounded = true;
-            if (const data::Species* sp = dex.species(mon.species)) {
-                for (const data::Type t : sp->types) grounded = grounded && t != data::Type::Flying;
-            }
-            if (containsId(predicted.possibleAbilities, "levitate")) grounded = false;
-            if (contains(predicted.possibleItems, "airballoon")) grounded = false;
-            if (mon.enteredWithStealthRock || grounded) {
-                predicted.possibleItems = {"heavydutyboots"};
-            }
-        }
+    const int boots = bootsRead(mon, predicted.possibleItems, predicted.possibleAbilities, dex);
+    auto& items = predicted.possibleItems;
+    if (boots > 0) {
+        items = {"heavydutyboots"};
+    } else if (mon.item.empty() && mon.lastItem.empty()) {
+        items.erase(std::remove_if(items.begin(), items.end(),
+                                   [&](const std::string& i) {
+                                       return (boots < 0 && i == "heavydutyboots") ||
+                                              (mon.noChoiceItem && isChoice(i));
+                                   }),
+                    items.end());
     }
 
     // A known Choice item locks them into their last-used move until they
@@ -944,12 +339,11 @@ SampledOpponent sampleRoleSet(const std::string& species, const data::RandbatsRo
     }
     mon.role = role.name;
     mon.teraType = teraType;
-    mon.moves = drawRoleMoves(species, role, seed, teraType, team, dex, rng);
-    mon.ability = drawAbility(role, rng);
-    if (!role.items.empty()) {
-        mon.item = util::toId(
-            role.items[std::uniform_int_distribution<size_t>(0, role.items.size() - 1)(rng)]);
-    }
+    GeneratedSet set = generateSet(species, role, seed, "", teraType, team, dex, rng);
+    mon.moves = std::move(set.moves);
+    mon.ability = std::move(set.ability);
+    mon.item = std::move(set.item);
+    mon.stats = generatedStats(species, mon.level, mon.moves, mon.ability, mon.item, dex);
     return mon;
 }
 
@@ -957,6 +351,14 @@ void noteTeamDetails(TeamDetails& team, const std::vector<std::string>& moves,
                      const std::string& abilityId, const std::string& speciesId,
                      const std::string& role) {
     const auto hasMove = [&](const char* m) { return contains(moves, m); };
+    if (abilityId == "drizzle" || hasMove("raindance")) team.rain = true;
+    if (abilityId == "drought" || abilityId == "orichalcumpulse" || hasMove("sunnyday")) {
+        team.sun = true;
+    }
+    if (abilityId == "sandstream") team.sand = true;
+    if (abilityId == "snowwarning" || hasMove("snowscape") || hasMove("chillyreception")) {
+        team.snow = true;
+    }
     if (hasMove("healbell")) team.statusCure = true;
     if (hasMove("spikes") || hasMove("ceaselessedge")) ++team.spikes;
     if (hasMove("toxicspikes") || abilityId == "toxicdebris") team.toxicSpikes = true;
@@ -976,6 +378,7 @@ void noteTeamDetails(TeamDetails& team, const std::vector<std::string>& moves,
 TeamDetails teamDetailsOf(const std::vector<ObservedPokemon>& revealed,
                           const ObservedPokemon* except) {
     TeamDetails team;
+    team.lead = !revealed.empty() && except == &revealed.front();  // no team preview
     for (const auto& mon : revealed) {
         if (&mon == except) continue;
         noteTeamDetails(team, mon.moves, mon.ability, util::toId(mon.species), "");
@@ -998,19 +401,59 @@ SampledRevealed sampleRevealedSet(const ObservedPokemon& mon, const data::Dex& d
             *compatible[std::uniform_int_distribution<size_t>(0, compatible.size() - 1)(rng)];
         out.role = role.name;
         out.likelihood = revealLikelihood(role, mon);
-        // The generator's own moveset builder, seeded with the reveals; the
-        // tera type only constrains it once revealed (unrevealed tera is
-        // sampled separately per world). The sim tracks a Choice lock itself,
-        // so the full set is drawn even while locked.
+        // The generator's own builder, seeded with the reveals; the tera type
+        // only constrains it once revealed (unrevealed tera is sampled
+        // separately per world). The sim tracks a Choice lock itself, so the
+        // full set is drawn even while locked.
         const TeamDetails none;
-        out.moves = drawRoleMoves(mon.species, role, mon.moves, mon.teraType, team ? *team : none,
-                                  dex, rng);
-        if (out.ability.empty()) out.ability = drawAbility(role, rng);
-        // A knocked-off / consumed item is gone: never re-issue one.
-        if (out.item.empty() && mon.lastItem.empty() && !role.items.empty()) {
-            out.item = util::toId(
-                role.items[std::uniform_int_distribution<size_t>(0, role.items.size() - 1)(rng)]);
+        std::vector<std::string> roleItems;
+        for (const auto& i : role.items) roleItems.push_back(util::toId(i));
+        const std::string& knownItem = generatedItemOf(mon);
+        const bool itemCounts = !knownItem.empty() && contains(roleItems, knownItem);
+        const bool abilityCounts = !mon.ability.empty() && role.abilities.size() > 1 &&
+                                   containsId(role.abilities, mon.ability);
+        const int boots = bootsRead(mon, roleItems, role.abilities, dex);
+        const bool noChoice = mon.noChoiceItem && knownItem.empty();
+        const auto fits = [&](const GeneratedSet& g) {
+            if (abilityCounts && g.ability != mon.ability) return false;
+            if (itemCounts) return g.item == knownItem;
+            if (boots > 0) return g.item == "heavydutyboots";
+            return !(boots < 0 && g.item == "heavydutyboots") && !(noChoice && isChoice(g.item));
+        };
+        // The item follows from the moves, so an item seen (or ruled out) says
+        // which moves it has: draw several and keep one that agrees. The share
+        // that does is how well this role explains it.
+        const bool evidence = itemCounts || abilityCounts || boots != 0 || noChoice;
+        const int tries = evidence ? 12 : 1;
+        GeneratedSet kept;
+        int agreeing = 0;
+        for (int i = 0; i < tries; ++i) {
+            GeneratedSet g = generateSet(mon.species, role, mon.moves, mon.ability, mon.teraType,
+                                         team ? *team : none, dex, rng);
+            const bool ok = !evidence || fits(g);
+            if (ok) ++agreeing;
+            // Each agreeing draw is equally likely to be the one kept.
+            if (i == 0 || (ok && std::uniform_int_distribution<int>(1, agreeing)(rng) == 1)) {
+                kept = std::move(g);
+            }
         }
+        if (evidence) out.likelihood *= (agreeing + 0.25) / (tries + 0.5);
+        out.moves = std::move(kept.moves);
+        if (out.ability.empty()) out.ability = kept.ability;
+        // A knocked-off / consumed item is gone: never re-issue one.
+        if (out.item.empty() && mon.lastItem.empty()) {
+            out.item = boots > 0 ? "heavydutyboots" : kept.item;
+            if (agreeing == 0 && (boots < 0 || noChoice)) {
+                for (const auto& i : roleItems) {
+                    if (!(boots < 0 && i == "heavydutyboots") && !(noChoice && isChoice(i))) {
+                        out.item = i;
+                    }
+                }
+            }
+            out.itemless = out.item.empty();
+        }
+        out.stats = generatedStats(mon.species, mon.level(), out.moves, out.ability,
+                                   knownItem.empty() ? out.item : knownItem, dex);
     }
     // Same single-source exhaustion filter as predictSet (see
     // dropExhaustedMoves): a drawn set must not contain a move the ledger
@@ -1024,7 +467,7 @@ std::vector<std::string> sampleRoleMoves(const ObservedPokemon& mon, const data:
                                          const TeamDetails* team) {
     const TeamDetails none;
     std::vector<std::string> moves =
-        drawRoleMoves(mon.species, role, mon.moves, mon.teraType, team ? *team : none, dex, rng);
+        generateMoves(mon.species, role, mon.moves, mon.teraType, team ? *team : none, dex, rng);
     dropExhaustedMoves(moves, mon, dex);
     return moves;
 }
@@ -1186,7 +629,8 @@ std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>
                 *formes[std::uniform_int_distribution<size_t>(0, formes.size() - 1)(rng)];
             const data::RandbatsSet& set = kv.second;
             const data::Species* sp = dex.species(kv.first);
-            if (!sp) continue;
+            // (Greninja's entry carries the Battle Bond role: see Dex::load.)
+            if (!sp || kv.first == "greninjabond") continue;
             const std::string id = util::toId(sp->name);
             // Ogerpon / Terapagos count as Tera Blast users.
             if ((id == "ogerpon" || id == "ogerponhearthflame" || id == "terapagos") &&
@@ -1239,10 +683,6 @@ std::vector<SampledOpponent> sampleHiddenTeam(const std::vector<ObservedPokemon>
         }
     }
     return out;
-}
-
-bool countsTowardStabRules(const std::string& moveId) {
-    return !gen::in(gen::kNoStab, moveId);
 }
 
 }  // namespace battle

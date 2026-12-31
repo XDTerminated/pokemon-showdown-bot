@@ -317,6 +317,14 @@ inline bool statusMoveFails(const SimState& s, bool ours, data::MoveId moveId,
     }
     if (isOncePerStayMove(moveId) && contains(user.usedOnceMoves, moveId)) return true;
     if (moveId == "destinybond" && user.destinyBond) return true;  // never twice in a row
+    if (moveId == "healingwish" || moveId == "lunardance") {
+        // Nobody left to receive it.
+        bool bench = atkSide.hiddenCount > 0;
+        for (size_t i = 0; i < atkSide.mons.size(); ++i) {
+            bench = bench || (i != atkSide.active && !atkSide.mons[i].fainted());
+        }
+        if (!bench) return true;
+    }
     if (moveId == "magnetrise" && user.c.magnetRise) return true;
     if (moveId == "bellydrum" && (user.c.hpPercent <= 50 || user.c.boosts.atk >= 6)) return true;
     if (moveId == "filletaway" && user.c.hpPercent <= 50) return true;

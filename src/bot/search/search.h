@@ -114,6 +114,9 @@ inline bool isDrainSustainedRecovery(const data::MoveData* md, int offensiveStag
 }
 
 // One Pokémon inside the simulated battle.
+// SimMon::partialTrapBy of a mon that trapped itself (No Retreat).
+inline constexpr int kTrappedSelf = -2;
+
 struct SimMon {
     battle::calc::Combatant c;  // stats/types/tera/status/hp/boosts/ability/item
     data::MoveList moves;       // usable move ids (ours: real; theirs: predicted / root union)
@@ -291,6 +294,8 @@ struct SimSide {
     int auroraVeilTurns = 0;
     // Healing Wish / Lunar Dance: the next mon to enter is fully healed.
     bool healingWishPending = false;
+    // Shed Tail at the root: the next mon to enter stands behind a Substitute.
+    bool shedTailPending = false;
     // A living active owes a replacement (our own pivot move, asked at the
     // root): the side's next decision is who comes in, like after a faint.
     bool mustReplace = false;
@@ -404,6 +409,9 @@ struct RootContext {
     // Mid-turn pivot: their move is already chosen, so at the root they may
     // not switch.
     bool themMustMove = false;
+    // The request says we are trapped: no switching this turn. Later turns
+    // follow the trap the state knows about.
+    bool trappedNow = false;
     bool ourPuct = false;   // gate_our_puct: OUR tree picks explore as tightly as theirs
     // gate_root_centre: how much of the root's own eval a leaf is measured
     // against. 1 = every root starts near 0.5 however lost or won it is;
@@ -569,7 +577,10 @@ struct ForcedClick {
 // EV-smeared; Protect success IS enumerated via ForcedClick::blocked.
 // themFirstOnTie flips the deterministic speed-tie order so the solver can
 // branch the tie itself.
-[[nodiscard]] SimState simulateTurnForced(const SimState& s, const Action& ours,
+[[nodiscard]] SimState simulateFirstClick(const SimState& s, const Action& ours, const Action& theirs,
+                            const ForcedClick* oursF, const ForcedClick* theirsF,
+                            const data::Dex& dex, bool themFirstOnTie);
+SimState simulateTurnForced(const SimState& s, const Action& ours,
                                           const Action& theirs, const ForcedClick& oursF,
                                           const ForcedClick& theirsF, const data::Dex& dex,
                                           bool themFirstOnTie = false);

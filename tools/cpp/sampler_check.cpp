@@ -20,7 +20,7 @@
 //      own sample never shows the predicate for that role;
 //   2. per-role move frequency deviation: max |P_bot(move) - P_gen(move)|
 //      over moves, summarized as a distribution over roles;
-//   3. per-role ability frequency deviation the same way.
+//   3. per-role ability and item frequency deviation the same way.
 //
 // Roles whose generator sets carry a move outside the data file's pool (the
 // bot's data comes from Showdown's upstream sets.json, the server's from its
@@ -117,8 +117,8 @@ int main(int argc, char** argv) {
         unseenPair = 0;
     std::map<std::string, int> byPredicate;
     std::map<std::string, int> unseenPairExamples;  // "species/role: a+b" -> count
-    std::vector<double> moveDev, abilityDev;
-    std::vector<std::pair<double, std::string>> worstMove;
+    std::vector<double> moveDev, abilityDev, itemDev;
+    std::vector<std::pair<double, std::string>> worstMove, worstItems;
     nlohmann::json perRole = nlohmann::json::array();
 
     for (const auto& [sid, roles] : sets.items()) {
@@ -149,7 +149,7 @@ int main(int argc, char** argv) {
             }
             // Generator marginals, pair table, and the predicates the
             // generator itself produces for this role.
-            std::map<std::string, double> genMove, genAbility;
+            std::map<std::string, double> genMove, genAbility, genItem;
             std::set<std::pair<std::string, std::string>> pairs;
             std::set<std::string> genPredicates;
             bool poolMismatch = false;
@@ -171,6 +171,7 @@ int main(int argc, char** argv) {
                         pairs.insert({moves[i], moves[j]});
                     }
                 }
+                genItem[util::toId(s["i"].get<std::string>())] += 1.0 / list.size();
                 genAbility[util::toId(s["a"].get<std::string>())] += 1.0 / list.size();
             }
             if (poolMismatch) {
@@ -178,7 +179,7 @@ int main(int argc, char** argv) {
                 continue;
             }
             // Bot draws.
-            std::map<std::string, double> botMove, botAbility;
+            std::map<std::string, double> botMove, botAbility, botItem;
             int roleImpossible = 0;
             for (int d = 0; d < draws; ++d) {
                 const data::RandbatsRole* role =
@@ -216,6 +217,7 @@ int main(int argc, char** argv) {
                     ++roleImpossible;
                 }
                 botAbility[mon.ability] += 1.0 / draws;
+                botItem[mon.item] += 1.0 / draws;
             }
             double md = 0, ad = 0;
             std::string worstId;
@@ -233,6 +235,16 @@ int main(int argc, char** argv) {
                 }
             }
             for (const auto& [a, p] : genAbility) ad = std::max(ad, std::fabs(p - botAbility[a]));
+            double id = 0;
+            std::string worstItem;
+            for (const auto* side : {&genItem, &botItem}) {
+                for (const auto& [i, p] : *side) {
+                    const double dv = std::fabs(genItem[i] - botItem[i]);
+                    if (dv > id) id = dv, worstItem = i;
+                }
+            }
+            itemDev.push_back(id);
+            worstItems.push_back({id, sid + "/" + roleName + ": " + worstItem});
             moveDev.push_back(md);
             abilityDev.push_back(ad);
             worstMove.push_back({md, sid + "/" + roleName + ": " + worstId});
@@ -247,7 +259,9 @@ int main(int argc, char** argv) {
     }
     std::sort(moveDev.begin(), moveDev.end());
     std::sort(abilityDev.begin(), abilityDev.end());
+    std::sort(itemDev.begin(), itemDev.end());
     std::sort(worstMove.rbegin(), worstMove.rend());
+    std::sort(worstItems.rbegin(), worstItems.rend());
     const auto q = [](const std::vector<double>& v, double f) {
         return v.empty() ? 0.0 : v[std::min(v.size() - 1, static_cast<size_t>(f * v.size()))];
     };
@@ -262,6 +276,11 @@ int main(int argc, char** argv) {
                 q(moveDev, 0.5), q(moveDev, 0.9), q(moveDev, 1.0));
     std::printf("ability-frequency max deviation per role: median %.3f  p90 %.3f  max %.3f\n",
                 q(abilityDev, 0.5), q(abilityDev, 0.9), q(abilityDev, 1.0));
+    std::printf("item-frequency max deviation per role: median %.3f  p90 %.3f  max %.3f\n",
+                q(itemDev, 0.5), q(itemDev, 0.9), q(itemDev, 1.0));
+    for (size_t i = 0; i < std::min<size_t>(15, worstItems.size()); ++i) {
+        std::printf("  %.3f %s\n", worstItems[i].first, worstItems[i].second.c_str());
+    }
     std::printf("worst move deviations:\n");
     for (size_t i = 0; i < std::min<size_t>(15, worstMove.size()); ++i) {
         std::printf("  %.3f %s\n", worstMove[i].first, worstMove[i].second.c_str());

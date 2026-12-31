@@ -78,7 +78,7 @@ calc::Combatant observedCombatant(const ObservedPokemon& p, const Boosts& boosts
     if (!p.typesOverride.empty()) c.types = data::TypeList(p.typesOverride);
     c.itemGone = p.item.empty() && !p.lastItem.empty();
     if (p.active && p.boosterPoppedThisStay) c.boosterActivated = true;
-    if (c.hpPercent < 100) c.disguiseBusted = true;
+    c.disguiseBusted = calc::shieldBroken(c);
     c.proteanUsed = !p.typesOverride.empty();
     c.timesAttacked = p.timesAttacked;
     return c;
@@ -301,7 +301,7 @@ void BeliefTracker::onMoveLine(const protocol::Message& msg, const BattleState& 
     d.ability = slot->ability;
     d.item = slot->item;
     d.itemGone = slot->item.empty();
-    if (ourHp_ < 100) d.disguiseBusted = true;
+    d.disguiseBusted = calc::shieldBroken(d);
     if (!state.ourTypesOverride().empty()) {
         d.types = data::TypeList(state.ourTypesOverride());
         d.proteanUsed = true;

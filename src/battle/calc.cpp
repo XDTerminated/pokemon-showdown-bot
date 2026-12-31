@@ -171,7 +171,8 @@ void hashCombatant(KeyMixer& k, const Combatant& c, int hpWord) {
                            field(c.proteanUsed, 1, 4) | field(c.lastMoveFailed, 1, 5) |
                            field(c.statsLoweredThisTurn, 1, 6) | field(c.slowStartDone, 1, 7) |
                            field(c.flashFire, 1, 8) | field(c.charged, 1, 9) |
-                           field(c.glaiveRush, 1, 10) | field(c.magnetRise, 1, 11);
+                           field(c.glaiveRush, 1, 10) | field(c.magnetRise, 1, 11) |
+                           field(c.paradoxStat, 3, 12);
     k.pair(field(c.species.h, 32, 0) | field(c.item.h, 32, 32),
            field(c.ability.h, 32, 0) | types << 32);
     k.pair(field(c.stats.hp, 32, 0) | field(c.stats.atk, 32, 32),
@@ -283,25 +284,38 @@ data::ItemId heldItem(const Combatant& c) {
     return c.itemGone ? data::ItemId() : c.item;
 }
 
-// The boosted stat is the highest raw stat, first in atk/def/spa/spd/spe
-// order on ties (the sim's getBestStat, strict >).
+// `paradoxStat` when the activation was seen, else the pick it would make now.
 std::string paradoxBoostedStat(const Combatant& mon, data::Weather weather, data::Terrain terrain) {
+    const int pick = paradoxPick(mon, weather, terrain);
+    if (pick == 0) return "";
+    static const char* const kNames[5] = {"atk", "def", "spa", "spd", "spe"};
+    return kNames[(mon.paradoxStat > 0 ? mon.paradoxStat : pick) - 1];
+}
+
+}  // namespace
+
+int paradoxPick(const Combatant& mon, data::Weather weather, data::Terrain terrain) {
     const bool booster =
         (heldItem(mon) == "boosterenergy" || mon.boosterActivated) &&
         (mon.ability.empty() || mon.ability == "protosynthesis" || mon.ability == "quarkdrive");
     const bool proto = mon.ability == "protosynthesis" && weather == data::Weather::SunnyDay;
     const bool quark = mon.ability == "quarkdrive" && terrain == data::Terrain::Electric;
-    if (!booster && !proto && !quark) return "";
-    const int vals[5] = {mon.stats.atk, mon.stats.def, mon.stats.spa, mon.stats.spd, mon.stats.spe};
-    static const char* const kNames[5] = {"atk", "def", "spa", "spd", "spe"};
+    if (!booster && !proto && !quark) return 0;
+    const int raw[5] = {mon.stats.atk, mon.stats.def, mon.stats.spa, mon.stats.spd, mon.stats.spe};
+    const int stages[5] = {mon.boosts.atk, mon.boosts.def, mon.boosts.spa, mon.boosts.spd,
+                           mon.boosts.spe};
     int best = 0;
-    for (int i = 1; i < 5; ++i) {
-        if (vals[i] > vals[best]) best = i;
+    int bestValue = 0;
+    // First in this order on ties (server getBestStat, strict >).
+    for (int i = 0; i < 5; ++i) {
+        const int value = static_cast<int>(raw[i] * boostMultiplier(stages[i]));
+        if (value > bestValue) {
+            best = i;
+            bestValue = value;
+        }
     }
-    return kNames[best];
+    return best + 1;
 }
-
-}  // namespace
 
 Stats estimateRandbatsStats(const data::BaseStats& base, int level) {
     return estimateRandbatsStats(base, level, data::RandbatsRole{});
@@ -467,6 +481,11 @@ data::Type resolveMoveType(const data::MoveData& move, const Combatant& attacker
 }
 
 }  // namespace
+
+bool shieldBroken(const Combatant& mon) {
+    const std::string& s = mon.species.str();
+    return data::containsStr(s, "-Busted") || data::containsStr(s, "-Noice");
+}
 
 data::Type effectiveMoveType(const data::MoveData& move, const Combatant& attacker,
                              data::Weather weather) {

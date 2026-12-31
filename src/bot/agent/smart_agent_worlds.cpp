@@ -88,6 +88,16 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             mon.c.item = drawn.item;
             mon.itemPessimistic = false;
         }
+        if (drawn.itemless && obs.item.empty() && !mon.c.itemGone) {
+            mon.c.item = "";
+            mon.c.itemGone = true;
+            mon.itemPessimistic = false;
+        }
+        // No Speed with Trick Room, no Attack without a physical move ...
+        if (drawn.stats.hp > 0) {
+            mon.c.stats = battle::generatedStats(mon.c.species.str(), mon.c.level, drawn.moves,
+                                                 mon.c.ability.str(), mon.c.item.str(), dex_);
+        }
         // World-local Choice lock: a world that drew a Choice item for the
         // active is locked into the move it already clicked this stay; a
         // world that drew Boots for the same reveals keeps the full set. The
@@ -167,7 +177,9 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             zoro.c.level = zset->level;
             zoro.c.species = zs->name;
             zoro.c.types = zs->types;
-            zoro.c.stats = battle::calc::estimateRandbatsStats(zs->baseStats, zset->level);
+            zoro.c.stats = drawn.stats.hp > 0
+                               ? drawn.stats
+                               : battle::calc::estimateRandbatsStats(zs->baseStats, zset->level);
             zoro.c.nfe = zs->nfe;
             zoro.c.weightKg = zs->weightkg;
             zoro.c.ability = "illusion";
@@ -211,12 +223,13 @@ search::SimState SmartAgent::sampleWorld(const search::SimState& sim,
             m.c.species = hm.species;
             if (const data::Species* sp = dex_.species(hm.species)) {
                 m.c.types = sp->types;
-                m.c.stats = battle::calc::estimateRandbatsStats(sp->baseStats, hm.level);
+                m.c.stats = hm.stats;
                 m.c.nfe = sp->nfe;
                 m.c.weightKg = sp->weightkg;
             }
             m.c.ability = hm.ability;
             m.c.item = hm.item;
+            m.c.itemGone = hm.item.empty();
             m.pendingTeraType = data::typeFromName(hm.teraType);
             m.moves = hm.moves;
             if (ctx) {
