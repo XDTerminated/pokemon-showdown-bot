@@ -1,5 +1,6 @@
 // MCTS engine sanity: policy prefers the winning line, budget respected.
 #include "bot/search/mcts.h"
+#include "bot/search/net_features.h"
 
 #include <chrono>
 #include <cmath>
@@ -385,6 +386,37 @@ int main(int argc, char** argv) {
             CHECK(std::abs(visits - 800.0) < 1e-9);
             CHECK(st.illegalPicks == 0);
         }
+    }
+
+    // --- netInput: the two sides trade places with the board, the bench order
+    // survives an active that is not first, a fainted mon leaves no trace. ---
+    {
+        search::SimState s;
+        s.us.mons.push_back(makeMon(dex, "Slowbro", 80, {"scald"}));
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "swordsdance"}));
+        s.us.active = 1;
+        s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm", "earthpower"}));
+        s.them.mons.push_back(makeMon(dex, "Slowbro", 80, {"scald"}));
+        s.them.mons[1].c.hpPercent = 0;
+        s.them.cond.stealthRock = true;
+        const auto vocab = search::NetVocab::fromDex(dex);
+        search::NetInput a, b;
+        search::netInput(s, dex, vocab, a);
+        search::SimState swapped = s;
+        std::swap(swapped.us, swapped.them);
+        search::netInput(swapped, dex, vocab, b);
+        for (size_t i = 0; i < 6; ++i) {
+            CHECK(a.ids[i] == b.ids[i + 6] && a.mon[i] == b.mon[i + 6] && a.pair[i] == b.pair[i + 6]);
+            CHECK(a.ids[i + 6] == b.ids[i] && a.mon[i + 6] == b.mon[i] && a.pair[i + 6] == b.pair[i]);
+        }
+        CHECK(a.side[0] == b.side[1] && a.side[1] == b.side[0] && a.field == b.field);
+        CHECK(a.side[1][0] == 1.0f && a.side[0][0] == 0.0f);
+        CHECK(a.team[0] == 1 && a.team[1] == 0 && a.team[2] == -1);
+        CHECK(vocab.species[a.ids[0][0]] == "garchomp" && vocab.moves[a.ids[0][3]] == "earthquake");
+        CHECK(a.team[7] == -1 && a.ids[7][0] == 0 && a.mon[7][0] == 0.0f && a.pair[0][1][0] == 0.0f);
+        CHECK(a.pair[0][0][0] > 1.0f);  // Earthquake into Heatran
+        CHECK(vocab.speciesOf("Terapagos-Terastal") == vocab.speciesOf("Terapagos") &&
+              vocab.speciesOf("Terapagos") > 0);
     }
 
     return finishSuite("mcts");

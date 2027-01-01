@@ -5,6 +5,7 @@
 #include <random>
 
 #include "bot/search/learned_eval.h"
+#include "bot/search/value_net.h"
 #include "bot/search/search_internal.h"
 
 namespace bot::search {
@@ -705,6 +706,7 @@ double evaluate(const SimState& s, const data::Dex& dex, const RootContext& ctx)
         settleFutureSight(landed, dex);
         return evaluate(landed, dex, ctx);
     }
+    if (ctx.net && s.us.hiddenCount == 0 && s.them.hiddenCount == 0) return ctx.net->score(s, dex);
     if (ctx.learnedEval && s.us.hiddenCount == 0 && s.them.hiddenCount == 0) {
         return ctx.planEval ? planEval(s, dex) : learnedEval(s, dex);
     }

@@ -272,6 +272,7 @@ void SmartAgent::applyGates(search::RootContext& ctx) const {
     ctx.rootExplore = gates_.rootExplore;
     ctx.rootCentre = gates_.rootCentre;
     ctx.learnedEval = gates_.learnedEval;
+    ctx.net = gates_.net.get();
     ctx.planEval = gates_.planEval;
     ctx.puct = gates_.puct;
     ctx.fpu = gates_.fpu;

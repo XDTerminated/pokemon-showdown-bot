@@ -85,6 +85,8 @@ add_library(bot_core STATIC
     src/bot/search/mcts.cpp
     src/bot/search/search.cpp
     src/bot/search/learned_eval.cpp
+    src/bot/search/net_features.cpp
+    src/bot/search/value_net.cpp
     src/bot/search/search_sim.cpp
     src/data/dex.cpp
     src/data/ids.cpp
@@ -190,6 +192,8 @@ target_link_libraries(sampler-check PRIVATE bot_core)
 
 # Step 8 measurement tools: the full-game self-play driver (regression gate;
 # `--quick` is the ctest smoke) and the turn-model fidelity tool.
+add_executable(net-check tools/cpp/net_check.cpp)
+target_link_libraries(net-check PRIVATE bot_core)
 add_executable(selfplay tools/cpp/selfplay.cpp)
 target_link_libraries(selfplay PRIVATE bot_core)
 add_test(NAME selfplay-smoke COMMAND selfplay --data ${CMAKE_SOURCE_DIR}/data --quick)

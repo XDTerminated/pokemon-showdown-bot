@@ -65,6 +65,9 @@ Config Config::load(const std::string& path) {
     cfg.gates.rootCentre = j.value("gate_root_centre", 1.0);
     cfg.gates.rootExplore = j.value("gate_root_explore", false);
     cfg.gates.sleepOdds = j.value("gate_sleep_odds", false);
+    if (const std::string net = j.value("gate_net_eval", ""); !net.empty()) {
+        cfg.gates.net = bot::search::ValueNet::load(net);
+    }
     cfg.gates.planEval = j.value("gate_plan_eval", false);
     cfg.gates.puct = j.value("gate_puct", 1.25);
     cfg.gates.fpu = j.value("gate_fpu", -1.0);
@@ -144,6 +147,7 @@ static const char* const kKnownKeys[] = {
     "gate_search_replacement",
     "gate_visit_pick",
     "gate_solver_depth",
+    "gate_net_eval",
     "gate_plan_eval",
     "gate_puct",
     "gate_fpu",

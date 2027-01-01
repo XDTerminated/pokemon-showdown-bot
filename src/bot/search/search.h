@@ -267,6 +267,8 @@ inline void seedFieldCounters(SimMon& m) {
     }
 }
 
+class ValueNet;
+
 struct SimSide {
     data::FixedVec<SimMon, 6> mons;  // [active] is the one on the field
     size_t active = 0;
@@ -417,6 +419,8 @@ struct RootContext {
     // against. 1 = every root starts near 0.5 however lost or won it is;
     // 0 = a leaf is the win chance of the position itself.
     double rootCentre = 1.0;
+    // gate_net_eval: positions are scored by this network (value_net.h). Not owned.
+    const ValueNet* net = nullptr;
     bool learnedEval = false;  // gate_learned_eval: weights fitted to finished games
     bool planEval = false;     // gate_plan_eval: ... plus who beats whom on both benches
     double puct = 1.25;        // gate_puct: exploration constant of both sides

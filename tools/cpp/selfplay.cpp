@@ -58,6 +58,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -65,12 +66,16 @@
 #include <thread>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "battle/battle_state.h"
 #include "battle/calc.h"
 #include "battle/opponent_model.h"
 #include "battle/request.h"
 #include "bot/agent/smart_agent.h"
 #include "bot/search/learned_eval.h"
+#include "bot/search/net_features.h"
+#include "bot/search/value_net.h"
 #include "bot/search/search.h"
 #include "bot/search/search_internal.h"
 #include "data/dex.h"
@@ -83,6 +88,8 @@ namespace {
 
 struct Options {
     std::string dataDir = "data";
+    std::string dumpNet;   // --dump-net FILE: whole positions for the value network, plus
+                           // FILE.json with the layout (tools/ml/train_net.py)
     std::string dumpEval;  // --dump-eval FILE: position features + result, for fit_eval.py
     int games = 100;
     unsigned seed = 1;
@@ -179,6 +186,92 @@ std::string condition(const search::SimMon& m) {
 
 // --- the driver ---------------------------------------------------------------
 
+// --dump-net record: int16 words, every non-id one an IEEE half. Written and
+// described (netLayout) in one place so the trainer never guesses an offset.
+constexpr size_t kPolicySlots = 13;  // 4 moves, the same 4 with tera, bench slots 1-5
+
+int16_t half(float v) {
+    uint32_t b;
+    std::memcpy(&b, &v, 4);
+    const uint32_t sign = (b >> 16) & 0x8000u;
+    const int exp = static_cast<int>((b >> 23) & 0xFF) - 112;
+    uint32_t h;
+    if (exp <= 0) {
+        h = sign;  // below 6e-5: zero
+    } else if (exp >= 31) {
+        h = sign | 0x7BFFu;  // largest finite half
+    } else {
+        h = (static_cast<uint32_t>(exp) << 10) | ((b >> 13) & 0x3FFu);
+        h += (b >> 12) & 1u;  // round half up
+        h |= sign;
+    }
+    const uint16_t u = static_cast<uint16_t>(h);
+    int16_t out;
+    std::memcpy(&out, &u, 2);
+    return out;
+}
+
+struct NetRow {
+    search::NetInput in;
+    // Per side: the search's value and win chance (NaN-free: 0 / -1 = none),
+    // then visit share and mix per policy slot, seen from that side.
+    std::array<float, 2> v{}, pwin{{-1, -1}};
+    std::array<std::array<float, kPolicySlots * 2>, 2> policy{};
+};
+
+nlohmann::json netLayout(const search::NetVocab& vocab) {
+    nlohmann::json j;
+    size_t at = 0;
+    const auto block = [&](const char* name, std::vector<size_t> shape) {
+        j["blocks"][name] = {{"at", at}, {"shape", shape}};
+        size_t n = 1;
+        for (const size_t d : shape) n *= d;
+        at += n;
+    };
+    block("game", {2});
+    block("ids", {search::kNetSlots, search::kNetIds});
+    block("mon", {search::kNetSlots, search::kNetMon});
+    block("pair", {search::kNetSlots, 6, search::kNetPair});
+    block("side", {2, search::kNetSide});
+    block("field", {search::kNetField});
+    block("result", {1});
+    block("v", {2});
+    block("pwin", {2});
+    block("policy", {2, kPolicySlots, 2});
+    j["words"] = at;
+    j["mon_names"] = search::kNetMonNames;
+    j["pair_names"] = search::kNetPairNames;
+    j["side_names"] = search::kNetSideNames;
+    j["field_names"] = search::kNetFieldNames;
+    j["species"] = vocab.species;
+    j["abilities"] = vocab.abilities;
+    j["items"] = vocab.items;
+    j["moves"] = vocab.moves;
+    return j;
+}
+
+void writeNetRow(std::FILE* f, int game, float result, const NetRow& r) {
+    std::vector<int16_t> w;
+    w.reserve(1400);
+    w.push_back(static_cast<int16_t>(game & 0x7FFF));
+    w.push_back(static_cast<int16_t>(game >> 15));
+    for (const auto& ids : r.in.ids) w.insert(w.end(), ids.begin(), ids.end());
+    const auto put = [&](const auto& xs) {
+        for (const float x : xs) w.push_back(half(x));
+    };
+    for (const auto& m : r.in.mon) put(m);
+    for (const auto& row : r.in.pair) {
+        for (const auto& p : row) put(p);
+    }
+    for (const auto& s : r.in.side) put(s);
+    put(r.in.field);
+    w.push_back(half(result));
+    put(r.v);
+    put(r.pwin);
+    for (const auto& p : r.policy) put(p);
+    std::fwrite(w.data(), sizeof(int16_t), w.size(), f);
+}
+
 struct Player {
     std::unique_ptr<SmartAgent> smart;
     std::mt19937 rng;  // "random" agent
@@ -264,6 +357,13 @@ Gates gatesFrom(const std::string& list) {
             g.rootExplore = true;
         } else if (name == "sleep") {
             g.sleepOdds = true;
+        } else if (name.rfind("net=", 0) == 0) {  // net=FILE: one load per process
+            static std::mutex m;
+            static std::map<std::string, std::shared_ptr<const search::ValueNet>> loaded;
+            std::lock_guard<std::mutex> lock(m);
+            auto& net = loaded[name.substr(4)];
+            if (!net) net = search::ValueNet::load(name.substr(4));
+            g.net = net;
         } else if (name == "plan") {
             g.planEval = true;
         } else if (name.rfind("c=", 0) == 0) {
@@ -342,6 +442,8 @@ public:
 
     const std::vector<search::EvalFeatures>& evalRows() const { return evalRows_; }
     const std::vector<search::PlanFeatures>& planRows() const { return planRows_; }
+    const std::vector<NetRow>& netRows() const { return netRows_; }
+    void recordNet(const search::NetVocab& vocab) { netVocab_ = &vocab; }
 
     GameResult play() {
         truth_.us = makeTeam(dex_, rng_);
@@ -385,10 +487,15 @@ public:
                 evalRows_.push_back(search::evalFeatures(truth_, dex_));
                 planRows_.push_back(search::planFeatures(truth_, dex_));
             }
+            if (netVocab_) {
+                netRows_.emplace_back();
+                search::netInput(truth_, dex_, *netVocab_, netRows_.back().in);
+            }
             search::Action acts[2];
             for (int s = 0; s < 2; ++s) {
                 const battle::Request req = makeRequest(s, false);
                 acts[s] = decide(s, req, r);
+                if (netVocab_) recordDecision(s, netRows_.back());
             }
             const search::SimState pre = truth_;
             truth_ = search::simulateTurn(pre, acts[0], acts[1], dex_, &rng_);
@@ -778,6 +885,36 @@ private:
         return a;
     }
 
+    // What the side's search thought of this turn, in the record's slots.
+    void recordDecision(int side, NetRow& row) const {
+        if (!players_[side]->smart) return;
+        const DecisionReadout& out = players_[side]->smart->readout();
+        row.v[side] = static_cast<float>(std::clamp(out.v.value_or(0.0), -2000.0, 2000.0));
+        row.pwin[side] = out.v ? static_cast<float>(out.pwin) : -1.0f;
+        const search::SimSide& s = sideOf(truth_, side);
+        const auto& moves = s.mons[s.active].moves;
+        double visits = 0, mix = 0;
+        for (const auto& c : out.candidates) visits += c.visits, mix += c.mixProb;
+        for (const auto& c : out.candidates) {
+            size_t slot = kPolicySlots;
+            if (c.key[0] == 's') {
+                const int team = std::atoi(c.key.c_str() + 1);
+                for (size_t k = 1; k < 6; ++k) {
+                    if (row.in.team[side * 6 + k] == team) slot = 7 + k;
+                }
+            } else {
+                for (size_t k = 0; k < std::min<size_t>(4, moves.size()); ++k) {
+                    if (c.key == "m" + moves[k].str()) slot = k;
+                    if (c.key == "m" + moves[k].str() + "T") slot = 4 + k;
+                }
+            }
+            if (slot >= kPolicySlots) continue;  // Struggle and the like
+            auto& p = row.policy[side];
+            if (visits > 0) p[slot * 2] += static_cast<float>(c.visits / visits);
+            if (mix > 0) p[slot * 2 + 1] += static_cast<float>(c.mixProb / mix);
+        }
+    }
+
     const data::Dex& dex_;
     const Options& opt_;
     int index_;
@@ -792,6 +929,8 @@ private:
     int exceptions_ = 0;
     std::vector<search::EvalFeatures> evalRows_;
     std::vector<search::PlanFeatures> planRows_;
+    const search::NetVocab* netVocab_ = nullptr;
+    std::vector<NetRow> netRows_;
 };
 
 // Exact two-sided binomial p (p0 = 0.5): sum of every point probability no
@@ -857,6 +996,8 @@ int main(int argc, char** argv) {
             opt.dumpGame = std::atoi(next("--dump-game"));
         else if (!std::strcmp(argv[i], "--first-game"))
             opt.firstGame = std::atoi(next("--first-game"));
+        else if (!std::strcmp(argv[i], "--dump-net"))
+            opt.dumpNet = next("--dump-net");
         else if (!std::strcmp(argv[i], "--dump-eval"))
             opt.dumpEval = next("--dump-eval");
         else if (!std::strcmp(argv[i], "--quick"))
@@ -911,6 +1052,20 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "cannot write %s\n", opt.dumpEval.c_str());
         return 2;
     }
+    std::FILE* netOut = nullptr;
+    search::NetVocab vocab;
+    if (!opt.dumpNet.empty()) {
+        vocab = search::NetVocab::fromDex(dex);
+        std::FILE* layout = std::fopen((opt.dumpNet + ".json").c_str(), "wb");
+        netOut = std::fopen(opt.dumpNet.c_str(), "wb");
+        if (!layout || !netOut) {
+            std::fprintf(stderr, "cannot write %s\n", opt.dumpNet.c_str());
+            return 2;
+        }
+        const std::string text = netLayout(vocab).dump();
+        std::fwrite(text.data(), 1, text.size(), layout);
+        std::fclose(layout);
+    }
     std::atomic<int> nextGame{0};
     std::mutex printMutex;
     const auto t0 = std::chrono::steady_clock::now();
@@ -934,8 +1089,16 @@ int main(int argc, char** argv) {
             Player openB = makePlayer("mcts", dex, fast, gs + 4, "");
             Game game(dex, opt, g, gs, opt.endgame > 0 ? openA : a, opt.endgame > 0 ? openB : b);
             if (opt.endgame > 0) game.handOver(swapped ? b : a, swapped ? a : b);
+            if (netOut) game.recordNet(vocab);
             results[g] = game.play();
             if (swapped && results[g].winner >= 0) results[g].winner = 1 - results[g].winner;
+            if (netOut) {
+                const int w = results[g].winner;
+                std::lock_guard<std::mutex> lock(printMutex);
+                for (const NetRow& row : game.netRows()) {
+                    writeNetRow(netOut, opt.firstGame + g, w == 0 ? 1.0f : w == 1 ? 0.0f : 0.5f, row);
+                }
+            }
             if (evalOut) {
                 // One record per turn: game id, A's result, then the features.
                 std::lock_guard<std::mutex> lock(printMutex);
@@ -969,6 +1132,10 @@ int main(int argc, char** argv) {
     worker();
     for (auto& t : pool) t.join();
     if (evalOut) std::fclose(evalOut);
+    if (netOut && (std::ferror(netOut) | std::fclose(netOut)) != 0) {
+        std::fprintf(stderr, "writing %s failed (disk full?)\n", opt.dumpNet.c_str());
+        return 1;
+    }
     const double secs =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 

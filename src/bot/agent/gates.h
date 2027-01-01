@@ -1,5 +1,9 @@
 #pragma once
 
+#include <memory>
+
+#include "bot/search/value_net.h"
+
 namespace bot {
 
 // On/off switches for every heuristic stage of SmartAgent::choose() that
@@ -109,6 +113,9 @@ struct Gates {
     // all 24 turns inside its node cap; N > 0 = it deepens step by step for its
     // whole time share and answers from N finished turns on; -1 = no solver.
     int solverDepth = 0;
+    // gate_net_eval: file of a value network that scores positions ("" = the
+    // fitted linear score).
+    std::shared_ptr<const search::ValueNet> net;
     bool planEval = false;   // gate_plan_eval: the learned score also reads who beats whom
                              // across both whole teams
     double puct = 1.25;      // gate_puct: how hard both sides explore
