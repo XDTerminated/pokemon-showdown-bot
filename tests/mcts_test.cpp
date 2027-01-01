@@ -329,5 +329,63 @@ int main(int argc, char** argv) {
         CHECK(off.interiorRmPicks == 0);
     }
 
+    // --- regretMatchWorlds: one answer for every world. Each world alone
+    // wants its own gamble; together the safe third row is best. ---
+    {
+        const std::vector<std::vector<std::vector<double>>> worlds = {{{1.0}, {0.0}, {0.7}},
+                                                                      {{0.0}, {1.0}, {0.7}}};
+        const auto mix = mcts::regretMatchWorlds(worlds, {1.0, 1.0});
+        CHECK(mix.size() == 3 && mix[2] > 0.95);
+        const auto sure = mcts::regretMatchWorlds(worlds, {1.0, 0.0});
+        CHECK(sure[0] > 0.95);
+        const std::vector<std::vector<double>> rps = {{0.5, 0.0, 1.0}, {1.0, 0.5, 0.0}, {0.0, 1.0, 0.5}};
+        const auto a = mcts::regretMatchRow(rps), b = mcts::regretMatchWorlds({rps}, {1.0});
+        for (size_t i = 0; i < 3; ++i) CHECK(std::abs(a[i] - b[i]) < 1e-9);
+
+        // solveJointRoot: a row one world lacks is its worst there, and every
+        // world ends up carrying the same full mix.
+        std::vector<std::vector<mcts::PolicyEntry>> policies(2);
+        const auto entry = [](const char* id) {
+            mcts::PolicyEntry e;
+            e.action = search::Action::move(id);
+            return e;
+        };
+        policies[0] = {entry("a"), entry("c")};
+        policies[1] = {entry("b"), entry("c")};
+        mcts::solveJointRoot(policies, {{{1, 3}, {{1.0}, {0.7}}}, {{2, 3}, {{1.0}, {0.7}}}}, {1.0, 1.0});
+        CHECK(policies[0].size() == 3 && policies[1].size() == 3);
+        for (const auto& p : policies) {
+            double sum = 0;
+            for (const auto& e : p) sum += e.mixProb;
+            CHECK(std::abs(sum - 1.0) < 1e-9);
+        }
+    }
+
+    // --- gate_shared_informed: a distribution over legal rows. ---
+    {
+        search::SimState s;
+        s.us.mons.push_back(makeMon(dex, "Garchomp", 80, {"earthquake", "swordsdance"}));
+        s.us.mons.push_back(makeMon(dex, "Slowbro", 80, {"scald"}));
+        s.them.mons.push_back(makeMon(dex, "Heatran", 80, {"magmastorm", "earthpower"}));
+        search::SimState other = s;
+        other.them.mons[0] = makeMon(dex, "Heatran", 80, {"lavaplume", "earthpower"});
+        mcts::SearchOptions o;
+        o.maxIterations = 800;
+        o.seed = 5;
+        o.informedOpponent = true;
+        for (const int threads : {1, 2}) {
+            o.threads = threads;
+            mcts::SearchStats st;
+            o.stats = &st;
+            const search::RootContext c;
+            const auto policy = mcts::runSharedSearch({&s, &other}, {&c, &c}, dex, o);
+            double mix = 0, visits = 0;
+            for (const auto& e : policy) mix += e.mixProb, visits += e.weight;
+            CHECK(std::abs(mix - 1.0) < 1e-6);
+            CHECK(std::abs(visits - 800.0) < 1e-9);
+            CHECK(st.illegalPicks == 0);
+        }
+    }
+
     return finishSuite("mcts");
 }

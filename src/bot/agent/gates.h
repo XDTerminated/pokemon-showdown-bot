@@ -50,6 +50,12 @@ struct Gates {
     bool sharedTree = false;       // gate_shared_tree: ONE information-set MCTS tree over
                                    // the K sampled worlds (canonical action keys, RM+ once
                                    // on the pooled root table) instead of K trees
+    bool sharedInformed = false;   // gate_shared_informed: the shared tree, with the
+                                   // opponent's statistics kept per world (they know
+                                   // their own team; we do not)
+    bool jointRoot = false;        // gate_joint_root: one root mix solved against all
+                                   // sampled worlds at once, not the average of each
+                                   // world's own answer
     bool interiorRm = false;       // gate_interior_rm: regret matching at interior nodes
                                    // (shared or per-world tree) once a node's joint table
                                    // is populated; UCB1 / PUCT before that

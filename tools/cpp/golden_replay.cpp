@@ -92,6 +92,8 @@ int main(int argc, char** argv) {
                 if (name == "hand") gates = Gates::handRules();  // list it first
                 if (name == "tree") gates.treeReplacement = true;
                 if (name == "shared") gates.sharedTree = true;
+                if (name == "informed") gates.sharedInformed = true;
+                if (name == "joint") gates.jointRoot = true;
                 if (name == "rm") gates.interiorRm = true;
                 if (name == "solverhidden") gates.solverHidden = true;
                 // fix36 retired stages ("finish" = both rules).

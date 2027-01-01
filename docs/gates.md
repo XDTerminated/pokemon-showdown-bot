@@ -94,6 +94,15 @@ variant's wins first. Nothing here beat the defaults, so all stay off:
 | `gate_their_prior` | Its share for the opponent (default 0.35, later 0.50). | 0.2: 509-486; 0.7: 506-487 |
 | `gate_solver_depth` | N > 0 deepens the endgame solver step by step; -1 turns it off. | off against on, 1500 endgames of <= 3 mons from both sides: 33 differed, 19-14; N > 0 not finished |
 
+Third round (2026-12-31), 1000 games each at 2000 iterations x 8 worlds. All off:
+
+| Key | What it changes | Self-play |
+|---|---|---|
+| `gate_belief` | The sampled sets also weigh damage taken and turn order. | 518-478, then 512-482 on a fresh seed: 1030-960 together, about +12 Elo (+/- 15), not conclusive |
+| `gate_joint_root` | One root mix solved against all sampled worlds at once, instead of averaging each world's own answer. | 478-515, no clear effect |
+| `gate_shared_tree` | One tree over all worlds. | 17-42 (60 games), as in September |
+| `gate_shared_informed` | The same tree, but the opponent's statistics are kept per world, since they know their own team. | 457-534 |
+
 Worlds, at the same total iterations against 8 (32,000 a move): 2 worlds
 390-605, 4 worlds 468-526, 16 worlds 532-465, 32 worlds 503-491. Splitting the budget over more sampled opponent teams beats searching
 fewer of them deeper.

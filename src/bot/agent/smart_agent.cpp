@@ -1898,7 +1898,8 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
         // aggregate in world order afterwards — bit-identical to serial.
         std::vector<std::vector<mcts::PolicyEntry>> policies(sampleWorlds_);
         std::vector<int> worldIterations(sampleWorlds_, 0);
-        if (gates_.sharedTree) {
+        std::vector<mcts::RootMatrix> matrices(gates_.jointRoot ? sampleWorlds_ : 0);
+        if (gates_.sharedTree || gates_.sharedInformed) {
             // --- Step 7 (gate_shared_tree): ONE information-set tree over
             // the K worlds; the "world loop" runs once. The pooled policy
             // lands in slot 0 (the other slots stay empty, so the
@@ -1916,6 +1917,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
             opts.maxIterations = searchIterations_ * sampleWorlds_;
             opts.seed = worldSeeds[0];
             opts.interiorRm = gates_.interiorRm;
+            opts.informedOpponent = gates_.sharedInformed;
             opts.threads = util::threadsFor(searchThreads_, 64);
             policies[0] = mcts::runSharedSearch(roots, ctxs, dex_, opts, &worldIterations[0]);
         } else {
@@ -1926,6 +1928,7 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                                   opts.maxIterations = searchIterations_;
                                   opts.seed = worldSeeds[w];
                                   opts.interiorRm = gates_.interiorRm;
+                                  if (gates_.jointRoot) opts.matrixOut = &matrices[w];
                                   policies[w] = mcts::runSearch(sampledWorlds[w], dex_, opts,
                                                                 &worldIterations[w], worldCtx[w]);
                               });
@@ -1944,6 +1947,9 @@ std::string SmartAgent::choose(const battle::Request& req, const battle::BattleS
                     worldWeights[w] = worldCtx[w].worldWeight * sampleWorlds_ / sum;
                 }
             }
+        }
+        if (gates_.jointRoot && !gates_.sharedTree && !gates_.sharedInformed) {
+            mcts::solveJointRoot(policies, matrices, worldWeights);
         }
         for (int w = 0; w < sampleWorlds_; ++w) {
             const search::SimState& world = sampledWorlds[w];

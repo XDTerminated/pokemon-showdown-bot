@@ -286,7 +286,9 @@ std::string SmartAgent::searchSwitch(const battle::Request& req, const battle::B
     const auto& theirTeam = state.opponentTeam();
     size_t theirFainted = theirTeam.size();
     if (!state.opponentActive()) {
-        for (size_t i = 0; i < theirTeam.size(); ++i) {
+        // The sim holds six: a seventh record (a mon seen under two names) has
+        // no slot there, and pointing `active` at it wrote past the team.
+        for (size_t i = 0; i < std::min<size_t>(theirTeam.size(), 6); ++i) {
             if (theirTeam[i].fainted) theirFainted = i;
         }
         if (theirFainted == theirTeam.size()) return "";

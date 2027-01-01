@@ -86,6 +86,7 @@ struct Options {
     std::string dumpEval;  // --dump-eval FILE: position features + result, for fit_eval.py
     int games = 100;
     unsigned seed = 1;
+    int firstGame = 0;  // --first-game N: play games N.. of the seed's schedule
     std::string agentA = "mcts";
     std::string agentB = "mcts";
     std::string gatesA;  // Step 7 flags for A (see the header comment)
@@ -217,6 +218,10 @@ Gates gatesFrom(const std::string& list) {
             g.treeReplacement = true;
         } else if (name == "shared") {
             g.sharedTree = true;
+        } else if (name == "informed") {
+            g.sharedInformed = true;
+        } else if (name == "joint") {
+            g.jointRoot = true;
         } else if (name == "rm") {
             g.interiorRm = true;
         } else if (name == "solverhidden") {
@@ -345,6 +350,7 @@ public:
             const search::SimSide& side = sideOf(truth_, s);
             pp_[s].assign(side.mons.size(), {});
             for (size_t i = 0; i < side.mons.size(); ++i) {
+                names_[s].push_back(side.mons[i].c.species.str());
                 for (const auto& mv : side.mons[i].moves) {
                     const data::MoveData* md = dex_.move(mv);
                     pp_[s][i].push_back(md ? std::max(1, md->maxPp()) : 8);
@@ -512,7 +518,7 @@ private:
     }
     std::string ident(int side, size_t idx) const {
         return "p" + std::to_string(side + 1) +
-               "a: " + sideOf(truth_, side).mons[idx].c.species.str();
+               "a: " + names_[side][idx];
     }
     std::string sideIdent(int side) const {
         return "p" + std::to_string(side + 1) + ": " + (side == 0 ? "botA" : "botB");
@@ -665,7 +671,7 @@ private:
         for (size_t i = 0; i < s.mons.size(); ++i) {
             const search::SimMon& m = s.mons[i];
             battle::TeamSlot slot;
-            slot.ident = "p" + std::to_string(side + 1) + ": " + m.c.species.str();
+            slot.ident = "p" + std::to_string(side + 1) + ": " + names_[side][i];
             slot.details = m.c.species.str() + ", L" + std::to_string(m.c.level);
             const int maxHp = std::max(1, m.c.stats.hp);
             if (m.fainted()) {
@@ -779,6 +785,7 @@ private:
     search::SimState truth_;
     battle::BattleState view_[2];
     std::vector<std::vector<int>> pp_[2];
+    std::vector<std::string> names_[2];  // as first sent out: a forme change keeps its name
     Player* players_[2] = {nullptr, nullptr};
     Player* closers_[2] = {nullptr, nullptr};
     int decisions_ = 0;
@@ -848,6 +855,8 @@ int main(int argc, char** argv) {
             opt.endgame = std::atoi(next("--endgame"));
         else if (!std::strcmp(argv[i], "--dump-game"))
             opt.dumpGame = std::atoi(next("--dump-game"));
+        else if (!std::strcmp(argv[i], "--first-game"))
+            opt.firstGame = std::atoi(next("--first-game"));
         else if (!std::strcmp(argv[i], "--dump-eval"))
             opt.dumpEval = next("--dump-eval");
         else if (!std::strcmp(argv[i], "--quick"))
@@ -858,7 +867,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr,
                          "usage: selfplay --data <dir> [--games N] [--seed S] [--agent-a K] "
                          "[--agent-b K] [--iterations I] [--worlds W] [--time-ms T] "
-                         "[--threads T] [--max-turns N] [--quick] [--verbose] [--dump-game I] "
+                         "[--threads T] [--max-turns N] [--quick] [--verbose] [--dump-game I] [--first-game N] "
                          "[--gates-a LIST] [--gates-b LIST]\n"
                          "  agent kinds: mcts (default), smart (maximin), random\n");
             return 2;
@@ -911,7 +920,7 @@ int main(int argc, char** argv) {
             if (g >= opt.games) return;
             // --endgame plays every position twice, A and B trading sides.
             const bool swapped = opt.endgame > 0 && g % 2 == 1;
-            const unsigned gs = gameSeed(opt.seed, opt.endgame > 0 ? g / 2 : g);
+            const unsigned gs = gameSeed(opt.seed, opt.firstGame + (opt.endgame > 0 ? g / 2 : g));
             Player a = makePlayer(opt.agentA, dex, opt, gs + 1, opt.gatesA);
             Options optB = opt;
             if (opt.iterationsB > 0) optB.iterations = opt.iterationsB;

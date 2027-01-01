@@ -44,6 +44,9 @@ struct ActionStat {
     double visits = 0;
     double total = 0;   // accumulated score, from the acting side's view
     double regret = 0;  // interior RM+: cumulative positive regret
+    uint32_t base = 0;  // first row of the same click (differs from the row's own
+                        // index only when their rows are kept per world)
+    int world = -1;     // the world a per-world row belongs to
 };
 
 struct SideStats {
@@ -54,6 +57,25 @@ struct SideStats {
             if (rows[i].key == key) return i;
         }
         rows.push_back({a, key});
+        rows.back().base = static_cast<uint32_t>(rows.size() - 1);
+        return rows.size() - 1;
+    }
+
+    // A row of world `w` only; `base` still names the click itself.
+    size_t addForWorld(const Action& a, uint64_t key, int w) {
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].key == key && rows[i].world == w) return i;
+        }
+        uint32_t base = static_cast<uint32_t>(rows.size());
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].key == key) {
+                base = rows[i].base;
+                break;
+            }
+        }
+        rows.push_back({a, key});
+        rows.back().base = base;
+        rows.back().world = w;
         return rows.size() - 1;
     }
 
@@ -226,6 +248,7 @@ private:
 // entries. Built the first time the world reaches the node.
 struct WorldView {
     bool built = false;
+    double visits = 0;
     std::vector<size_t> us, them;
     std::vector<double> themPriors;  // per `them` entry; empty = uniform
     std::vector<double> usPriors;    // gate_our_prior; empty = uniform
@@ -246,7 +269,7 @@ struct Node {
     // outcome distribution — an 80%-accurate lethal hit shows up as ~80%
     // losses instead of one frozen "expected damage" state that survives it.
     Children children;
-    // Interior RM only: the joint table (ui << 32 | ti) -> (sum, n).
+    // Interior RM and the informed opponent's root: the joint table (ui << 32 | ti) -> (sum, n).
     std::unordered_map<uint64_t, std::pair<double, double>> pairs;
 };
 
@@ -258,7 +281,8 @@ uint64_t mixKey(uint64_t h, uint64_t v) {
 // The union action lists of a node grow by appending, so a world's legal
 // entries are recorded as union indices in the world's own order — the
 // per-world tree's pick order is unchanged by construction.
-void buildView(Node& node, const SimState& s, const World& w, const data::Dex& dex) {
+void buildView(Node& node, const SimState& s, const World& w, const data::Dex& dex,
+               bool informed) {
     WorldView& view = node.views[static_cast<size_t>(w.index)];
     const RootContext& ctx = *w.ctx;
     const bool usPending = s.deferReplacement && search::replacementPending(s.us);
@@ -306,7 +330,9 @@ void buildView(Node& node, const SimState& s, const World& w, const data::Dex& d
     }
     for (const Action& a : ours) view.us.push_back(node.us.add(a, canonicalActionKey(a, s.us)));
     for (const Action& a : theirs) {
-        view.them.push_back(node.them.add(a, canonicalActionKey(a, s.them)));
+        const uint64_t key = canonicalActionKey(a, s.them);
+        view.them.push_back(informed ? node.them.addForWorld(a, key, w.index)
+                                     : node.them.add(a, key));
     }
     // Imitation prior over THEIR actions, once per (node, world); our side
     // stays UCB1. A replacement node's prior is uniform over the bench.
@@ -365,6 +391,7 @@ struct Tree {
     const data::Dex& dex;
     std::vector<World> worlds;
     bool interiorRm = false;
+    bool informed = false;  // SearchOptions::informedOpponent
     SearchStats stats;
     // The root's joint pick of the current iteration (tripwire above).
     Action lastRootUs, lastRootThem;
@@ -380,7 +407,7 @@ double iterate(Node& node, const SimState& s, const World& w, Tree& t, int depth
     if (depthLeft <= 0) return leafOf(s, w, t.dex);
 
     WorldView& view = node.views[static_cast<size_t>(w.index)];
-    if (!view.built) buildView(node, s, w, t.dex);
+    if (!view.built) buildView(node, s, w, t.dex, t.informed);
     if (node.replacement) ++t.stats.replacementNodes;
 
     size_t ui = SIZE_MAX, ti = SIZE_MAX;
@@ -393,11 +420,12 @@ double iterate(Node& node, const SimState& s, const World& w, Tree& t, int depth
         }
     }
     if (!rmPick) {
+        const double themVisits = t.informed ? view.visits : node.visits;
         ui = w.ctx->ourPuct ? node.us.pickPuct(view.us, view.usPriors, node.visits, w.ctx->puct, w.ctx->fpu, rng)
                             : node.us.pickUcb(view.us, node.visits, rng);
         ti = w.ctx->uniformPrior
-                 ? node.them.pickUcb(view.them, node.visits, rng)
-                 : node.them.pickPuct(view.them, view.themPriors, node.visits, w.ctx->puct, w.ctx->fpu,
+                 ? node.them.pickUcb(view.them, themVisits, rng)
+                 : node.them.pickPuct(view.them, view.themPriors, themVisits, w.ctx->puct, w.ctx->fpu,
                                        rng);
     } else {
         ++t.stats.interiorRmPicks;
@@ -432,7 +460,7 @@ double iterate(Node& node, const SimState& s, const World& w, Tree& t, int depth
         }
         return r;
     }();
-    const ChildKey key{static_cast<uint32_t>(ui), static_cast<uint32_t>(ti),
+    const ChildKey key{static_cast<uint32_t>(ui), node.them.rows[ti].base,
                        static_cast<uint8_t>(next.us.active), static_cast<uint8_t>(next.them.active),
                        legalityKey(next)};
     double value;
@@ -453,6 +481,13 @@ double iterate(Node& node, const SimState& s, const World& w, Tree& t, int depth
     child.n += 1;
 
     node.visits += 1;
+    // By index: the recursion never touches this node, but keep it plain.
+    node.views[static_cast<size_t>(w.index)].visits += 1;
+    if (t.informed && node.isRoot) {
+        auto& pr = node.pairs[(static_cast<uint64_t>(ui) << 32) | ti];
+        pr.first += value;
+        pr.second += 1;
+    }
     node.us.rows[ui].visits += 1;
     node.us.rows[ui].total += value;
     if (!exploring) {  // their replies answer what we would play, not our probes
@@ -493,12 +528,13 @@ double iterate(Node& node, const SimState& s, const World& w, Tree& t, int depth
 struct RootTable {
     std::vector<Action> us, them;
     std::vector<uint64_t> usKeys, themKeys;
+    std::vector<int> themWorld;  // -1, or the one world the column belongs to
     std::vector<double> usVisits, usTotal;
     // Joint sums per (us index, them index) of THIS table.
     std::vector<std::vector<double>> pairSum, pairN;
 };
 
-RootTable tableOf(const Node& root) {
+RootTable tableOf(const Node& root, bool informed) {
     RootTable t;
     for (const ActionStat& row : root.us.rows) {
         t.us.push_back(row.action);
@@ -509,10 +545,18 @@ RootTable tableOf(const Node& root) {
     for (const ActionStat& row : root.them.rows) {
         t.them.push_back(row.action);
         t.themKeys.push_back(row.key);
+        t.themWorld.push_back(row.world);
     }
     const size_t m = t.us.size(), n = t.them.size();
     t.pairSum.assign(m, std::vector<double>(n, 0.0));
     t.pairN.assign(m, std::vector<double>(n, 0.0));
+    if (informed) {  // children pool the worlds; the pair table does not
+        for (const auto& [key, sum] : root.pairs) {
+            t.pairSum[key >> 32][key & 0xFFFFFFFFu] += sum.first;
+            t.pairN[key >> 32][key & 0xFFFFFFFFu] += sum.second;
+        }
+        return t;
+    }
     // Every child of a joint pair, whatever actives it led to.
     for (const Child& child : root.children) {
         t.pairSum[child.key.us][child.key.them] += child.sum;
@@ -538,7 +582,17 @@ void mergeTable(RootTable& into, const RootTable& from) {
         mapUs[i] = index(into.us, into.usKeys, from.us[i], from.usKeys[i]);
     }
     for (size_t j = 0; j < from.them.size(); ++j) {
-        mapThem[j] = index(into.them, into.themKeys, from.them[j], from.themKeys[j]);
+        size_t at = 0;
+        while (at < into.them.size() && (into.themKeys[at] != from.themKeys[j] ||
+                                         into.themWorld[at] != from.themWorld[j])) {
+            ++at;
+        }
+        if (at == into.them.size()) {
+            into.them.push_back(from.them[j]);
+            into.themKeys.push_back(from.themKeys[j]);
+            into.themWorld.push_back(from.themWorld[j]);
+        }
+        mapThem[j] = at;
     }
     into.usVisits.resize(into.us.size(), 0.0);
     into.usTotal.resize(into.us.size(), 0.0);
@@ -559,7 +613,8 @@ void mergeTable(RootTable& into, const RootTable& from) {
 // Root payoff matrix from the joint table. A pair the tree never sampled
 // falls back to our row's marginal average (0.5 if unvisited): unknown, not
 // adversarially bad.
-std::vector<PolicyEntry> policyOf(const RootTable& t) {
+std::vector<PolicyEntry> policyOf(const RootTable& t, const std::vector<double>& worldWeights,
+                                  RootMatrix* matrixOut) {
     const size_t m = t.us.size(), n = t.them.size();
     std::vector<std::vector<double>> q(m, std::vector<double>(n, 0.5));
     for (size_t i = 0; i < m; ++i) {
@@ -568,7 +623,25 @@ std::vector<PolicyEntry> policyOf(const RootTable& t) {
             q[i][j] = t.pairN[i][j] > 0 ? t.pairSum[i][j] / t.pairN[i][j] : rowAvg;
         }
     }
-    const std::vector<double> mix = regretMatchRow(q);
+    if (matrixOut) *matrixOut = RootMatrix{t.usKeys, q};
+    std::vector<double> mix;
+    if (std::any_of(t.themWorld.begin(), t.themWorld.end(), [](int w) { return w >= 0; })) {
+        std::vector<std::vector<std::vector<double>>> perWorld;
+        std::vector<double> weights;
+        for (size_t w = 0; w < worldWeights.size(); ++w) {
+            std::vector<std::vector<double>> qw(m);
+            for (size_t j = 0; j < n; ++j) {
+                if (t.themWorld[j] != static_cast<int>(w)) continue;
+                for (size_t i = 0; i < m; ++i) qw[i].push_back(q[i][j]);
+            }
+            if (m == 0 || qw[0].empty()) continue;
+            perWorld.push_back(std::move(qw));
+            weights.push_back(worldWeights[w]);
+        }
+        mix = regretMatchWorlds(perWorld, weights);
+    } else {
+        mix = regretMatchRow(q);
+    }
 
     std::vector<PolicyEntry> policy;
     for (size_t i = 0; i < m; ++i) {
@@ -711,7 +784,7 @@ RootTable runReplica(Tree& t, const std::vector<SimState>& roots, const SearchOp
                      calls > 0 ? static_cast<double>(hits) / calls : 0.0);
     }
 #endif
-    return tableOf(rootNode);
+    return tableOf(rootNode, t.informed);
 }
 
 }  // namespace
@@ -760,6 +833,113 @@ std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q, in
     return avg;
 }
 
+std::vector<double> regretMatchWorlds(
+    const std::vector<std::vector<std::vector<double>>>& worlds, const std::vector<double>& weights,
+    int iterations) {
+    const size_t K = worlds.size();
+    if (K == 0) return {};
+    const size_t m = worlds[0].size();
+    if (m == 0) return {};
+    double weightSum = 0;
+    for (size_t w = 0; w < K; ++w) weightSum += weights[w];
+    std::vector<double> p(K, 1.0 / static_cast<double>(K));
+    if (weightSum > 0) {
+        for (size_t w = 0; w < K; ++w) p[w] = weights[w] / weightSum;
+    }
+    const auto strategy = [](const std::vector<double>& reg, std::vector<double>& s) {
+        double sum = 0;
+        for (double r : reg) sum += r;
+        for (size_t i = 0; i < s.size(); ++i) {
+            s[i] = sum > 0 ? reg[i] / sum : 1.0 / static_cast<double>(s.size());
+        }
+    };
+    std::vector<double> regU(m, 0.0), su(m), avg(m, 0.0), u(m);
+    std::vector<std::vector<double>> regT(K), st(K);
+    for (size_t w = 0; w < K; ++w) {
+        regT[w].assign(worlds[w][0].size(), 0.0);
+        st[w].resize(worlds[w][0].size());
+    }
+    for (int t = 1; t <= iterations; ++t) {
+        strategy(regU, su);
+        std::fill(u.begin(), u.end(), 0.0);
+        for (size_t w = 0; w < K; ++w) {
+            const auto& q = worlds[w];
+            const size_t n = st[w].size();
+            strategy(regT[w], st[w]);
+            double ev = 0;
+            for (size_t i = 0; i < m; ++i) {
+                double row = 0;
+                for (size_t j = 0; j < n; ++j) row += st[w][j] * q[i][j];
+                u[i] += p[w] * row;
+                ev += su[i] * row;
+            }
+            for (size_t j = 0; j < n; ++j) {
+                double v = 0;
+                for (size_t i = 0; i < m; ++i) v += su[i] * q[i][j];
+                regT[w][j] = std::max(0.0, regT[w][j] + (ev - v));
+            }
+        }
+        double ev = 0;
+        for (size_t i = 0; i < m; ++i) ev += su[i] * u[i];
+        for (size_t i = 0; i < m; ++i) {
+            regU[i] = std::max(0.0, regU[i] + (u[i] - ev));
+            avg[i] += t * su[i];
+        }
+    }
+    double total = 0;
+    for (double a : avg) total += a;
+    if (total <= 0) return std::vector<double>(m, 1.0 / static_cast<double>(m));
+    for (double& a : avg) a /= total;
+    return avg;
+}
+
+void solveJointRoot(std::vector<std::vector<PolicyEntry>>& policies,
+                    const std::vector<RootMatrix>& matrices, const std::vector<double>& weights) {
+    std::vector<uint64_t> keys;
+    std::vector<Action> actions;
+    for (size_t w = 0; w < matrices.size(); ++w) {
+        // Pivot targets fold policy rows, and then rows and entries disagree.
+        if (policies[w].size() != matrices[w].usKeys.size()) return;
+        for (size_t i = 0; i < matrices[w].usKeys.size(); ++i) {
+            if (std::find(keys.begin(), keys.end(), matrices[w].usKeys[i]) != keys.end()) continue;
+            keys.push_back(matrices[w].usKeys[i]);
+            actions.push_back(policies[w][i].action);
+        }
+    }
+    std::vector<std::vector<std::vector<double>>> aligned;
+    std::vector<double> used;
+    for (size_t w = 0; w < matrices.size(); ++w) {
+        const RootMatrix& mat = matrices[w];
+        if (mat.q.empty() || mat.q[0].empty()) continue;
+        std::vector<double> worst = mat.q[0];
+        for (const auto& row : mat.q) {
+            for (size_t j = 0; j < row.size(); ++j) worst[j] = std::min(worst[j], row[j]);
+        }
+        std::vector<std::vector<double>> q(keys.size(), worst);
+        for (size_t i = 0; i < mat.q.size(); ++i) {
+            q[std::find(keys.begin(), keys.end(), mat.usKeys[i]) - keys.begin()] = mat.q[i];
+        }
+        aligned.push_back(std::move(q));
+        used.push_back(weights[w]);
+    }
+    const std::vector<double> mix = regretMatchWorlds(aligned, used);
+    if (mix.size() != keys.size()) return;
+    for (size_t w = 0; w < policies.size(); ++w) {
+        for (size_t k = 0; k < keys.size(); ++k) {
+            const auto& own = matrices[w].usKeys;
+            const size_t i = std::find(own.begin(), own.end(), keys[k]) - own.begin();
+            if (i < own.size()) {
+                policies[w][i].mixProb = mix[k];
+            } else {  // unsearched here: carries only its share of the mix
+                PolicyEntry e;
+                e.action = actions[k];
+                e.mixProb = mix[k];
+                policies[w].push_back(e);
+            }
+        }
+    }
+}
+
 std::vector<PolicyEntry> runSharedSearch(const std::vector<const SimState*>& rootPtrs,
                                          const std::vector<const RootContext*>& ctxPtrs,
                                          const data::Dex& dex, const SearchOptions& opts,
@@ -789,7 +969,8 @@ std::vector<PolicyEntry> runSharedSearch(const std::vector<const SimState*>& roo
     const int perReplica =
         opts.maxIterations > 0 ? (opts.maxIterations + threads - 1) / threads : 0;
     util::parallelFor(threads, threads, [&](int r) {
-        Tree t{dex, worlds, opts.interiorRm, SearchStats{}, Action{}, Action{}};
+        Tree t{dex,           worlds,   opts.interiorRm, opts.informedOpponent && K > 1,
+               SearchStats{}, Action{}, Action{}};
         std::optional<unsigned> seed;
         if (opts.seed) seed = *opts.seed + 0x9E3779B1u * static_cast<unsigned>(r);
         tables[r] = runReplica(t, roots, opts, seed, perReplica, &iters[r]);
@@ -813,7 +994,9 @@ std::vector<PolicyEntry> runSharedSearch(const std::vector<const SimState*>& roo
     }
     if (iterationsOut) *iterationsOut = total;
     if (opts.stats) *opts.stats = sum;
-    return policyOf(merged);
+    std::vector<double> worldWeights;
+    for (const RootContext* c : ctxPtrs) worldWeights.push_back(std::max(0.0, c->worldWeight));
+    return policyOf(merged, worldWeights, opts.matrixOut);
 }
 
 std::vector<PolicyEntry> runSearch(const SimState& root, const data::Dex& dex,

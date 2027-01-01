@@ -41,6 +41,25 @@ struct PolicyEntry {
 [[nodiscard]] std::vector<double> regretMatchRow(const std::vector<std::vector<double>>& q,
                                                  int iterations = 2000);
 
+// The same against an opponent who knows which world is real: one strategy for
+// us across every world, a separate one for them in each. worlds[w][i][j] is
+// OUR value of row i against THEIR column j in world w (rows aligned, columns
+// free to differ); `weights` is each world's probability (any scale).
+[[nodiscard]] std::vector<double> regretMatchWorlds(
+    const std::vector<std::vector<std::vector<double>>>& worlds, const std::vector<double>& weights,
+    int iterations = 2000);
+
+// One search's root payoff matrix: our rows by canonical key, their columns.
+struct RootMatrix {
+    std::vector<uint64_t> usKeys;
+    std::vector<std::vector<double>> q;
+};
+
+// gate_joint_root: replaces every world's own mix by the single mix that is best
+// against all of them together (rows a world lacks count as its worst).
+void solveJointRoot(std::vector<std::vector<PolicyEntry>>& policies,
+                    const std::vector<RootMatrix>& matrices, const std::vector<double>& weights);
+
 // What one search did (tests / audits): filled when SearchOptions::stats is
 // set. Counts are summed over the replicas of a threaded shared search.
 struct SearchStats {
@@ -73,7 +92,11 @@ struct SearchOptions {
     bool interiorRm = false;
     // Shared tree only: replicas run in parallel (see runSharedSearch).
     int threads = 1;
-    SearchStats* stats = nullptr;  // optional readout
+    // Shared tree only (gate_shared_informed): the opponent keeps separate
+    // statistics per world, since they know their own team; ours stay pooled.
+    bool informedOpponent = false;
+    RootMatrix* matrixOut = nullptr;  // single-world search: its root matrix
+    SearchStats* stats = nullptr;     // optional readout
 };
 
 // Decoupled-UCT MCTS over the turn simulator (research: foul-play/poke-engine).

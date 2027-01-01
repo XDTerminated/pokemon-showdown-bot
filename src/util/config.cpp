@@ -52,6 +52,8 @@ Config Config::load(const std::string& path) {
     cfg.gates.belief = j.value("gate_belief", false);
     cfg.gates.treeReplacement = j.value("gate_tree_replacement", false);
     cfg.gates.sharedTree = j.value("gate_shared_tree", false);
+    cfg.gates.sharedInformed = j.value("gate_shared_informed", false);
+    cfg.gates.jointRoot = j.value("gate_joint_root", false);
     cfg.gates.interiorRm = j.value("gate_interior_rm", false);
     cfg.gates.solverHidden = j.value("gate_solver_hidden", false);
     cfg.gates.leanEval = j.value("gate_lean_eval", true);
@@ -132,6 +134,8 @@ static const char* const kKnownKeys[] = {
     "gate_belief",
     "gate_tree_replacement",
     "gate_shared_tree",
+    "gate_shared_informed",
+    "gate_joint_root",
     "gate_interior_rm",
     "gate_solver_hidden",
     "gate_lean_eval",
