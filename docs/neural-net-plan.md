@@ -1,6 +1,6 @@
 # Neural network plan
 
-Status: proposed 2026-12-23, nothing built. The hand-tuned search has stopped
+Status 2027-01-01: stage 2 did not pass (results below); nothing ships. The hand-tuned search has stopped
 improving (docs/gates.md): 3x the thinking gave 203-195, and none of 16 search
 and scoring variants beat the default.
 
@@ -46,3 +46,20 @@ and a decision on spending first.
 
 **Risk.** Self-play teaches the bot to beat itself. The ladder run is the only
 check against people.
+
+## Stage 2 results (2027-01-01)
+
+195,000 training games, 5,000 held out. Log loss: linear 0.524, the search's own
+value 0.495, small network 0.478, medium 0.478. Small network by training games:
+22,500 0.495, 45,000 0.488, 90,000 0.482, 195,000 0.478.
+
+1000 games each against the default bot, the network's wins first:
+
+| Network | Equal time (300 ms, 16 worlds) | Equal iterations (2000 x 8 worlds) |
+|---|---|---|
+| small (16/48/32) | 517-476, 52.1% | 569-430, 57.0% |
+| medium (24/96/64) | 526-470, 52.8% | 538-460, 53.9% |
+
+Sizes are embedding / encoder / head. Neither reached
+53.1% at equal time. The equal-iterations runs were a diagnostic, not the test:
+the scoring is better, and the slower search gives most of it back at 300 ms.
