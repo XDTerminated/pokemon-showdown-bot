@@ -24,6 +24,23 @@ Monte-Carlo tree search plus exact endgame solvers before every click.
 - **Offline tooling** — a local A/B harness against a real Showdown server,
   self-play, replay-fidelity checks and paired-ladder measurement scripts.
 
+## Results
+
+- **Ladder:** rated 2081 after the last session (2026-12-31), with a peak of
+  2131. The first 99 games after the December 2026 rewrite went 63-36 and took
+  the rating from 1547 to 2039.
+- **Against [Foul Play](https://github.com/pmariglia/foul-play)**, a strong
+  open-source bot: 395-392 at equal thinking time (1 s a move), with an earlier
+  build of this version.
+- **Value network (tried, off by default):** a small PyTorch network trained on
+  195,000 self-play games and run in plain C++ inside the search. It won 569-430
+  against the default bot at equal search iterations, but 517-476 at equal time,
+  because it slows the search down. That missed the 53.1% bar set beforehand, so
+  the default bot does not use it. Trained weights are not included. Details in
+  `docs/neural-net-plan.md`.
+
+What each change was worth, including the ones that failed, is in `docs/gates.md`.
+
 ## How it works
 
 1. Connects to `wss://sim3.psim.us/showdown/websocket` and logs in through the
